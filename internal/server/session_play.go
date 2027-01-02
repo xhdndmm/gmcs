@@ -248,22 +248,32 @@ func (s *session) setSelectedHotbarSlot(slot int) {
 	s.selectedSlot.Store(int32(slot))
 }
 
+type r1605SlotSpan struct{ start, end int }
+
 // inventoryContentPacket 返回玩家物品栏窗口（窗口 0）的完整内容包。
 func (s *session) inventoryContentPacket() []byte {
 	backing := craftSlotBacking{player: s, state: s.invCraftState(), windowZero: true}
 	count := backing.SlotCount()
 	buf := make([]byte, 0, count*2+2)
-	type span struct{ start, end int }
-	spans := make([]span, count)
+	var spansBuf [64]r1605SlotSpan
+	var spans []r1605SlotSpan
+	var slotsBuf [64][]byte
+	var slots [][]byte
+	if count <= len(spansBuf) {
+		spans = spansBuf[:count]
+		slots = slotsBuf[:count]
+	} else {
+		spans = make([]r1605SlotSpan, count)
+		slots = make([][]byte, count)
+	}
 	for i := range count {
 		start := len(buf)
 		buf = backing.Get(i).AppendSlot(buf)
-		spans[i] = span{start: start, end: len(buf)}
+		spans[i] = r1605SlotSpan{start: start, end: len(buf)}
 	}
 	cursorStart := len(buf)
 	buf = s.getCursor().AppendSlot(buf)
 	cursor := buf[cursorStart:]
-	slots := make([][]byte, count)
 	for i, sp := range spans {
 		slots[i] = buf[sp.start:sp.end]
 	}
@@ -618,9 +628,14 @@ func (s *session) playReadLoop() {
 			if err != nil {
 				continue
 			}
+			var compBuf [8]item.RawComponent
 			var components []item.RawComponent
 			if len(slot.Components) > 0 {
-				components = make([]item.RawComponent, 0, len(slot.Components))
+				if len(slot.Components) <= len(compBuf) {
+					components = compBuf[:0]
+				} else {
+					components = make([]item.RawComponent, 0, len(slot.Components))
+				}
 				for _, component := range slot.Components {
 					components = append(components, item.RawComponent{ID: component.ID, Data: component.Data})
 				}
@@ -1637,6 +1652,20 @@ func validPlayerY(y float64) bool {
 	return y >= world.WorldMinY-16 && y <= world.WorldMinY+world.WorldHeight+16
 }
 
+var r1605ValidUsernameChar = func() (tbl [256]bool) {
+	for c := byte('a'); c <= 'z'; c++ {
+		tbl[c] = true
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		tbl[c] = true
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		tbl[c] = true
+	}
+	tbl['_'] = true
+	return tbl
+}()
+
 // validUsername 校验离线模式玩家名：1-16 个字符，只允许字母、数字与下划线
 // （与 1.21.11 服务端的用户名限制一致）。
 func validUsername(name string) bool {
@@ -1644,8 +1673,7 @@ func validUsername(name string) bool {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+		if !r1605ValidUsernameChar[name[i]] {
 			return false
 		}
 	}

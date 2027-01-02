@@ -288,6 +288,12 @@ func (r *Router) assignEvaluatorSlots() {
 		if node.Kind == nodeUnknown {
 			node.Kind = nodeKindOf(node.Type)
 		}
+		if node.Kind == nodeCoordinate && node.r1602CoordAxis == 0 {
+			node.r1602CoordAxis = r1602CoordAxisOf(node.RefName)
+		}
+		if node.Kind == nodeWeirdScaledSampler && node.r1602RarityKind == 0 {
+			node.r1602RarityKind = r1602RarityKindOf(node.RarityMapper)
+		}
 		for _, child := range node.Children {
 			walk(child)
 		}

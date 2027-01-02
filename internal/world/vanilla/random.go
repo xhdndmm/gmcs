@@ -274,8 +274,8 @@ func (r *Xoroshiro) NextInt(bound int) int {
 }
 
 // rotateLeft64 是 Long.rotateLeft。
-func rotateLeft64(value uint64, bits int) uint64 {
-	return value<<bits | value>>(64-bits)
+func rotateLeft64(value uint64, k int) uint64 {
+	return bits.RotateLeft64(value, k)
 }
 
 // NextFloat 返回 [0, 1) 的单精度随机数。

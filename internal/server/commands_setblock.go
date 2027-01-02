@@ -28,15 +28,130 @@ import (
 //
 // 与原版 /setblock 的 replace 模式一样不产生掉落；新方块不会创建方块实体，
 // 旧方块实体数据会被清除。该命令主要用于本地测试。
+// r1610LowerASCII returns s lowercased with zero allocations when s is already
+// lowercase ASCII. Falls back to strings.ToLower for non-ASCII input.
+func r1610LowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			for j := i; j < len(s); j++ {
+				ch := s[j]
+				if ch >= 0x80 {
+					return strings.ToLower(s)
+				}
+				if ch >= 'A' && ch <= 'Z' {
+					ch += 'a' - 'A'
+				}
+				b[j] = ch
+			}
+			return string(b)
+		}
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+// r1610TrimSpace trims ASCII whitespace with zero allocations when there are
+// no non-ASCII bytes at the edges. Falls back to strings.TrimSpace otherwise.
+func r1610TrimSpace(s string) string {
+	start := 0
+	end := len(s)
+	for start < end {
+		c := s[start]
+		if c >= 0x80 {
+			return strings.TrimSpace(s)
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		start++
+	}
+	for end > start {
+		c := s[end-1]
+		if c >= 0x80 {
+			return strings.TrimSpace(s)
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		end--
+	}
+	return s[start:end]
+}
+
+// r1610SplitFields splits s on ASCII whitespace into dst, returning a slice of
+// fields. If there are more fields than len(dst) or any non-ASCII whitespace is
+// encountered, it falls back to strings.Fields to preserve exact behavior.
+func r1610SplitFields(s string, dst []string) []string {
+	n := 0
+	i := 0
+	for i < len(s) {
+		for i < len(s) {
+			c := s[i]
+			if c >= 0x80 {
+				return strings.Fields(s)
+			}
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+				break
+			}
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) {
+			c := s[i]
+			if c >= 0x80 {
+				return strings.Fields(s)
+			}
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+				break
+			}
+			i++
+		}
+		if n >= len(dst) {
+			return strings.Fields(s)
+		}
+		dst[n] = s[start:i]
+		n++
+	}
+	return dst[:n]
+}
+
+// r1610HasSuffixFold reports whether s ends with lowercase ASCII suffix,
+// matching ASCII letters case-insensitively without allocating.
+func r1610HasSuffixFold(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	off := len(s) - len(suffix)
+	for i := 0; i < len(suffix); i++ {
+		c := s[off+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != suffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleSetBlockCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [6]string
+	fields := r1610SplitFields(argument, fieldBuf[:])
 	if len(fields) < 4 || len(fields) > 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/setblock <x> <y> <z> <方块状态> [replace|keep|destroy]"))
 		return
 	}
 	mode := "replace"
 	if len(fields) == 5 {
-		mode = strings.ToLower(fields[4])
+		mode = r1610LowerASCII(fields[4])
 		if mode != "replace" && mode != "keep" && mode != "destroy" {
 			player.tryWrite(protocol.EncodeSystemChat("未知模式：" + mode + "（replace/keep/destroy）"))
 			return
@@ -183,47 +298,58 @@ type commandBlockFilter struct {
 
 // parseCommandBlockFilter 解析方块谓词（方块名/带属性子集/方块标签）。
 func parseCommandBlockFilter(spec string) (commandBlockFilter, error) {
-	trimmed := strings.ToLower(strings.TrimSpace(spec))
+	trimmed := r1610LowerASCII(r1610TrimSpace(spec))
 	if trimmed == "" {
 		return commandBlockFilter{}, fmt.Errorf("方块状态为空")
 	}
 	if strings.HasPrefix(trimmed, "#") {
-		rest := strings.TrimPrefix(trimmed, "#")
+		rest := trimmed[1:]
 		tagPart := rest
 		var props map[string]string
 		if open := strings.IndexByte(rest, '['); open >= 0 {
 			if !strings.HasSuffix(rest, "]") {
 				return commandBlockFilter{}, fmt.Errorf("属性列表缺少 ]")
 			}
-			tagPart = strings.TrimSpace(rest[:open])
+			tagPart = r1610TrimSpace(rest[:open])
 			parsed, err := parseBlockStateProps(rest[open+1 : len(rest)-1])
 			if err != nil {
 				return commandBlockFilter{}, err
 			}
 			props = parsed
 		}
-		tag := qualifyBlockName(tagPart)
+		tag := r1610QualifyBlockNameLower(tagPart)
 		if tag == "" {
 			return commandBlockFilter{}, fmt.Errorf("方块标签为空")
 		}
 		return commandBlockFilter{tag: tag, props: props, byTag: true}, nil
 	}
 	if open := strings.IndexByte(trimmed, '['); open >= 0 {
-		state, err := parseBlockStateSpec(trimmed)
-		if err != nil {
-			return commandBlockFilter{}, err
+		if !strings.HasSuffix(trimmed, "]") {
+			return commandBlockFilter{}, fmt.Errorf("属性列表缺少 ]")
 		}
+		namePart := r1610TrimSpace(trimmed[:open])
 		props, err := parseBlockStateProps(trimmed[open+1 : len(trimmed)-1])
 		if err != nil {
 			return commandBlockFilter{}, err
 		}
-		name := qualifyBlockName(strings.TrimSpace(trimmed[:open]))
+		name := r1610QualifyBlockNameLower(namePart)
+		if name == "" {
+			return commandBlockFilter{}, fmt.Errorf("方块名为空")
+		}
+		defaultID, err := registry.BlockStateID(name)
+		if err != nil {
+			return commandBlockFilter{}, err
+		}
+		state, err := r1610ResolveBlockState(name, defaultID, props)
+		if err != nil {
+			return commandBlockFilter{}, err
+		}
 		return commandBlockFilter{blockName: name, exactState: state, props: props}, nil
 	}
 	if strings.ContainsAny(trimmed, "]=") {
 		return commandBlockFilter{}, fmt.Errorf("属性列表缺少 [")
 	}
-	name := qualifyBlockName(trimmed)
+	name := r1610QualifyBlockNameLower(trimmed)
 	if name == "" {
 		return commandBlockFilter{}, fmt.Errorf("方块名为空")
 	}
@@ -308,7 +434,7 @@ func blockStateMatchesProps(state uint16, want map[string]string) bool {
 
 // parseBlockStateSpec 解析命令中的方块状态文本，返回注册表状态 ID。
 func parseBlockStateSpec(spec string) (uint16, error) {
-	spec = strings.ToLower(strings.TrimSpace(spec))
+	spec = r1610LowerASCII(r1610TrimSpace(spec))
 	if spec == "" {
 		return 0, fmt.Errorf("方块状态为空")
 	}
@@ -318,7 +444,7 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 		if !strings.HasSuffix(spec, "]") {
 			return 0, fmt.Errorf("属性列表缺少 ]")
 		}
-		namePart = strings.TrimSpace(spec[:open])
+		namePart = r1610TrimSpace(spec[:open])
 		rawProps := spec[open+1 : len(spec)-1]
 		parsed, err := parseBlockStateProps(rawProps)
 		if err != nil {
@@ -328,7 +454,7 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 	} else if strings.ContainsAny(spec, "]=") {
 		return 0, fmt.Errorf("属性列表缺少 [")
 	}
-	name := qualifyBlockName(namePart)
+	name := r1610QualifyBlockNameLower(namePart)
 	if name == "" {
 		return 0, fmt.Errorf("方块名为空")
 	}
@@ -339,6 +465,10 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 	if len(props) == 0 {
 		return defaultID, nil
 	}
+	return r1610ResolveBlockState(name, defaultID, props)
+}
+
+func r1610ResolveBlockState(name string, defaultID uint16, props map[string]string) (uint16, error) {
 	if len(props) == 1 {
 		if axis, ok := props["axis"]; ok {
 			if states, ok := registry.PlacementAxis[name]; ok {
@@ -388,14 +518,15 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 		}
 		return state, nil
 	}
-	merged := make(map[string]string, len(props))
-	if _, defaults, ok := registry.StateProps(defaultID); ok {
+	merged := props
+	if _, defaults, ok := registry.StateProps(defaultID); ok && len(defaults) > 0 {
+		merged = make(map[string]string, len(defaults)+len(props))
 		for key, value := range defaults {
 			merged[key] = value
 		}
-	}
-	for key, value := range props {
-		merged[key] = value
+		for key, value := range props {
+			merged[key] = value
+		}
 	}
 	// 墙/栅栏/玻璃板/梯子/告示牌不在 BlockPropertyStates；用放置表反查完整形态。
 	if registry.IsWallName(name) {
@@ -469,21 +600,30 @@ func parseBlockStateSpec(spec string) (uint16, error) {
 
 // parseBlockStateProps 解析 [a=b,c=d] 中的属性表。
 func parseBlockStateProps(raw string) (map[string]string, error) {
-	if strings.TrimSpace(raw) == "" {
+	if r1610TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("属性列表为空")
 	}
-	pairs := strings.Split(raw, ",")
-	if len(pairs) > 64 {
+	count := strings.Count(raw, ",") + 1
+	if count > 64 {
 		return nil, fmt.Errorf("属性数量过多")
 	}
-	props := make(map[string]string, len(pairs))
-	for _, pair := range pairs {
-		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+	props := make(map[string]string, count)
+	rest := raw
+	for {
+		var pair string
+		if comma := strings.IndexByte(rest, ','); comma >= 0 {
+			pair = rest[:comma]
+			rest = rest[comma+1:]
+		} else {
+			pair = rest
+			rest = ""
+		}
+		key, value, ok := strings.Cut(r1610TrimSpace(pair), "=")
 		if !ok {
 			return nil, fmt.Errorf("属性 %q 缺少 =", pair)
 		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
+		key = r1610TrimSpace(key)
+		value = r1610TrimSpace(value)
 		if key == "" || value == "" {
 			return nil, fmt.Errorf("属性 %q 缺少名称或值", pair)
 		}
@@ -491,6 +631,9 @@ func parseBlockStateProps(raw string) (map[string]string, error) {
 			return nil, fmt.Errorf("属性 %s 重复", key)
 		}
 		props[key] = value
+		if count--; count == 0 {
+			break
+		}
 	}
 	return props, nil
 }
@@ -540,16 +683,20 @@ func leafStateWithProps(defaultID uint16, props map[string]string) (uint16, bool
 	return r.Start + uint16(index), true
 }
 
-// qualifyBlockName 补全默认命名空间并转小写。
-func qualifyBlockName(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
+// r1610QualifyBlockNameLower assumes name is already trimmed and lowercased.
+func r1610QualifyBlockNameLower(name string) string {
 	if name == "" {
 		return ""
 	}
-	if !strings.Contains(name, ":") {
-		name = "minecraft:" + name
+	if strings.IndexByte(name, ':') < 0 {
+		return "minecraft:" + name
 	}
 	return name
+}
+
+// qualifyBlockName 补全默认命名空间并转小写。
+func qualifyBlockName(name string) string {
+	return r1610QualifyBlockNameLower(r1610LowerASCII(r1610TrimSpace(name)))
 }
 
 // formatBlockProps 把属性表格式化为便于报错的 k=v 文本。

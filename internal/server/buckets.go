@@ -7,6 +7,7 @@ package server
 import (
 	"encoding/binary"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -14,6 +15,132 @@ import (
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+const (
+	r1607CauldronNone       uint8 = 0
+	r1607CauldronEmpty      uint8 = 1
+	r1607CauldronWater      uint8 = 0x20
+	r1607CauldronLava       uint8 = 0x30
+	r1607CauldronPowderSnow uint8 = 0x40
+)
+
+type r1607BucketData struct {
+	bucketID           int32
+	waterBucketID      int32
+	lavaBucketID       int32
+	powderSnowBucketID int32
+	axolotlBucketID    int32
+	glassBottleID      int32
+	potionID           int32
+	waterPotionID      int32
+
+	emptyCauldron     uint16
+	emptyCauldronOK   bool
+	lavaCauldron      uint16
+	lavaCauldronOK    bool
+	waterCauldronFull uint16
+	waterCauldronOK   bool
+	snowCauldronFull  uint16
+	snowCauldronOK    bool
+	cauldronMeta      []uint8
+
+	soundFillWater      int32
+	soundFillLava       int32
+	soundEmptyWater     int32
+	soundEmptyLava      int32
+	soundFillAxolotl    int32
+	soundEmptyAxolotl   int32
+	soundFillPowderSnow int32
+	soundEmptyPowder    int32
+	soundBottleFill     int32
+}
+
+func r1607ResolveItemID(name string) int32 {
+	if id, err := registry.ItemID(name); err == nil {
+		return id
+	}
+	return -1
+}
+
+func r1607ResolveSoundID(name string) int32 {
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", name); ok {
+		return id
+	}
+	return -1
+}
+
+var r1607BucketTables = sync.OnceValue(func() *r1607BucketData {
+	data := &r1607BucketData{
+		bucketID:            r1607ResolveItemID(bucketItemName),
+		waterBucketID:       r1607ResolveItemID(waterBucketItemName),
+		lavaBucketID:        r1607ResolveItemID(lavaBucketItemName),
+		powderSnowBucketID:  r1607ResolveItemID(powderSnowBucketItemName),
+		axolotlBucketID:     r1607ResolveItemID(axolotlBucketItemName),
+		glassBottleID:       r1607ResolveItemID("minecraft:glass_bottle"),
+		potionID:            r1607ResolveItemID("minecraft:potion"),
+		soundFillWater:      r1607ResolveSoundID("minecraft:item.bucket.fill"),
+		soundFillLava:       r1607ResolveSoundID("minecraft:item.bucket.fill_lava"),
+		soundEmptyWater:     r1607ResolveSoundID("minecraft:item.bucket.empty"),
+		soundEmptyLava:      r1607ResolveSoundID("minecraft:item.bucket.empty_lava"),
+		soundFillAxolotl:    r1607ResolveSoundID("minecraft:item.bucket.fill_axolotl"),
+		soundEmptyAxolotl:   r1607ResolveSoundID("minecraft:item.bucket.empty_axolotl"),
+		soundFillPowderSnow: r1607ResolveSoundID("minecraft:item.bucket.fill_powder_snow"),
+		soundEmptyPowder:    r1607ResolveSoundID("minecraft:item.bucket.empty_powder_snow"),
+		soundBottleFill:     r1607ResolveSoundID("minecraft:item.bottle.fill"),
+	}
+	if pid, ok := registry.PotionIDByName("minecraft:water"); ok {
+		data.waterPotionID = pid
+	}
+	data.emptyCauldron, data.emptyCauldronOK = registry.BlockStateIDs["minecraft:cauldron"]
+	data.lavaCauldron, data.lavaCauldronOK = registry.BlockStateIDs["minecraft:lava_cauldron"]
+	data.waterCauldronFull, data.waterCauldronOK = cauldronWaterState(3)
+	data.snowCauldronFull, data.snowCauldronOK = snowCauldronState(3)
+
+	var tmp [65536]uint8
+	maxID := 0
+	if data.emptyCauldronOK && int(data.emptyCauldron) > 0 {
+		id := int(data.emptyCauldron)
+		tmp[id] = r1607CauldronEmpty
+		if id > maxID {
+			maxID = id
+		}
+	}
+	if data.lavaCauldronOK && int(data.lavaCauldron) > 0 {
+		id := int(data.lavaCauldron)
+		tmp[id] = r1607CauldronLava
+		if id > maxID {
+			maxID = id
+		}
+	}
+	for level := 1; level <= 3; level++ {
+		if st, ok := cauldronWaterState(level); ok && int(st) > 0 {
+			id := int(st)
+			tmp[id] = r1607CauldronWater | uint8(level)
+			if id > maxID {
+				maxID = id
+			}
+		}
+		if st, ok := snowCauldronState(level); ok && int(st) > 0 {
+			id := int(st)
+			tmp[id] = r1607CauldronPowderSnow | uint8(level)
+			if id > maxID {
+				maxID = id
+			}
+		}
+	}
+	if maxID > 0 {
+		data.cauldronMeta = make([]uint8, maxID+1)
+		copy(data.cauldronMeta, tmp[:maxID+1])
+	}
+	return data
+})
+
+func r1607CauldronMetaOf(tbl *r1607BucketData, state uint16) uint8 {
+	if int(state) >= len(tbl.cauldronMeta) {
+		return r1607CauldronNone
+	}
+	return tbl.cauldronMeta[state]
+}
 
 // 桶（对照 1.21.11 反编译的 BucketItem 与发射器的桶行为 lg$10/lg$11）。
 //
@@ -67,14 +194,22 @@ func bucketFluidName(name string) (string, bool) {
 	return "", false
 }
 
+// r1607PlayBucketSoundID 使用预解析音效 ID 播放桶音效。
+func (s *Server) r1607PlayBucketSoundID(dim world.Dimension, x, y, z int, soundID int32) {
+	if soundID < 0 {
+		return
+	}
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0), dim, float64(x), float64(z), nil)
+}
+
 // playBucketSound 向附近玩家播放桶音效（空/满、水/岩浆）。
 func (s *Server) playBucketSound(dim world.Dimension, x, y, z int, name string) {
 	soundID, ok := registry.StaticEntryID("minecraft:sound_event", name)
 	if !ok {
 		return
 	}
-	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
-		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0), dim, float64(x), float64(z), nil)
+	s.r1607PlayBucketSoundID(dim, x, y, z, soundID)
 }
 
 // placeFluidSource 在 (x,y,z) 放置流体源（可替换且非同一流体源时）。
@@ -126,8 +261,11 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	if stack.IsEmpty() {
 		return false
 	}
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
+	tbl := r1607BucketTables()
+	itemID := stack.ItemID
+	// 快速拒绝非桶物品（绝大多数玩家右键都不是拿着桶）。
+	if itemID != tbl.bucketID && itemID != tbl.waterBucketID && itemID != tbl.lavaBucketID &&
+		itemID != tbl.powderSnowBucketID && itemID != tbl.axolotlBucketID {
 		return false
 	}
 	if use.Direction < 0 || int(use.Direction) >= len(blockFaceOffsets) {
@@ -140,11 +278,11 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	offset := blockFaceOffsets[use.Direction]
 	// 炼药锅：岩浆/细雪锅的桶装入与取出（原版 Cauldron 的
 	// LayeredCauldronBlock / LavaCauldronBlock 交互）。
-	if s.tryUseCauldronBucket(player, w, use, name) {
+	if s.r1607TryUseCauldronBucketID(player, w, use, itemID, tbl) {
 		return true
 	}
 	// 空桶：收集点击位置的源流体（原版 SOURCE_ONLY 射线检测）。
-	if name == bucketItemName {
+	if itemID == tbl.bucketID {
 		if _, ok := world.SectionIndex(use.Y); !ok || !s.insideBorder(float64(use.X)+0.5, float64(use.Z)+0.5) {
 			return false
 		}
@@ -156,20 +294,24 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 				return false
 			}
 			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-			filled, err := registry.ItemID(waterBucketItemName)
-			if err != nil {
+			if tbl.waterBucketID < 0 {
 				return false
 			}
-			s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:item.bucket.fill")
-			s.replaceHeldItemWithRemainder(player, filled)
-			advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
+			s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, tbl.soundFillWater)
+			s.replaceHeldItemWithRemainder(player, tbl.waterBucketID)
+			advancementTriggerFilledBucket(s, player, item.Stack{ItemID: tbl.waterBucketID, Count: 1})
 			return true
 		}
 		if !isFluid || !info.source {
 			return false
 		}
-		filled, err := registry.ItemID(filledBucketItemName(info.name))
-		if err != nil {
+		filled := tbl.waterBucketID
+		soundID := tbl.soundFillWater
+		if info.name == lavaBlockName {
+			filled = tbl.lavaBucketID
+			soundID = tbl.soundFillLava
+		}
+		if filled < 0 {
 			return false
 		}
 		if !w.SetBlock(use.X, use.Y, use.Z, world.AirBlock) {
@@ -177,18 +319,26 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(world.AirBlock))
 		s.updateFluidsAround(dim, use.X, use.Y, use.Z)
-		s.playBucketSound(dim, use.X, use.Y, use.Z, bucketFillSound(info.name))
+		s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, soundID)
 		s.replaceHeldItemWithRemainder(player, filled)
 		advancementTriggerFilledBucket(s, player, item.Stack{ItemID: filled, Count: 1})
 		return true
 	}
 	// 美西螈桶：在点击面外侧的水面释放美西螈并变回空桶。
-	if name == axolotlBucketItemName {
+	if itemID == tbl.axolotlBucketID {
 		return s.releaseAxolotlBucket(player, w, use)
 	}
 	// 水桶/岩浆桶：在点击面外侧放置源流体。
-	fluidName, isBucket := bucketFluidName(name)
-	if !isBucket {
+	var fluidName string
+	var emptySound int32
+	switch itemID {
+	case tbl.waterBucketID:
+		fluidName = waterBlockName
+		emptySound = tbl.soundEmptyWater
+	case tbl.lavaBucketID:
+		fluidName = lavaBlockName
+		emptySound = tbl.soundEmptyLava
+	default:
 		return false
 	}
 	tx, ty, tz := use.X+offset[0], use.Y+offset[1], use.Z+offset[2]
@@ -203,16 +353,12 @@ func (s *Server) tryUseBucket(player *session, w *world.World, use protocol.UseI
 	if !placed {
 		return false
 	}
-	s.playBucketSound(dim, tx, ty, tz, bucketEmptySound(fluidName))
+	s.r1607PlayBucketSoundID(dim, tx, ty, tz, emptySound)
 	// 生存模式消耗水桶并退还空桶；创造模式保留当前桶（原版创造不消耗）。
-	if player.gameModeID() == 1 {
+	if player.gameModeID() == 1 || tbl.bucketID < 0 {
 		return true
 	}
-	bucketID, err := registry.ItemID(bucketItemName)
-	if err != nil {
-		return true
-	}
-	s.replaceHeldItemWithRemainder(player, bucketID)
+	s.replaceHeldItemWithRemainder(player, tbl.bucketID)
 	return true
 }
 
@@ -224,7 +370,8 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand
 	}
-	if !isItem(player.inventory.Get(handSlot), waterBucketItemName) {
+	tbl := r1607BucketTables()
+	if held := player.inventory.Get(handSlot); tbl.waterBucketID < 0 || held.ItemID != tbl.waterBucketID || held.IsEmpty() {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
@@ -245,8 +392,8 @@ func (s *Server) tryBucketAxolotl(player *session, details protocol.InteractDeta
 	delete(s.mobs, id)
 	s.entityMu.Unlock()
 	// 原版先播放实体音效再移除实体（cti.a 的 playSound 早于 discard）。
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.bucket.fill_axolotl"); ok {
-		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(soundID, protocol.SoundCategoryNeutral,
+	if tbl.soundFillAxolotl >= 0 {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(tbl.soundFillAxolotl, protocol.SoundCategoryNeutral,
 			id, 1, 1, 0), x, z, s.playerSnapshot())
 	}
 	var removeIDs [1]int32
@@ -281,16 +428,13 @@ func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use proto
 	if m == nil {
 		return false
 	}
+	tbl := r1607BucketTables()
 	s.applyAxolotlBucketState(m, axolotlBucketVariant(held), axolotlBucketAge(held))
-	s.playBucketSound(dim, tx, ty, tz, "minecraft:item.bucket.empty_axolotl")
-	if player.gameModeID() == 1 { // 创造模式保留美西螈桶
+	s.r1607PlayBucketSoundID(dim, tx, ty, tz, tbl.soundEmptyAxolotl)
+	if player.gameModeID() == 1 || tbl.bucketID < 0 { // 创造模式保留美西螈桶
 		return true
 	}
-	bucketID, err := registry.ItemID(bucketItemName)
-	if err != nil {
-		return true
-	}
-	s.replaceHeldItemWithRemainder(player, bucketID)
+	s.replaceHeldItemWithRemainder(player, tbl.bucketID)
 	return true
 }
 
@@ -333,8 +477,8 @@ func (s *Server) applyAxolotlBucketState(m *mob, variant uint8, age int32) {
 
 // axolotlBucketStack 构造收起的美西螈桶：写入变体与 Age 组件。
 func axolotlBucketStack(m *mob) (item.Stack, bool) {
-	id, err := registry.ItemID(axolotlBucketItemName)
-	if err != nil {
+	id := r1607BucketTables().axolotlBucketID
+	if id < 0 {
 		return item.Empty(), false
 	}
 	variant := m.AxolotlVariant
@@ -473,8 +617,8 @@ func (s *Server) dispenserEmptyBucket(w *world.World, dim world.Dimension, pos [
 	if !placed && !fizz {
 		return stack, false
 	}
-	bucketID, err := registry.ItemID(bucketItemName)
-	if err != nil {
+	bucketID := r1607BucketTables().bucketID
+	if bucketID < 0 {
 		return stack, false
 	}
 	return item.Stack{ItemID: bucketID, Count: 1}, true
@@ -501,9 +645,12 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 	if !isFluid || !info.source {
 		return stack, item.Empty(), false
 	}
-	filledName := filledBucketItemName(info.name)
-	filledID, err := registry.ItemID(filledName)
-	if err != nil {
+	tbl := r1607BucketTables()
+	filledID := tbl.waterBucketID
+	if info.name == lavaBlockName {
+		filledID = tbl.lavaBucketID
+	}
+	if filledID < 0 {
 		return stack, item.Empty(), false
 	}
 	if !w.SetBlock(x, y, z, world.AirBlock) {
@@ -534,105 +681,91 @@ func (s *Server) dispenserFillBucket(w *world.World, dim world.Dimension, pos [3
 //
 // 返回 true 表示交互已被处理。创造模式保留手持桶（与原版一致）。
 func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use protocol.UseItemOn, heldName string) bool {
-	dim := w.Dimension()
+	tbl := r1607BucketTables()
+	var heldID int32 = -1
+	switch heldName {
+	case bucketItemName:
+		heldID = tbl.bucketID
+	case waterBucketItemName:
+		heldID = tbl.waterBucketID
+	case lavaBucketItemName:
+		heldID = tbl.lavaBucketID
+	case powderSnowBucketItemName:
+		heldID = tbl.powderSnowBucketID
+	default:
+		return false
+	}
+	if heldID < 0 {
+		return false
+	}
+	return s.r1607TryUseCauldronBucketID(player, w, use, heldID, tbl)
+}
+
+func (s *Server) r1607TryUseCauldronBucketID(player *session, w *world.World, use protocol.UseItemOn, heldID int32, tbl *r1607BucketData) bool {
 	current := w.BlockAtNoLoad(use.X, use.Y, use.Z)
-	currentName, ok := registry.BlockNameByState(current)
-	if !ok {
+	meta := r1607CauldronMetaOf(tbl, current)
+	if meta == r1607CauldronNone || !tbl.emptyCauldronOK {
 		return false
 	}
-	emptyCauldron, ok := registry.BlockStateIDs["minecraft:cauldron"]
-	if !ok {
-		return false
-	}
-	setCauldron := func(next uint16, sound string) {
+	dim := w.Dimension()
+	setCauldron := func(next uint16, soundID int32) {
 		if !w.SetBlock(use.X, use.Y, use.Z, next) {
 			return
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-		s.playBucketSound(dim, use.X, use.Y, use.Z, sound)
+		s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, soundID)
 	}
 	switch {
-	case heldName == bucketItemName && currentName == "minecraft:water_cauldron":
+	case heldID == tbl.bucketID && (meta&0xf0) == r1607CauldronWater:
 		// 原版 WATER 交互表只允许空桶从 level=3 的水锅取水。
-		level, ok := cauldronLevel(current)
-		if !ok || level != 3 {
+		if (meta & 0x0f) != 3 {
 			return false
 		}
-		setCauldron(emptyCauldron, "minecraft:item.bucket.fill")
-		if player.gameModeID() != 1 {
-			filled, err := registry.ItemID(waterBucketItemName)
-			if err != nil {
-				return true
-			}
-			s.replaceHeldItemWithRemainder(player, filled)
+		setCauldron(tbl.emptyCauldron, tbl.soundFillWater)
+		if player.gameModeID() != 1 && tbl.waterBucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, tbl.waterBucketID)
 		}
 		return true
-	case heldName == waterBucketItemName && (currentName == "minecraft:cauldron" || currentName == "minecraft:water_cauldron"):
-		// 原版水桶倒入炼药锅：无论空锅还是已有水位，都直接设为 level=3；
-		// 满水锅也走同一交互（音效与桶的 remainder 处理）。
-		full, ok := cauldronWaterState(3)
-		if !ok {
+	case heldID == tbl.waterBucketID && (meta == r1607CauldronEmpty || (meta&0xf0) == r1607CauldronWater):
+		if !tbl.waterCauldronOK {
 			return false
 		}
-		setCauldron(full, "minecraft:item.bucket.empty")
-		if player.gameModeID() != 1 {
-			empty, err := registry.ItemID(bucketItemName)
-			if err != nil {
-				return true
-			}
-			s.replaceHeldItemWithRemainder(player, empty)
+		setCauldron(tbl.waterCauldronFull, tbl.soundEmptyWater)
+		if player.gameModeID() != 1 && tbl.bucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, tbl.bucketID)
 		}
 		return true
-	case heldName == bucketItemName && currentName == "minecraft:lava_cauldron":
-		setCauldron(emptyCauldron, "minecraft:item.bucket.fill_lava")
-		if player.gameModeID() != 1 {
-			filled, err := registry.ItemID(lavaBucketItemName)
-			if err != nil {
-				return true
-			}
-			s.replaceHeldItemWithRemainder(player, filled)
+	case heldID == tbl.bucketID && meta == r1607CauldronLava:
+		setCauldron(tbl.emptyCauldron, tbl.soundFillLava)
+		if player.gameModeID() != 1 && tbl.lavaBucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, tbl.lavaBucketID)
 		}
 		return true
-	case heldName == lavaBucketItemName && currentName == "minecraft:cauldron":
-		lavaCauldron, ok := registry.BlockStateIDs["minecraft:lava_cauldron"]
-		if !ok {
+	case heldID == tbl.lavaBucketID && meta == r1607CauldronEmpty:
+		if !tbl.lavaCauldronOK {
 			return false
 		}
-		setCauldron(lavaCauldron, "minecraft:item.bucket.empty_lava")
-		if player.gameModeID() != 1 {
-			empty, err := registry.ItemID(bucketItemName)
-			if err != nil {
-				return true
-			}
-			s.replaceHeldItemWithRemainder(player, empty)
+		setCauldron(tbl.lavaCauldron, tbl.soundEmptyLava)
+		if player.gameModeID() != 1 && tbl.bucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, tbl.bucketID)
 		}
 		return true
-	case heldName == bucketItemName && currentName == "minecraft:powder_snow_cauldron":
-		level, ok := powderSnowCauldronLevel(current)
-		if !ok || level != 3 {
+	case heldID == tbl.bucketID && (meta&0xf0) == r1607CauldronPowderSnow:
+		if (meta & 0x0f) != 3 {
 			return false
 		}
-		setCauldron(emptyCauldron, "minecraft:item.bucket.fill_powder_snow")
-		if player.gameModeID() != 1 {
-			filled, err := registry.ItemID(powderSnowBucketItemName)
-			if err != nil {
-				return true
-			}
-			s.replaceHeldItemWithRemainder(player, filled)
+		setCauldron(tbl.emptyCauldron, tbl.soundFillPowderSnow)
+		if player.gameModeID() != 1 && tbl.powderSnowBucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, tbl.powderSnowBucketID)
 		}
 		return true
-	case heldName == powderSnowBucketItemName && currentName == "minecraft:cauldron":
-		full, ok := snowCauldronState(3)
-		if !ok {
+	case heldID == tbl.powderSnowBucketID && meta == r1607CauldronEmpty:
+		if !tbl.snowCauldronOK {
 			return false
 		}
-		setCauldron(full, "minecraft:item.bucket.empty_powder_snow")
-		if player.gameModeID() != 1 {
-			empty, err := registry.ItemID(bucketItemName)
-			if err != nil {
-				return true
-			}
-			s.replaceHeldItemWithRemainder(player, empty)
+		setCauldron(tbl.snowCauldronFull, tbl.soundEmptyPowder)
+		if player.gameModeID() != 1 && tbl.bucketID >= 0 {
+			s.replaceHeldItemWithRemainder(player, tbl.bucketID)
 		}
 		return true
 	}
@@ -641,11 +774,11 @@ func (s *Server) tryUseCauldronBucket(player *session, w *world.World, use proto
 
 // powderSnowCauldronLevel 返回细雪锅的层数（1–3）；非细雪锅返回 false。
 func powderSnowCauldronLevel(state uint16) (int, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != "minecraft:powder_snow_cauldron" {
+	meta := r1607CauldronMetaOf(r1607BucketTables(), state)
+	if (meta & 0xf0) != r1607CauldronPowderSnow {
 		return 0, false
 	}
-	level := int(state-r.Start) + 1
+	level := int(meta & 0x0f)
 	if level < 1 || level > 3 {
 		return 0, false
 	}
@@ -659,16 +792,17 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 	if held.IsEmpty() {
 		return false
 	}
-	if name, ok := registry.ItemName(held.ItemID); !ok || name != "minecraft:glass_bottle" {
+	tbl := r1607BucketTables()
+	if tbl.glassBottleID < 0 || held.ItemID != tbl.glassBottleID {
 		return false
 	}
 	state := w.BlockAtNoLoad(use.X, use.Y, use.Z)
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != "minecraft:water_cauldron" {
+	meta := r1607CauldronMetaOf(tbl, state)
+	if (meta & 0xf0) != r1607CauldronWater {
 		return false
 	}
-	level, ok := cauldronLevel(state)
-	if !ok || level <= 0 {
+	level := int(meta & 0x0f)
+	if level <= 0 {
 		return false
 	}
 	next, ok := cauldronWaterState(level - 1)
@@ -677,15 +811,10 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 	}
 	dim := player.dimensionID()
 	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-	waterPotionID, ok := registry.PotionIDByName("minecraft:water")
-	if !ok {
-		waterPotionID = 0
-	}
-	bottle, err := item.FromName("minecraft:potion", 1)
-	if err != nil {
+	if tbl.potionID < 0 {
 		return true
 	}
-	bottle.PotionID = waterPotionID + 1
+	bottle := item.Stack{ItemID: tbl.potionID, Count: 1, PotionID: tbl.waterPotionID + 1}
 	slot := player.selectedHotbarSlot()
 	if held.Count <= 1 {
 		player.inventory.Set(slot, bottle)
@@ -703,6 +832,6 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 			s.dropItemFromPlayerStack(player, bottle)
 		}
 	}
-	s.playBucketSound(dim, use.X, use.Y, use.Z, "minecraft:item.bottle.fill")
+	s.r1607PlayBucketSoundID(dim, use.X, use.Y, use.Z, tbl.soundBottleFill)
 	return true
 }

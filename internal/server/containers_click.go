@@ -326,6 +326,7 @@ func clickPickupAll(player *session, backing slotBacking, working []item.Stack, 
 	if cursor.IsEmpty() {
 		return cursor
 	}
+	picker, hasPicker := backing.(slotPicker)
 	for i := range working {
 		if cursor.Count >= limit {
 			break
@@ -334,7 +335,7 @@ func clickPickupAll(player *session, backing slotBacking, working []item.Stack, 
 		if stack.IsEmpty() || !stack.SameKind(cursor) {
 			continue
 		}
-		if !backing.Supported(i) || !canPickupFrom(backing, i, player) {
+		if !backing.Supported(i) || (hasPicker && !picker.CanPickup(i, player)) {
 			continue
 		}
 		moved := min(limit-cursor.Count, stack.Count)
@@ -488,6 +489,10 @@ func quickCraftDistribute(backing slotBacking, working []item.Stack, cursor item
 	case 2:
 		perSlot = cursor.MaxStack()
 	}
+	placer, hasPlacer := backing.(slotPlacer)
+	_, isMerchant := backing.(merchantSlotBacking)
+	limiter, hasLimiter := backing.(slotLimiter)
+	cursorMax := cursor.MaxStack()
 	remaining := count
 	for _, slot := range drag.slots {
 		if slot < 0 || slot >= len(working) {
@@ -497,14 +502,23 @@ func quickCraftDistribute(backing slotBacking, working []item.Stack, cursor item
 			continue
 		}
 		stack := working[slot]
-		if !canItemQuickReplace(stack, cursor, true) || !canPlaceInto(backing, slot, cursor) {
+		if !canItemQuickReplace(stack, cursor, true) {
+			continue
+		}
+		if hasPlacer && !(isMerchant && slot >= merchantSlotCount) && !placer.CanPlace(slot, cursor) {
 			continue
 		}
 		existing := int32(0)
 		if !stack.IsEmpty() {
 			existing = stack.Count
 		}
-		limit := min(cursor.MaxStack(), slotLimitAt(backing, slot, cursor.MaxStack()))
+		slotLimit := cursorMax
+		if hasLimiter {
+			if l := limiter.SlotLimit(slot); l > 0 {
+				slotLimit = l
+			}
+		}
+		limit := min(cursorMax, slotLimit)
 		if existing >= limit {
 			continue
 		}
@@ -856,6 +870,9 @@ func quickMoveArea(backing slotBacking, working []item.Stack, stack item.Stack, 
 	if reverse {
 		first, last, step = end-1, start-1, -1
 	}
+	placer, hasPlacer := backing.(slotPlacer)
+	_, isMerchant := backing.(merchantSlotBacking)
+	limiter, hasLimiter := backing.(slotLimiter)
 	moved := false
 	// 第一遍：并入同类未满堆叠（原版 isStackable 分支）。
 	if limit > 1 {
@@ -864,10 +881,18 @@ func quickMoveArea(backing slotBacking, working []item.Stack, stack item.Stack, 
 				break
 			}
 			current := working[i]
-			if current.IsEmpty() || !current.SameKind(stack) || !canPlaceInto(backing, i, stack) {
+			if current.IsEmpty() || !current.SameKind(stack) {
 				continue
 			}
-			slotLimit := slotLimitAt(backing, i, limit)
+			if hasPlacer && !(isMerchant && i >= merchantSlotCount) && !placer.CanPlace(i, stack) {
+				continue
+			}
+			slotLimit := limit
+			if hasLimiter {
+				if l := limiter.SlotLimit(i); l > 0 {
+					slotLimit = l
+				}
+			}
 			if current.Count >= slotLimit {
 				continue
 			}
@@ -881,11 +906,20 @@ func quickMoveArea(backing slotBacking, working []item.Stack, stack item.Stack, 
 	// 第二遍：放入第一个可接受的空槽（原版只放一个空槽，之后返回）。
 	if stack.Count > 0 {
 		for i := first; i != last; i += step {
-			if !working[i].IsEmpty() || !canPlaceInto(backing, i, stack) {
+			if !working[i].IsEmpty() {
 				continue
 			}
+			if hasPlacer && !(isMerchant && i >= merchantSlotCount) && !placer.CanPlace(i, stack) {
+				continue
+			}
+			slotLimit := limit
+			if hasLimiter {
+				if l := limiter.SlotLimit(i); l > 0 {
+					slotLimit = l
+				}
+			}
 			placed := stack
-			placed.Count = min(slotLimitAt(backing, i, limit), stack.Count)
+			placed.Count = min(slotLimit, stack.Count)
 			working[i] = placed
 			stack.Count -= placed.Count
 			moved = true
@@ -914,13 +948,25 @@ func moveOneInto(backing slotBacking, working []item.Stack, slot int, stack *ite
 // mergeIntoArea 把 stack 合并/放入 [start, end) 区间，返回剩余部分。
 func mergeIntoArea(backing slotBacking, working []item.Stack, stack item.Stack, start, end int) item.Stack {
 	limit := stack.MaxStack()
+	placer, hasPlacer := backing.(slotPlacer)
+	_, isMerchant := backing.(merchantSlotBacking)
+	limiter, hasLimiter := backing.(slotLimiter)
+	stackNonEmpty := !stack.IsEmpty()
 	// 先并入同类未满堆叠。
 	for i := start; i < end && stack.Count > 0; i++ {
 		current := working[i]
-		if current.IsEmpty() || !current.SameKind(stack) || !canPlaceInto(backing, i, stack) {
+		if current.IsEmpty() || !current.SameKind(stack) {
 			continue
 		}
-		slotLimit := slotLimitAt(backing, i, limit)
+		if hasPlacer && stackNonEmpty && !(isMerchant && i >= merchantSlotCount) && !placer.CanPlace(i, stack) {
+			continue
+		}
+		slotLimit := limit
+		if hasLimiter {
+			if l := limiter.SlotLimit(i); l > 0 {
+				slotLimit = l
+			}
+		}
 		if current.Count >= slotLimit {
 			continue
 		}
@@ -931,11 +977,20 @@ func mergeIntoArea(backing slotBacking, working []item.Stack, stack item.Stack, 
 	}
 	// 再放入空槽位。
 	for i := start; i < end && stack.Count > 0; i++ {
-		if !working[i].IsEmpty() || !canPlaceInto(backing, i, stack) {
+		if !working[i].IsEmpty() {
 			continue
 		}
+		if hasPlacer && stackNonEmpty && !(isMerchant && i >= merchantSlotCount) && !placer.CanPlace(i, stack) {
+			continue
+		}
+		slotLimit := limit
+		if hasLimiter {
+			if l := limiter.SlotLimit(i); l > 0 {
+				slotLimit = l
+			}
+		}
 		placed := stack
-		placed.Count = min(slotLimitAt(backing, i, limit), stack.Count)
+		placed.Count = min(slotLimit, stack.Count)
 		working[i] = placed
 		stack.Count -= placed.Count
 	}

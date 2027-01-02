@@ -350,18 +350,17 @@ func (r *Router) ensureRefinedFeatureResult(chunkX, chunkZ int, biomes *BiomeSou
 		if totalWrites > 0 {
 			prior = acquirePriorMap()
 			defer releasePriorMap(prior)
+			minWX := (chunkX - 1) << 4
+			minWZ := (chunkZ - 1) << 4
+			minY := r.setting.MinY
+			height := uint(r.setting.Height)
 			for _, res := range results {
 				if res == nil || len(res.writes) == 0 {
 					continue
 				}
 				for _, write := range res.writes {
 					wx, wy, wz := int(write.x), int(write.y), int(write.z)
-					dx := (wx >> 4) - chunkX
-					dz := (wz >> 4) - chunkZ
-					if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
-						continue
-					}
-					if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+					if uint(wx-minWX) >= 48 || uint(wz-minWZ) >= 48 || uint(wy-minY) >= height {
 						continue
 					}
 					prior[makeBiomeKey(wx, wy, wz)] = write.blockID
@@ -415,6 +414,10 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 			return
 		}
 		earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+		minWX := (chunkX - 1) << 4
+		minWZ := (chunkZ - 1) << 4
+		minY := r.setting.MinY
+		height := uint(r.setting.Height)
 		var prior map[biomeKey]uint16
 		for _, d := range earlier {
 			res := r.ensureRefinedFeatureResult(chunkX+d[0], chunkZ+d[1], biomes)
@@ -423,12 +426,7 @@ func (r *Router) ensureRefined2FeatureResult(chunkX, chunkZ int, biomes *BiomeSo
 			}
 			for _, write := range res.writes {
 				wx, wy, wz := int(write.x), int(write.y), int(write.z)
-				dx := (wx >> 4) - chunkX
-				dz := (wz >> 4) - chunkZ
-				if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
-					continue
-				}
-				if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+				if uint(wx-minWX) >= 48 || uint(wz-minWZ) >= 48 || uint(wy-minY) >= height {
 					continue
 				}
 				if prior == nil {
@@ -602,22 +600,27 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		} else if baseSnap := r.baseChunkCache.getCompact(chunkCoord{x: chunk.ChunkX, z: chunk.ChunkZ}); baseSnap != nil {
 			baseSnap.restoreBaseInto(chunk)
 		}
-		for _, it := range items {
-			if it.result == nil {
-				continue
-			}
-			for _, write := range it.result.writes {
-				x, y, z := int(write.x), int(write.y), int(write.z)
-				if chunk.InRange(x, y, z) {
-					chunk.setBlockIDInRange(x, y, z, write.blockID)
+		r1603ReplayItems := func() {
+			minX, minY, minZ := chunk.MinX, chunk.MinY, chunk.MinZ
+			height := uint(chunk.Height)
+			for _, it := range items {
+				if it.result == nil {
+					continue
 				}
-			}
-			for pos, entity := range it.result.entities {
-				if chunk.InRange(pos[0], pos[1], pos[2]) {
-					chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+				for _, write := range it.result.writes {
+					x, y, z := int(write.x), int(write.y), int(write.z)
+					if uint(x-minX) < 16 && uint(z-minZ) < 16 && uint(y-minY) < height {
+						chunk.setBlockIDInRange(x, y, z, write.blockID)
+					}
+				}
+				for pos, entity := range it.result.entities {
+					if uint(pos[0]-minX) < 16 && uint(pos[2]-minZ) < 16 && uint(pos[1]-minY) < height {
+						chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
+					}
 				}
 			}
 		}
+		r1603ReplayItems()
 		chunk.featuresApplied = true
 		return
 	}
@@ -693,18 +696,20 @@ func (r *Router) applyRegionFeaturesOrdered(chunk *GeneratedChunk, biomes *Biome
 		}
 		return cmp.Compare(a.dz, b.dz)
 	})
+	minX, minY, minZ := chunk.MinX, chunk.MinY, chunk.MinZ
+	height := uint(chunk.Height)
 	for _, it := range items {
 		if it.result == nil {
 			continue
 		}
 		for _, write := range it.result.writes {
 			x, y, z := int(write.x), int(write.y), int(write.z)
-			if chunk.InRange(x, y, z) {
+			if uint(x-minX) < 16 && uint(z-minZ) < 16 && uint(y-minY) < height {
 				chunk.setBlockIDInRange(x, y, z, write.blockID)
 			}
 		}
 		for pos, entity := range it.result.entities {
-			if chunk.InRange(pos[0], pos[1], pos[2]) {
+			if uint(pos[0]-minX) < 16 && uint(pos[2]-minZ) < 16 && uint(pos[1]-minY) < height {
 				chunk.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 			}
 		}
@@ -719,7 +724,9 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 		return nil
 	}
 	minY := r.setting.MinY
-	maxY := minY + r.setting.Height
+	height := uint(r.setting.Height)
+	minWX := (chunkX - 1) << 4
+	minWZ := (chunkZ - 1) << 4
 	var prior map[biomeKey]uint16
 	// 按 (x,z) 递增顺序叠加更早邻区的独立地物写入（覆盖 2 跳范围内落入
 	// 当前区块 3×3 读取窗口的写入），保持覆盖语义且不依赖缓存时序。
@@ -737,12 +744,7 @@ func (r *Router) collectCausalNetherPrior(chunkX, chunkZ int) map[biomeKey]uint1
 			}
 			for _, write := range res.writes {
 				wx, wy, wz := int(write.x), int(write.y), int(write.z)
-				cdx := (wx >> 4) - chunkX
-				cdz := (wz >> 4) - chunkZ
-				if cdx < -1 || cdx > 1 || cdz < -1 || cdz > 1 {
-					continue
-				}
-				if wy < minY || wy >= maxY {
+				if uint(wx-minWX) >= 48 || uint(wz-minWZ) >= 48 || uint(wy-minY) >= height {
 					continue
 				}
 				if prior == nil {
@@ -827,6 +829,10 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 	}
 	chunkX, chunkZ := baseChunk.ChunkX, baseChunk.ChunkZ
 	earlier := [4][2]int{{-1, -1}, {-1, 0}, {-1, 1}, {0, -1}}
+	minWX := (chunkX - 1) << 4
+	minWZ := (chunkZ - 1) << 4
+	minY := r.setting.MinY
+	height := uint(r.setting.Height)
 	var prior map[biomeKey]uint16
 	for _, d := range earlier {
 		res := r.ensureRefinedFeatureResult(chunkX+d[0], chunkZ+d[1], biomes)
@@ -835,12 +841,7 @@ func (r *Router) computeRefined2OnChunk(baseChunk *GeneratedChunk, biomes *Biome
 		}
 		for _, write := range res.writes {
 			wx, wy, wz := int(write.x), int(write.y), int(write.z)
-			dx := (wx >> 4) - chunkX
-			dz := (wz >> 4) - chunkZ
-			if dx < -1 || dx > 1 || dz < -1 || dz > 1 {
-				continue
-			}
-			if wy < r.setting.MinY || wy >= r.setting.MinY+r.setting.Height {
+			if uint(wx-minWX) >= 48 || uint(wz-minWZ) >= 48 || uint(wy-minY) >= height {
 				continue
 			}
 			if prior == nil {

@@ -120,7 +120,7 @@ func (v *chatLastSeenValidator) applyUpdate(msg protocol.SignedChatMessage) ([][
 	if length := msg.AcknowledgedLength(); length > v.window {
 		return nil, fmt.Errorf("invalid acknowledged count: %d (expected: %d)", length, v.window)
 	}
-	entries := make([][]byte, 0, v.window)
+	var entries [][]byte
 	for i := 0; i < v.window; i++ {
 		acked := msg.AcknowledgedBit(i)
 		var pending *chatPendingMessage
@@ -132,6 +132,9 @@ func (v *chatLastSeenValidator) applyUpdate(msg protocol.SignedChatMessage) ([][
 				return nil, fmt.Errorf("missing last seen entry at index %d", i)
 			}
 			v.tracked[i] = pending.acknowledged()
+			if entries == nil {
+				entries = make([][]byte, 0, v.window)
+			}
 			entries = append(entries, pending.signature)
 			continue
 		}
@@ -434,42 +437,155 @@ func toLowerASCIIIfNeeded(s string) string {
 	return s
 }
 
+func r1605TrimSpace(s string) string {
+	start := 0
+	for start < len(s) {
+		c := s[start]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' {
+			start++
+			continue
+		}
+		if c >= 0x80 {
+			return strings.TrimSpace(s)
+		}
+		break
+	}
+	end := len(s)
+	for end > start {
+		c := s[end-1]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' {
+			end--
+			continue
+		}
+		if c >= 0x80 {
+			return strings.TrimSpace(s[start:])
+		}
+		break
+	}
+	return s[start:end]
+}
+
+func r1605IndexSpaceOrTab(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' || s[i] == '\t' {
+			return i
+		}
+	}
+	return -1
+}
+
+func r1605TrimLeftSpaceOrTab(s string) string {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return s[i:]
+}
+
+func r1605EqualFoldASCII(a, lowerB string) bool {
+	if len(a) != len(lowerB) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func r1605HasPrefixFoldASCII(s, lowerPrefix string) bool {
+	return len(s) >= len(lowerPrefix) && r1605EqualFoldASCII(s[:len(lowerPrefix)], lowerPrefix)
+}
+
+func r1605ExtractSignedCommandArg(rawCommand string) (signedCommandArgSpec, bool) {
+	if len(rawCommand) > 0 && rawCommand[0] == '/' {
+		rawCommand = rawCommand[1:]
+	}
+	trimmed := r1605TrimSpace(rawCommand)
+	if trimmed == "" {
+		return signedCommandArgSpec{}, false
+	}
+	verbEnd := r1605IndexSpaceOrTab(trimmed)
+	if verbEnd < 0 {
+		return signedCommandArgSpec{}, false
+	}
+	verb := trimmed[:verbEnd]
+	if r1605HasPrefixFoldASCII(verb, "minecraft:") {
+		verb = verb[len("minecraft:"):]
+	}
+	rest := r1605TrimLeftSpaceOrTab(trimmed[verbEnd+1:])
+	if rest == "" {
+		return signedCommandArgSpec{}, false
+	}
+	switch len(verb) {
+	case 1:
+		if verb[0] == 'w' || verb[0] == 'W' {
+			targetEnd := r1605IndexSpaceOrTab(rest)
+			if targetEnd < 0 {
+				return signedCommandArgSpec{}, false
+			}
+			msg := r1605TrimLeftSpaceOrTab(rest[targetEnd+1:])
+			if msg == "" {
+				return signedCommandArgSpec{}, false
+			}
+			return signedCommandArgSpec{names: signedArgMessageOnly, value: msg}, true
+		}
+	case 2:
+		if r1605EqualFoldASCII(verb, "tm") {
+			return signedCommandArgSpec{names: signedArgMessageOnly, value: rest}, true
+		}
+		if r1605EqualFoldASCII(verb, "me") {
+			// 原版 me 命令参数名为 "action"，gmcs 命令树对外声明为 "message"，两者均接受。
+			return signedCommandArgSpec{names: signedArgActionAndMessage, value: rest}, true
+		}
+	case 3:
+		if r1605EqualFoldASCII(verb, "say") {
+			return signedCommandArgSpec{names: signedArgMessageOnly, value: rest}, true
+		}
+		if r1605EqualFoldASCII(verb, "msg") {
+			targetEnd := r1605IndexSpaceOrTab(rest)
+			if targetEnd < 0 {
+				return signedCommandArgSpec{}, false
+			}
+			msg := r1605TrimLeftSpaceOrTab(rest[targetEnd+1:])
+			if msg == "" {
+				return signedCommandArgSpec{}, false
+			}
+			return signedCommandArgSpec{names: signedArgMessageOnly, value: msg}, true
+		}
+	case 4:
+		if r1605EqualFoldASCII(verb, "tell") {
+			targetEnd := r1605IndexSpaceOrTab(rest)
+			if targetEnd < 0 {
+				return signedCommandArgSpec{}, false
+			}
+			msg := r1605TrimLeftSpaceOrTab(rest[targetEnd+1:])
+			if msg == "" {
+				return signedCommandArgSpec{}, false
+			}
+			return signedCommandArgSpec{names: signedArgMessageOnly, value: msg}, true
+		}
+	case 7:
+		if r1605EqualFoldASCII(verb, "teammsg") {
+			return signedCommandArgSpec{names: signedArgMessageOnly, value: rest}, true
+		}
+	}
+	return signedCommandArgSpec{}, false
+}
+
 // extractSignedCommandArguments 从命令文本中提取需要签名的消息参数。
 // 对照原版 minecraft:message 参数（say、me、msg/tell/w、teammsg/tm）。
 func extractSignedCommandArguments(rawCommand string) []signedCommandArgSpec {
-	trimmed := strings.TrimSpace(strings.TrimPrefix(rawCommand, "/"))
-	if trimmed == "" {
+	spec, ok := r1605ExtractSignedCommandArg(rawCommand)
+	if !ok {
 		return nil
 	}
-	verbEnd := strings.IndexAny(trimmed, " \t")
-	if verbEnd < 0 {
-		return nil
-	}
-	verb := toLowerASCIIIfNeeded(trimmed[:verbEnd])
-	verb = strings.TrimPrefix(verb, "minecraft:")
-	rest := strings.TrimLeft(trimmed[verbEnd+1:], " \t")
-	if rest == "" {
-		return nil
-	}
-	switch verb {
-	case "say", "teammsg", "tm":
-		return []signedCommandArgSpec{{names: signedArgMessageOnly, value: rest}}
-	case "me":
-		// 原版 me 命令参数名为 "action"，gmcs 命令树对外声明为 "message"，两者均接受。
-		return []signedCommandArgSpec{{names: signedArgActionAndMessage, value: rest}}
-	case "msg", "tell", "w":
-		targetEnd := strings.IndexAny(rest, " \t")
-		if targetEnd < 0 {
-			return nil
-		}
-		msg := strings.TrimLeft(rest[targetEnd+1:], " \t")
-		if msg == "" {
-			return nil
-		}
-		return []signedCommandArgSpec{{names: signedArgMessageOnly, value: msg}}
-	default:
-		return nil
-	}
+	return []signedCommandArgSpec{spec}
 }
 
 func (spec signedCommandArgSpec) matchesName(name string) bool {
@@ -492,7 +608,7 @@ func (spec signedCommandArgSpec) matchesName(name string) bool {
 //     未知参数名、重复参数名、缺失必填参数签名、签名长度/密码学校验失败、时间戳倒退、
 //     公钥过期或消息链已损坏一律明确拒绝并断开，不伪造成功。
 func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, lastSeen [][]byte) string {
-	signableArgs := extractSignedCommandArguments(command.Command)
+	signableArg, hasSignableArg := r1605ExtractSignedCommandArg(command.Command)
 
 	s.chatMu.Lock()
 	chain := s.chatChain
@@ -500,14 +616,14 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 
 	if chain == nil {
 		if s.server != nil && s.server.secureProfileEnforced() &&
-			(len(signableArgs) > 0 || len(command.ArgumentSignatures) > 0) {
+			(hasSignableArg || len(command.ArgumentSignatures) > 0) {
 			return "chat.disabled.missingProfileKey"
 		}
 		return ""
 	}
 
 	if len(command.ArgumentSignatures) == 0 {
-		if len(signableArgs) == 0 {
+		if !hasSignableArg {
 			return ""
 		}
 		return "chat.disabled.missingProfileKey"
@@ -535,26 +651,13 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 	origLastMillis := chain.lastMillis
 	s.chatMu.Unlock()
 
-	var matchedBuf [4]bool
-	var matched []bool
-	if len(signableArgs) <= len(matchedBuf) {
-		matched = matchedBuf[:len(signableArgs)]
-	} else {
-		matched = make([]bool, len(signableArgs))
-	}
+	matched := false
 	for _, argSig := range command.ArgumentSignatures {
 		if len(argSig.Signature) != protocol.MaxChatSignatureLength {
 			s.breakChatChain(chain)
 			return "chat.disabled.invalid_signature"
 		}
-		specIdx := -1
-		for i, spec := range signableArgs {
-			if spec.matchesName(argSig.Name) {
-				specIdx = i
-				break
-			}
-		}
-		if specIdx < 0 || matched[specIdx] {
+		if !hasSignableArg || matched || !signableArg.matchesName(argSig.Name) {
 			s.breakChatChain(chain)
 			return "chat.disabled.invalid_signature"
 		}
@@ -564,7 +667,7 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 			curIndex,
 			command.Salt,
 			command.Timestamp,
-			signableArgs[specIdx].value,
+			signableArg.value,
 			lastSeen,
 		)
 		if !protocol.VerifyChatSignature(publicKey, payload, argSig.Signature) {
@@ -575,14 +678,12 @@ func (s *session) verifySignedChatCommand(command protocol.SignedChatCommand, la
 			s.breakChatChain(chain)
 			return "chat.disabled.chain_broken"
 		}
-		matched[specIdx] = true
+		matched = true
 		curIndex++
 	}
 
-	for _, ok := range matched {
-		if !ok {
-			return "chat.disabled.missingProfileKey"
-		}
+	if hasSignableArg && !matched {
+		return "chat.disabled.missingProfileKey"
 	}
 
 	if sentAt := time.UnixMilli(command.Timestamp); time.Since(sentAt) > chatMessageExpiry {

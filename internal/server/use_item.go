@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -14,6 +15,136 @@ import (
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 )
+
+const (
+	r1607UseNone uint8 = iota
+	r1607UseFireworkRocket
+	r1607UseEnderPearl
+	r1607UseEnderEye
+	r1607UseSnowball
+	r1607UseEgg
+	r1607UseSplashPotion
+	r1607UseLingeringPotion
+	r1607UseBow
+	r1607UseCrossbow
+	r1607UseFishingRod
+	r1607UseTrident
+	r1607UseShield
+	r1607UseSpyglass
+	r1607UseGoatHorn
+	r1607UseWrittenBook
+	r1607UseExperienceBottle
+	r1607UseGlassBottle
+	r1607UseChorusFruit
+)
+
+const (
+	r1607UseFlagKnown uint8 = 1 << iota
+	r1607UseFlagBundle
+	r1607UseFlagWritableBook
+	r1607UseFlagConsumable
+)
+
+type r1607UseItemData struct {
+	kinds                  []uint8
+	flags                  []uint8
+	writableBookID         int32
+	goatHornDefaultSoundID int32
+	goatHornSoundIDs       []int32
+}
+
+var r1607UseItemTables = sync.OnceValue(func() *r1607UseItemData {
+	data := &r1607UseItemData{
+		writableBookID:         -1,
+		goatHornDefaultSoundID: -1,
+	}
+	var maxID int32
+	for _, id := range registry.ItemIDs {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	if maxID >= 0 {
+		n := int(maxID) + 1
+		data.kinds = make([]uint8, n)
+		data.flags = make([]uint8, n)
+		for name, id := range registry.ItemIDs {
+			if id < 0 {
+				continue
+			}
+			f := r1607UseFlagKnown
+			if item.IsBundleName(name) {
+				f |= r1607UseFlagBundle
+			}
+			var k uint8
+			switch name {
+			case "minecraft:firework_rocket":
+				k = r1607UseFireworkRocket
+			case "minecraft:ender_pearl":
+				k = r1607UseEnderPearl
+			case "minecraft:ender_eye":
+				k = r1607UseEnderEye
+			case "minecraft:snowball":
+				k = r1607UseSnowball
+			case "minecraft:egg":
+				k = r1607UseEgg
+			case "minecraft:splash_potion":
+				k = r1607UseSplashPotion
+			case "minecraft:lingering_potion":
+				k = r1607UseLingeringPotion
+			case "minecraft:bow":
+				k = r1607UseBow
+			case "minecraft:crossbow":
+				k = r1607UseCrossbow
+			case "minecraft:fishing_rod":
+				k = r1607UseFishingRod
+			case "minecraft:trident":
+				k = r1607UseTrident
+			case "minecraft:shield":
+				k = r1607UseShield
+			case spyglassItemName:
+				k = r1607UseSpyglass
+			case "minecraft:goat_horn":
+				k = r1607UseGoatHorn
+			case "minecraft:written_book":
+				k = r1607UseWrittenBook
+			case "minecraft:experience_bottle":
+				k = r1607UseExperienceBottle
+			case "minecraft:glass_bottle":
+				k = r1607UseGlassBottle
+			case "minecraft:chorus_fruit":
+				k = r1607UseChorusFruit
+				f |= r1607UseFlagConsumable
+			case "minecraft:writable_book":
+				f |= r1607UseFlagWritableBook
+				data.writableBookID = id
+			case "minecraft:potion", "minecraft:milk_bucket", "minecraft:honey_bottle",
+				"minecraft:ominous_bottle", "minecraft:golden_apple", "minecraft:enchanted_golden_apple":
+				f |= r1607UseFlagConsumable
+			}
+			data.kinds[id] = k
+			data.flags[id] = f
+		}
+	}
+	if defSound, ok := goatHornSoundEvents[goatHornDefaultInstrument]; ok {
+		if sid, ok := registry.StaticEntryID("minecraft:sound_event", defSound); ok {
+			data.goatHornDefaultSoundID = sid
+		}
+	}
+	names := registry.SyncEntryNames("minecraft:instrument")
+	if len(names) > 0 {
+		data.goatHornSoundIDs = make([]int32, len(names))
+		for i, name := range names {
+			data.goatHornSoundIDs[i] = -1
+			if sound, ok := goatHornSoundEvents[name]; ok {
+				if sid, ok := registry.StaticEntryID("minecraft:sound_event", sound); ok {
+					data.goatHornSoundIDs[i] = sid
+				}
+			}
+		}
+	}
+	return data
+})
 
 // 使用物品（Use Item，serverbound 0x40）：进食、弓蓄力与盾牌格挡。
 //
@@ -107,6 +238,28 @@ func goatHornInstrument(stack item.Stack) (string, bool) {
 	return names[encoded-1], true
 }
 
+func r1607GoatHornSoundID(stack item.Stack) (int32, bool) {
+	tbl := r1607UseItemTables()
+	payload, present := stack.Component(instrumentComponentID)
+	if !present {
+		return tbl.goatHornDefaultSoundID, tbl.goatHornDefaultSoundID >= 0
+	}
+	kind, offset, err := protocol.DecodeVarInt(payload)
+	if err != nil || kind != 1 {
+		return 0, false
+	}
+	encoded, _, err := protocol.DecodeVarInt(payload[offset:])
+	if err != nil || encoded <= 0 {
+		return 0, false
+	}
+	idx := int(encoded - 1)
+	if idx >= len(tbl.goatHornSoundIDs) {
+		return 0, false
+	}
+	sid := tbl.goatHornSoundIDs[idx]
+	return sid, sid >= 0
+}
+
 // useGoatHorn 播放山羊角对应 instrument 的音效并向附近玩家广播。
 // 冷却期间直接忽略（原版 GoatHornItem 在冷却外才播放）；山羊角不消耗。
 // 音效分类为 records（原版 SoundSource.RECORDS），位置取玩家当前位置。
@@ -114,15 +267,7 @@ func (s *Server) useGoatHorn(player *session, stack item.Stack) {
 	if player.goatHornCooldown.Load() > 0 {
 		return
 	}
-	instrument, ok := goatHornInstrument(stack)
-	if !ok {
-		return
-	}
-	sound, ok := goatHornSoundEvents[instrument]
-	if !ok {
-		return
-	}
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", sound)
+	soundID, ok := r1607GoatHornSoundID(stack)
 	if !ok {
 		return
 	}
@@ -193,10 +338,15 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		player.cancelUseItem()
 		return
 	}
-	name, known := registry.ItemName(stack.ItemID)
-	if !known {
+	tbl := r1607UseItemTables()
+	if stack.ItemID < 0 || int(stack.ItemID) >= len(tbl.flags) {
 		return
 	}
+	flags := tbl.flags[stack.ItemID]
+	if flags&r1607UseFlagKnown == 0 {
+		return
+	}
+	kind := tbl.kinds[stack.ItemID]
 
 	// 已在使用同类物品：保持状态（弓蓄力不重置开始时刻）。
 	player.useMu.Lock()
@@ -241,14 +391,14 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.syncLivingFlags(player)
 		if spearTriggersSculkVibration(stack) {
 			s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
-		} else {
+		} else if name, ok := registry.ItemName(stack.ItemID); ok {
 			s.awardPlayerStat(player, scoreboardStatUsed, name, 1)
 		}
 		return
 	}
 
 	// 收纳袋：主手右键把副手物品按容量存入 / 副手空时取出最后存入的一件。
-	if hand == 0 && item.IsBundleName(name) {
+	if hand == 0 && (flags&r1607UseFlagBundle) != 0 {
 		s.useBundle(player, slot, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
@@ -259,36 +409,36 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		return
 	}
 
-	switch name {
-	case "minecraft:firework_rocket":
+	switch kind {
+	case r1607UseFireworkRocket:
 		s.useFireworkRocket(player, slot, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:ender_pearl":
+	case r1607UseEnderPearl:
 		s.throwEnderPearl(player, slot, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:ender_eye":
+	case r1607UseEnderEye:
 		s.useEnderEye(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:snowball":
+	case r1607UseSnowball:
 		s.throwThrownItem(player, slot, stack, false)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:egg":
+	case r1607UseEgg:
 		s.throwThrownItem(player, slot, stack, true)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:splash_potion":
+	case r1607UseSplashPotion:
 		s.throwPotion(player, slot, stack, false)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:lingering_potion":
+	case r1607UseLingeringPotion:
 		s.throwPotion(player, slot, stack, true)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:bow":
+	case r1607UseBow:
 		player.bowCharging = true
 		player.bowSlot = slot
 		player.bowItemID = stack.ItemID
@@ -298,7 +448,7 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.syncLivingFlags(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:crossbow":
+	case r1607UseCrossbow:
 		if loaded, ok := stack.ChargedProjectiles(); ok && len(loaded) > 0 {
 			// 已装填：本次右键直接发射，不重新进入蓄力。
 			s.firePlayerCrossbow(player, slot)
@@ -313,11 +463,11 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.syncLivingFlags(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:fishing_rod":
+	case r1607UseFishingRod:
 		s.useFishingRod(player, slot, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:trident":
+	case r1607UseTrident:
 		player.tridentCharging = true
 		player.tridentSlot = slot
 		player.tridentItemID = stack.ItemID
@@ -325,7 +475,7 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.syncLivingFlags(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:shield":
+	case r1607UseShield:
 		player.blocking.Store(true)
 		player.blockSlot.Store(int32(slot))
 		player.blockItemID.Store(stack.ItemID)
@@ -334,16 +484,16 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		s.syncLivingFlags(player)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case spyglassItemName:
+	case r1607UseSpyglass:
 		// 望远镜：进入 scoping（使用中）状态并广播 living flags（见 spyglass.go）。
 		s.useSpyglass(player, slot, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:goat_horn":
+	case r1607UseGoatHorn:
 		s.useGoatHorn(player, stack)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:written_book":
+	case r1607UseWrittenBook:
 		// 原版 ServerPlayer.openItemGui 只对尚未 resolved 的成书发送 Open Book
 		// （首次使用会先解析/过滤页面）；已 resolved 的书由客户端本地打开。
 		if book, ok := stack.WrittenBookContent(); ok && !book.Resolved {
@@ -351,27 +501,24 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 		}
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:experience_bottle":
+	case r1607UseExperienceBottle:
 		s.throwExperienceBottle(player, slot)
 		s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 		return
-	case "minecraft:glass_bottle":
+	case r1607UseGlassBottle:
 		if s.collectDragonBreath(player) {
 			player.replaceGlassBottleWith(slot, "minecraft:dragon_breath")
 			s.notePlayerItemUseWithScoreboard(player, stack.ItemID)
 			return
 		}
-	case "minecraft:chorus_fruit":
+	case r1607UseChorusFruit:
 		if player.chorusFruitCooldown.Load() > 0 {
 			return
 		}
 	}
 
 	// 药水、牛奶与金苹果也复用 consumable 使用过程；药水即使饥饿/生命已满也可饮用。
-	consumable := name == "minecraft:potion" || name == "minecraft:milk_bucket" ||
-		name == "minecraft:honey_bottle" || name == "minecraft:ominous_bottle" ||
-		name == "minecraft:chorus_fruit" ||
-		name == "minecraft:golden_apple" || name == "minecraft:enchanted_golden_apple"
+	consumable := (flags & r1607UseFlagConsumable) != 0
 	if _, isFood := registry.Food(stack.ItemID); !isFood && !consumable {
 		return
 	}
@@ -643,8 +790,7 @@ func (s *Server) handleEditBook(player *session, edit editBookPacket) {
 		return
 	}
 	stack := player.inventory.Get(slot)
-	name, known := registry.ItemName(stack.ItemID)
-	if !known || name != "minecraft:writable_book" {
+	if writableBookID := r1607UseItemTables().writableBookID; writableBookID < 0 || stack.ItemID != writableBookID {
 		return
 	}
 	if !edit.HasTitle {

@@ -6,10 +6,254 @@ package server
 
 import (
 	"strconv"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+const (
+	r1607DirNorth uint8 = iota
+	r1607DirSouth
+	r1607DirWest
+	r1607DirEast
+	r1607DirUp
+	r1607DirDown
+	r1607DirInvalid uint8 = 255
+)
+
+const (
+	r1607SigNone uint8 = iota
+	r1607SigConst
+	r1607SigWire
+	r1607SigNotDir15
+	r1607SigOnly15
+	r1607SigComparator
+	r1607SigTrappedChest
+	r1607SigSculkSensor
+)
+
+const (
+	r1607DirSigNone uint8 = iota
+	r1607DirSigOnly15
+	r1607DirSigOnlyConst
+	r1607DirSigComparator
+)
+
+type r1607SignalEntry struct {
+	ownKind uint8
+	ownData uint8
+	dirKind uint8
+	dirData uint8
+}
+
+type r1607RedstoneData struct {
+	conductor     [1024]uint64
+	signalSource  [1024]uint64
+	diode         [1024]uint64
+	redstoneBlock [1024]uint64
+	wire          [1024]uint64
+	entries       []r1607SignalEntry
+}
+
+func r1607DirFromName(dir string) uint8 {
+	switch dir {
+	case "north":
+		return r1607DirNorth
+	case "south":
+		return r1607DirSouth
+	case "west":
+		return r1607DirWest
+	case "east":
+		return r1607DirEast
+	case "up":
+		return r1607DirUp
+	case "down":
+		return r1607DirDown
+	default:
+		return r1607DirInvalid
+	}
+}
+
+func r1607OppositeDirIdx(idx uint8) uint8 {
+	switch idx {
+	case r1607DirNorth:
+		return r1607DirSouth
+	case r1607DirSouth:
+		return r1607DirNorth
+	case r1607DirWest:
+		return r1607DirEast
+	case r1607DirEast:
+		return r1607DirWest
+	case r1607DirUp:
+		return r1607DirDown
+	case r1607DirDown:
+		return r1607DirUp
+	default:
+		return r1607DirInvalid
+	}
+}
+
+func r1607BitSet(bits *[1024]uint64, state uint16) {
+	bits[state>>6] |= 1 << (state & 63)
+}
+
+func r1607BitTest(bits *[1024]uint64, state uint16) bool {
+	return (bits[state>>6] & (1 << (state & 63))) != 0
+}
+
+var r1607RedstoneTables = sync.OnceValue(func() *r1607RedstoneData {
+	data := &r1607RedstoneData{}
+	var tmp [65536]r1607SignalEntry
+	maxEntry := 0
+	for id := 1; id < 65536; id++ {
+		state := uint16(id)
+		bname, bOK := registry.BlockNameByState(state)
+		if bOK && registry.IsRedstoneConductor(prefixlessName(bname), fullCubeState(state)) {
+			r1607BitSet(&data.conductor, state)
+		}
+
+		var entry r1607SignalEntry
+		if isSculkSensorKind(sculkBlockKindOf(state)) {
+			entry.ownKind = r1607SigSculkSensor
+		} else if power, ok := targetBlockPowerOfState(state); ok {
+			if power > 0 {
+				entry.ownKind = r1607SigConst
+				entry.ownData = uint8(power)
+			}
+		} else if bOK && bname == "minecraft:trapped_chest" {
+			entry.ownKind = r1607SigTrappedChest
+		} else if name, props, ok := registry.StateProps(state); ok {
+			if isSignalSourceName(name) {
+				r1607BitSet(&data.signalSource, state)
+			}
+			if name == repeaterName || name == comparatorName {
+				r1607BitSet(&data.diode, state)
+			}
+			switch {
+			case name == wireName:
+				r1607BitSet(&data.wire, state)
+				power, _ := parseIntProp(props, "power")
+				if power > 0 {
+					if power > 15 {
+						power = 15
+					}
+					mask := uint8(power)
+					if wireConnectionConnected(props, "north") {
+						mask |= 1 << 4
+					}
+					if wireConnectionConnected(props, "south") {
+						mask |= 1 << 5
+					}
+					if wireConnectionConnected(props, "west") {
+						mask |= 1 << 6
+					}
+					if wireConnectionConnected(props, "east") {
+						mask |= 1 << 7
+					}
+					entry.ownKind = r1607SigWire
+					entry.ownData = mask
+				}
+			case name == leverName || buttonNames[name]:
+				if props["powered"] == "true" {
+					entry.ownKind = r1607SigConst
+					entry.ownData = 15
+					entry.dirKind = r1607DirSigOnly15
+					entry.dirData = r1607DirFromName(connectedDirection(props))
+				}
+			case name == redstoneBlockName:
+				r1607BitSet(&data.redstoneBlock, state)
+				entry.ownKind = r1607SigConst
+				entry.ownData = 15
+			case name == redstoneTorchName:
+				if props["lit"] == "true" {
+					entry.ownKind = r1607SigNotDir15
+					entry.ownData = r1607DirUp
+					entry.dirKind = r1607DirSigOnly15
+					entry.dirData = r1607DirDown
+				}
+			case name == redstoneWallTorchName:
+				if props["lit"] == "true" {
+					f := r1607DirFromName(props["facing"])
+					entry.ownKind = r1607SigNotDir15
+					entry.ownData = f
+					if f != r1607DirDown {
+						entry.dirKind = r1607DirSigOnly15
+						entry.dirData = r1607DirDown
+					}
+				}
+			case name == repeaterName:
+				if props["powered"] == "true" {
+					f := r1607DirFromName(props["facing"])
+					entry.ownKind = r1607SigOnly15
+					entry.ownData = f
+					entry.dirKind = r1607DirSigOnly15
+					entry.dirData = f
+				}
+			case name == comparatorName:
+				if props["powered"] == "true" {
+					f := r1607DirFromName(props["facing"])
+					entry.ownKind = r1607SigComparator
+					entry.ownData = f
+					entry.dirKind = r1607DirSigComparator
+					entry.dirData = f
+				}
+			case name == detectorRailName:
+				if props["powered"] == "true" {
+					entry.ownKind = r1607SigConst
+					entry.ownData = 15
+					entry.dirKind = r1607DirSigOnly15
+					entry.dirData = r1607DirUp
+				}
+			case name == tripwireHookName:
+				if props["powered"] == "true" {
+					f := r1607DirFromName(props["facing"])
+					entry.ownKind = r1607SigConst
+					entry.ownData = 15
+					entry.dirKind = r1607DirSigOnly15
+					entry.dirData = f
+				}
+			case name == observerName:
+				if props["powered"] == "true" {
+					f := r1607DirFromName(props["facing"])
+					entry.ownKind = r1607SigOnly15
+					entry.ownData = f
+					entry.dirKind = r1607DirSigOnly15
+					entry.dirData = f
+				}
+			case isLightningRodName(name):
+				if props["powered"] == "true" {
+					entry.ownKind = r1607SigConst
+					entry.ownData = 15
+				}
+			default:
+				if info, isPlate := plateInfos[name]; isPlate {
+					if sig := plateSignalOfProps(info, props); sig > 0 {
+						entry.ownKind = r1607SigConst
+						entry.ownData = uint8(sig)
+						entry.dirKind = r1607DirSigOnlyConst
+						entry.dirData = (r1607DirUp << 4) | uint8(sig)
+					}
+				}
+			}
+		} else if isDaylightDetectorState(state) {
+			if power, _, stateOK := daylightDetectorStateOf(state); stateOK && power > 0 {
+				entry.ownKind = r1607SigConst
+				entry.ownData = uint8(power)
+			}
+		}
+
+		if entry.ownKind != r1607SigNone || entry.dirKind != r1607DirSigNone {
+			tmp[id] = entry
+			maxEntry = id
+		}
+	}
+	if maxEntry > 0 {
+		data.entries = make([]r1607SignalEntry, maxEntry+1)
+		copy(data.entries, tmp[:maxEntry+1])
+	}
+	return data
+})
 
 // 红石信号核心模型（对照原版 1.21.11 的 SignalGetter / 各组件字节码实现）。
 //
@@ -94,11 +338,7 @@ func fullCubeState(state uint16) bool {
 
 // conductorState 报告方块状态是否导强充能（原版 isRedstoneConductor）。
 func (s *Server) conductorState(state uint16) bool {
-	name, ok := s.blockNameOf(state)
-	if !ok {
-		return false
-	}
-	return registry.IsRedstoneConductor(prefixlessName(name), fullCubeState(state))
+	return r1607BitTest(&r1607RedstoneTables().conductor, state)
 }
 
 // prefixlessName 去掉命名空间的 "minecraft:" 前缀（寄存器行为表以短名索引）。
@@ -182,59 +422,65 @@ func wireConnectionConnected(props map[string]string, dir string) bool {
 	return ok && value != "none"
 }
 
-// blockOwnSignal 返回方块自身沿 direction 发射的信号强度
-// （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
-func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+// r1607BlockOwnSignalIdx 返回方块自身沿 dirIdx 发射的信号强度（零分配快速路径）。
+func (s *Server) r1607BlockOwnSignalIdx(w *world.World, pos [3]int, state uint16, dir string, dirIdx uint8) int {
 	if state == world.AirBlock {
 		return 0
 	}
-	// 幽匿传感器（sculk_sensor / calibrated_sculk_sensor）：激活期向所有方向
-	// 发射 1–15（按振动源到传感器的距离衰减，见 sculkSensorSignalStrengthFor），
-	// 但校准传感器不在校准输入面（facing 侧）输出，见
-	// calibratedSculkSensorBlocksOutput。
-	// 相位在 sculk.go 的运行时表中维护，方块状态不参与判定（这两个方块不在
-	// BlockPropertyStates 中）。
-	// 比较器读的是另一个通道（最近一次振动频率，见 comparatorInputSignal /
-	// sculkSensorAnalogSignal），不在这里。
-	if isSculkSensorKind(sculkBlockKindOf(state)) {
+	tbl := r1607RedstoneTables()
+	if int(state) >= len(tbl.entries) {
+		return 0
+	}
+	entry := tbl.entries[state]
+	switch entry.ownKind {
+	case r1607SigNone:
+		return 0
+	case r1607SigConst:
+		return int(entry.ownData)
+	case r1607SigWire:
+		if dirIdx == r1607DirDown {
+			return 0
+		}
+		if dirIdx == r1607DirUp {
+			return int(entry.ownData & 0x0f)
+		}
+		if opp := r1607OppositeDirIdx(dirIdx); opp < 4 && (entry.ownData&(1<<(4+opp))) != 0 {
+			return int(entry.ownData & 0x0f)
+		}
+		return 0
+	case r1607SigNotDir15:
+		if dirIdx != entry.ownData {
+			return 15
+		}
+		return 0
+	case r1607SigOnly15:
+		if dirIdx == entry.ownData {
+			return 15
+		}
+		return 0
+	case r1607SigComparator:
+		if dirIdx == entry.ownData {
+			return s.comparatorOutputSignal(w, pos, state)
+		}
+		return 0
+	case r1607SigTrappedChest:
+		if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
+			return 15
+		}
+		return 0
+	case r1607SigSculkSensor:
 		if w == nil || calibratedSculkSensorBlocksOutput(state, dir) {
 			return 0
 		}
 		return s.sculkSensorSignal(w.Dimension(), pos)
 	}
-	// 标靶（minecraft:target）：power 属性不区分方向发射（对照原版
-	// TargetBlock.getSignal 直接返回 power）。标靶不在属性状态表中，
-	// 状态反解由 target_block.go 完成；映射自校验失败时按 0 处理。
-	if power, ok := targetBlockPowerOfState(state); ok {
-		return power
-	}
-	// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中；先按状态名处理
-	// 打开供电，再进入属性表的通用路径。
-	if name, ok := registry.BlockNameByState(state); ok && name == "minecraft:trapped_chest" {
-		if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
-			return 15
-		}
-		return 0
-	}
-	name, props, ok := registry.StateProps(state)
-	if !ok {
-		// 陷阱箱只有 waterlogged 属性，不在 StateProps 表中。
-		if bname, bOK := registry.BlockNameByState(state); bOK && bname == "minecraft:trapped_chest" {
-			if w != nil && s.trappedChestOpen(w.Dimension(), pos) {
-				return 15
-			}
-			return 0
-		}
-		// 光照传感器不在 BlockPropertyStates 中，power 由连续状态区间反解；
-		// 向所有方向发射相同强度（原版 DaylightDetectorBlock.getSignal）。
-		if isDaylightDetectorState(state) {
-			if power, _, stateOK := daylightDetectorStateOf(state); stateOK {
-				return power
-			}
-		}
-		return 0
-	}
-	return s.blockOwnSignalProps(w, pos, state, name, props, dir)
+	return 0
+}
+
+// blockOwnSignal 返回方块自身沿 direction 发射的信号强度
+// （原版 getSignal 中“方块行为”的部分，不含导体强充能重定向）。
+func (s *Server) blockOwnSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+	return s.r1607BlockOwnSignalIdx(w, pos, state, dir, r1607DirFromName(dir))
 }
 
 func (s *Server) blockOwnSignalProps(w *world.World, pos [3]int, state uint16, name string, props map[string]string, dir string) int {
@@ -312,17 +558,42 @@ func (s *Server) blockOwnSignalProps(w *world.World, pos [3]int, state uint16, n
 	return 0
 }
 
-// blockDirectSignal 返回方块沿 direction 提供的 direct signal
-// （原版 getDirectSignal；用于导体方块的强充能重定向）。
-func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+// r1607BlockDirectSignalIdx 返回方块沿 dirIdx 提供的 direct signal（零分配快速路径）。
+func (s *Server) r1607BlockDirectSignalIdx(w *world.World, pos [3]int, state uint16, dirIdx uint8) int {
 	if state == world.AirBlock {
 		return 0
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok {
+	tbl := r1607RedstoneTables()
+	if int(state) >= len(tbl.entries) {
 		return 0
 	}
-	return s.blockDirectSignalProps(w, pos, state, name, props, dir)
+	entry := tbl.entries[state]
+	switch entry.dirKind {
+	case r1607DirSigNone:
+		return 0
+	case r1607DirSigOnly15:
+		if dirIdx == entry.dirData {
+			return 15
+		}
+		return 0
+	case r1607DirSigOnlyConst:
+		if dirIdx == (entry.dirData >> 4) {
+			return int(entry.dirData & 0x0f)
+		}
+		return 0
+	case r1607DirSigComparator:
+		if dirIdx == entry.dirData {
+			return s.comparatorOutputSignal(w, pos, state)
+		}
+		return 0
+	}
+	return 0
+}
+
+// blockDirectSignal 返回方块沿 direction 提供的 direct signal
+// （原版 getDirectSignal；用于导体方块的强充能重定向）。
+func (s *Server) blockDirectSignal(w *world.World, pos [3]int, state uint16, dir string) int {
+	return s.r1607BlockDirectSignalIdx(w, pos, state, r1607DirFromName(dir))
 }
 
 func (s *Server) blockDirectSignalProps(w *world.World, pos [3]int, state uint16, name string, props map[string]string, dir string) int {
@@ -374,6 +645,19 @@ var neighborDirOffsets6 = [6]struct {
 	{0, 0, -1, "north"},
 }
 
+var r1607NeighborDirOffsets6 = [6]struct {
+	dx, dy, dz int
+	dir        string
+	dirIdx     uint8
+}{
+	{1, 0, 0, "east", r1607DirEast},
+	{-1, 0, 0, "west", r1607DirWest},
+	{0, 1, 0, "up", r1607DirUp},
+	{0, -1, 0, "down", r1607DirDown},
+	{0, 0, 1, "south", r1607DirSouth},
+	{0, 0, -1, "north", r1607DirNorth},
+}
+
 // directSignalTo 返回“位置 pos 作为导体方块被强充能”的强度：取六个相邻方块
 // direct signal 的最大值（原版 SignalGetter.getDirectSignalTo）。
 func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
@@ -381,16 +665,19 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 		return 0
 	}
 	best := 0
-	for _, offset := range neighborDirOffsets6 {
-		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
-		if _, ok := world.SectionIndex(neighbor[1]); !ok {
+	tbl := r1607RedstoneTables()
+	entries := tbl.entries
+	for _, offset := range r1607NeighborDirOffsets6 {
+		ny := pos[1] + offset.dy
+		if _, ok := world.SectionIndex(ny); !ok {
 			continue
 		}
-		state := w.BlockAtNoLoad(neighbor[0], neighbor[1], neighbor[2])
-		if state == world.AirBlock {
+		nx, nz := pos[0]+offset.dx, pos[2]+offset.dz
+		state := w.BlockAtNoLoad(nx, ny, nz)
+		if state == world.AirBlock || int(state) >= len(entries) || entries[state].dirKind == r1607DirSigNone {
 			continue
 		}
-		if signal := s.blockDirectSignal(w, neighbor, state, offset.dir); signal > best {
+		if signal := s.r1607BlockDirectSignalIdx(w, [3]int{nx, ny, nz}, state, offset.dirIdx); signal > best {
 			best = signal
 			if best >= 15 {
 				return 15
@@ -400,9 +687,8 @@ func (s *Server) directSignalTo(w *world.World, pos [3]int) int {
 	return best
 }
 
-// emittedSignal 对应原版 SignalGetter.getSignal(pos, direction)：
-// 方块自身发射值与（仅导体方块的）强充能重定向取最大值。
-func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
+// r1607EmittedSignalIdx 是 emittedSignal 的方向索引快速路径。
+func (s *Server) r1607EmittedSignalIdx(w *world.World, pos [3]int, dir string, dirIdx uint8) int {
 	if w == nil {
 		return 0
 	}
@@ -413,13 +699,19 @@ func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
 	if state == world.AirBlock {
 		return 0
 	}
-	own := s.blockOwnSignal(w, pos, state, dir)
-	if s.conductorState(state) {
+	own := s.r1607BlockOwnSignalIdx(w, pos, state, dir, dirIdx)
+	if r1607BitTest(&r1607RedstoneTables().conductor, state) {
 		if redirect := s.directSignalTo(w, pos); redirect > own {
 			return redirect
 		}
 	}
 	return own
+}
+
+// emittedSignal 对应原版 SignalGetter.getSignal(pos, direction)：
+// 方块自身发射值与（仅导体方块的）强充能重定向取最大值。
+func (s *Server) emittedSignal(w *world.World, pos [3]int, dir string) int {
+	return s.r1607EmittedSignalIdx(w, pos, dir, r1607DirFromName(dir))
 }
 
 // bestNeighborSignal 对应原版 Level.getBestNeighborSignal：
@@ -429,9 +721,9 @@ func (s *Server) bestNeighborSignal(w *world.World, pos [3]int) int {
 		return 0
 	}
 	best := 0
-	for _, offset := range neighborDirOffsets6 {
+	for _, offset := range r1607NeighborDirOffsets6 {
 		neighbor := [3]int{pos[0] + offset.dx, pos[1] + offset.dy, pos[2] + offset.dz}
-		if signal := s.emittedSignal(w, neighbor, offset.dir); signal > best {
+		if signal := s.r1607EmittedSignalIdx(w, neighbor, offset.dir, offset.dirIdx); signal > best {
 			best = signal
 			if best >= 15 {
 				return 15
@@ -491,36 +783,31 @@ func (s *Server) controlInputSignal(w *world.World, pos [3]int, dir string, diod
 	if state == world.AirBlock {
 		return 0
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok {
-		return 0
-	}
+	tbl := r1607RedstoneTables()
 	if diodesOnly {
-		if name == repeaterName || name == comparatorName {
-			return s.blockDirectSignalProps(w, pos, state, name, props, dir)
+		if r1607BitTest(&tbl.diode, state) {
+			return s.r1607BlockDirectSignalIdx(w, pos, state, r1607DirFromName(dir))
 		}
 		return 0
 	}
-	if name == redstoneBlockName {
+	if r1607BitTest(&tbl.redstoneBlock, state) {
 		return 15
 	}
-	if name == wireName {
-		power, err := parseIntProp(props, "power")
-		if err != nil {
-			return 0
+	if r1607BitTest(&tbl.wire, state) {
+		if int(state) < len(tbl.entries) && tbl.entries[state].ownKind == r1607SigWire {
+			return int(tbl.entries[state].ownData & 0x0f)
 		}
-		return power
+		return 0
 	}
-	if isSignalSourceName(name) {
-		return s.blockDirectSignalProps(w, pos, state, name, props, dir)
+	if r1607BitTest(&tbl.signalSource, state) {
+		return s.r1607BlockDirectSignalIdx(w, pos, state, r1607DirFromName(dir))
 	}
 	return 0
 }
 
 // isDiodeState 报告方块状态是否为中继器或比较器。
 func isDiodeState(state uint16) bool {
-	name, _, ok := registry.StateProps(state)
-	return ok && (name == repeaterName || name == comparatorName)
+	return r1607BitTest(&r1607RedstoneTables().diode, state)
 }
 
 // parseIntProp 解析属性表中的整数字符串。

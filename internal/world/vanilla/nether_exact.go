@@ -52,6 +52,15 @@ var (
 	nfTwistingVinesAge        [26]SurfaceBlock
 	nfWeepingVinesAge         [26]SurfaceBlock
 	nfHorizDirs               = [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
+
+	r1604NFIDsOnce              sync.Once
+	r1604NFGlowstoneID          uint16
+	r1604NFNetherWartID         uint16
+	r1604NFTwistingVinesPlantID uint16
+	r1604NFWeepingVinesPlantID  uint16
+	r1604NFBasaltAxisYID        uint16
+	r1604NFTwistingVinesAgeID   [26]uint16
+	r1604NFWeepingVinesAgeID    [26]uint16
 )
 
 func init() {
@@ -60,6 +69,28 @@ func init() {
 		nfTwistingVinesAge[age] = SurfaceBlock{Name: "minecraft:twisting_vines", Properties: map[string]string{"age": s}}
 		nfWeepingVinesAge[age] = SurfaceBlock{Name: "minecraft:weeping_vines", Properties: map[string]string{"age": s}}
 	}
+}
+
+func r1604EnsureNFBlockIDs() {
+	r1604NFIDsOnce.Do(func() {
+		r1604NFGlowstoneID = internBlock(nfGlowstoneBlock)
+		r1604NFNetherWartID = internBlock(nfNetherWartBlock)
+		r1604NFTwistingVinesPlantID = internBlock(nfTwistingVinesPlantBlock)
+		r1604NFWeepingVinesPlantID = internBlock(nfWeepingVinesPlantBlock)
+		r1604NFBasaltAxisYID = internBlock(basaltAxisYBlock)
+		for age := 0; age < len(nfTwistingVinesAge); age++ {
+			r1604NFTwistingVinesAgeID[age] = internBlock(nfTwistingVinesAge[age])
+			r1604NFWeepingVinesAgeID[age] = internBlock(nfWeepingVinesAge[age])
+		}
+	})
+}
+
+func r1604NFSetBlockID(chunk *GeneratedChunk, world *featureWorld, x, y, z int, id uint16) {
+	if world != nil {
+		world.SetBlockID(x, y, z, id)
+		return
+	}
+	chunk.SetBlockID(x, y, z, id)
 }
 
 func nfReplaceableState(block SurfaceBlock) bool {
@@ -238,6 +269,7 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 	if maxRadius < 0 {
 		return
 	}
+	stateID := internBlock(state)
 	for py := centerY - radiusY; py <= centerY+radiusY; py++ {
 		for pz := z - radiusZ; pz <= z+radiusZ; pz++ {
 			for px := x - radiusX; px <= x+radiusX; px++ {
@@ -247,7 +279,7 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 				if nfBlockAt(chunk, world, px, py, pz).Name != target.Name {
 					continue
 				}
-				nfSetBlock(chunk, world, px, py, pz, state)
+				r1604NFSetBlockID(chunk, world, px, py, pz, stateID)
 			}
 		}
 	}
@@ -269,7 +301,9 @@ func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *feature
 	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:basalt" && above.Name != "minecraft:blackstone" {
 		return
 	}
-	nfSetBlock(chunk, world, x, y, z, nfGlowstoneBlock)
+	r1604EnsureNFBlockIDs()
+	glowID := r1604NFGlowstoneID
+	r1604NFSetBlockID(chunk, world, x, y, z, glowID)
 	for attempt := 0; attempt < 1500; attempt++ {
 		px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 		py := y - random.nextIntBounded(12)
@@ -289,7 +323,7 @@ func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *feature
 		if neighbors != 1 {
 			continue
 		}
-		nfSetBlock(chunk, world, px, py, pz, nfGlowstoneBlock)
+		r1604NFSetBlockID(chunk, world, px, py, pz, glowID)
 	}
 }
 
@@ -338,6 +372,8 @@ func basaltColumnFindAir(chunk *GeneratedChunk, world *featureWorld, x, y, z, di
 
 func (r *Router) placeBasaltColumnInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, seaLevel, x, y, z, reach, height int) bool {
+	r1604EnsureNFBlockIDs()
+	basaltID := r1604NFBasaltAxisYID
 	placed := false
 	for pz := z - height; pz <= z+height; pz++ {
 		for px := x - height; px <= x+height; px++ {
@@ -359,7 +395,7 @@ func (r *Router) placeBasaltColumnInWorld(chunk *GeneratedChunk, world *featureW
 					break
 				}
 				if basaltColumnCanPlaceAt(chunk, world, seaLevel, px, cursor, pz) {
-					nfSetBlock(chunk, world, px, cursor, pz, basaltAxisYBlock)
+					r1604NFSetBlockID(chunk, world, px, cursor, pz, basaltID)
 					cursor++
 					placed = true
 					continue
@@ -434,7 +470,8 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 	if nfBlockAt(chunk, world, x, y+1, z).IsAir() {
 		return
 	}
-	basalt := basaltAxisYBlock
+	r1604EnsureNFBlockIDs()
+	basaltID := r1604NFBasaltAxisYID
 	cursorY := y
 	minY := chunk.MinY
 	maxY := chunk.MinY + chunk.Height - 1
@@ -448,7 +485,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 		if cursorY < minY || cursorY > maxY {
 			return
 		}
-		nfSetBlock(chunk, world, x, cursorY, z, basalt)
+		r1604NFSetBlockID(chunk, world, x, cursorY, z, basaltID)
 		// 原版 b()：random.nextInt(10) != 0 时在侧面放一个玄武岩并返回 true。
 		for i, dir := range dirs {
 			if !flags[i] {
@@ -456,7 +493,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 			}
 			flags[i] = false
 			if random.nextIntBounded(10) != 0 {
-				nfSetBlock(chunk, world, x+dir[0], cursorY, z+dir[1], basalt)
+				r1604NFSetBlockID(chunk, world, x+dir[0], cursorY, z+dir[1], basaltID)
 				flags[i] = true
 			}
 		}
@@ -468,7 +505,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 	cursorY++
 	for _, dir := range nfHorizDirs {
 		if random.nextBoolean() {
-			nfSetBlock(chunk, world, x+dir[0], cursorY, z+dir[1], basalt)
+			r1604NFSetBlockID(chunk, world, x+dir[0], cursorY, z+dir[1], basaltID)
 		}
 	}
 	cursorY--
@@ -490,7 +527,7 @@ func (r *Router) placeBasaltPillarInWorld(chunk *GeneratedChunk, world *featureW
 			if nfBlockAt(chunk, world, tx, ty-1, tz).IsAir() {
 				continue
 			}
-			nfSetBlock(chunk, world, tx, ty, tz, basalt)
+			r1604NFSetBlockID(chunk, world, tx, ty, tz, basaltID)
 		}
 	}
 }
@@ -803,21 +840,22 @@ func (r *Router) placeTwistingVinesInWorld(chunk *GeneratedChunk, world *feature
 
 func placeTwistingVinesColumn(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
 	x, y, z, height, minAge, maxAge int) {
+	r1604EnsureNFBlockIDs()
+	plantID := r1604NFTwistingVinesPlantID
 	cursorY := y
 	for i := 1; i <= height; i++ {
 		if nfBlockAt(chunk, world, x, cursorY, z).IsAir() {
 			if i == height || !nfBlockAt(chunk, world, x, cursorY+1, z).IsAir() {
 				age := minAge + random.nextIntBounded(maxAge-minAge+1)
-				var state SurfaceBlock
-				if age >= 0 && age < len(nfTwistingVinesAge) {
-					state = nfTwistingVinesAge[age]
+				if age >= 0 && age < len(r1604NFTwistingVinesAgeID) {
+					r1604NFSetBlockID(chunk, world, x, cursorY, z, r1604NFTwistingVinesAgeID[age])
 				} else {
-					state = SurfaceBlock{Name: "minecraft:twisting_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
+					state := SurfaceBlock{Name: "minecraft:twisting_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
+					nfSetBlock(chunk, world, x, cursorY, z, state)
 				}
-				nfSetBlock(chunk, world, x, cursorY, z, state)
 				break
 			}
-			nfSetBlock(chunk, world, x, cursorY, z, nfTwistingVinesPlantBlock)
+			r1604NFSetBlockID(chunk, world, x, cursorY, z, plantID)
 		}
 		cursorY++
 	}
@@ -834,10 +872,11 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:nether_wart_block" {
 		return
 	}
-	wart := nfNetherWartBlock
+	r1604EnsureNFBlockIDs()
+	wartID := r1604NFNetherWartID
 	// 官方 a()：先把起点替换为下界疣块，再在 200 次随机采样中给恰好
 	// 拥有一个下界岩/疣块邻居的空气位置补下界疣块（不是藤蔓方块）。
-	nfSetBlock(chunk, world, x, y, z, wart)
+	r1604NFSetBlockID(chunk, world, x, y, z, wartID)
 	for attempt := 0; attempt < 200; attempt++ {
 		px := x + random.nextIntBounded(6) - random.nextIntBounded(6)
 		py := y + random.nextIntBounded(2) - random.nextIntBounded(5)
@@ -858,7 +897,7 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 		if neighbors != 1 {
 			continue
 		}
-		nfSetBlock(chunk, world, px, py, pz, wart)
+		r1604NFSetBlockID(chunk, world, px, py, pz, wartID)
 	}
 	// 100 次：在上方有下界岩/疣块支撑且自身为空气的位置生成下垂藤蔓。
 	for attempt := 0; attempt < 100; attempt++ {
@@ -886,21 +925,22 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 // placeWeepingVinesColumn 对应 WeepingVinesFeature 的静态放置函数。
 func placeWeepingVinesColumn(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
 	x, y, z, height, minAge, maxAge int) {
+	r1604EnsureNFBlockIDs()
+	plantID := r1604NFWeepingVinesPlantID
 	cursorY := y
 	for i := 0; i <= height; i++ {
 		if nfBlockAt(chunk, world, x, cursorY, z).IsAir() {
 			if i == height || !nfBlockAt(chunk, world, x, cursorY-1, z).IsAir() {
 				age := minAge + random.nextIntBounded(maxAge-minAge+1)
-				var state SurfaceBlock
-				if age >= 0 && age < len(nfWeepingVinesAge) {
-					state = nfWeepingVinesAge[age]
+				if age >= 0 && age < len(r1604NFWeepingVinesAgeID) {
+					r1604NFSetBlockID(chunk, world, x, cursorY, z, r1604NFWeepingVinesAgeID[age])
 				} else {
-					state = SurfaceBlock{Name: "minecraft:weeping_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
+					state := SurfaceBlock{Name: "minecraft:weeping_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
+					nfSetBlock(chunk, world, x, cursorY, z, state)
 				}
-				nfSetBlock(chunk, world, x, cursorY, z, state)
 				break
 			}
-			nfSetBlock(chunk, world, x, cursorY, z, nfWeepingVinesPlantBlock)
+			r1604NFSetBlockID(chunk, world, x, cursorY, z, plantID)
 		}
 		cursorY--
 	}

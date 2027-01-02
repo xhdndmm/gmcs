@@ -97,6 +97,28 @@ var trialSpawnerBlockEntityTypeID = sync.OnceValue(func() int32 {
 	return id
 })
 
+var r1609TrialSpawnerStateRange = sync.OnceValue(func() r1609BlockStateRange {
+	base, ok := registry.BlockStateIDs[trialSpawnerBlockName]
+	if !ok {
+		return r1609BlockStateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != trialSpawnerBlockName || r.End-r.Start != 11 {
+		return r1609BlockStateRange{}
+	}
+	return r1609BlockStateRange{start: r.Start, end: r.End, valid: true}
+})
+
+const r1609TrialSpawnerPlayerRangeSq = trialSpawnerPlayerRange * trialSpawnerPlayerRange
+
+func (s *Server) r1609IsTrialSpawnerState(state uint16) bool {
+	if r := r1609TrialSpawnerStateRange(); r.valid {
+		return state >= r.start && state <= r.end
+	}
+	name, ok := s.blockNameOf(state)
+	return ok && name == trialSpawnerBlockName
+}
+
 // trialSpawnerRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时
 // 返回 nil。
 func trialSpawnerRuntimeFromEntity(entity world.BlockEntity) *trialSpawnerRuntime {
@@ -197,7 +219,7 @@ func (s *Server) persistTrialSpawner(key trialChamberBlockKey, runtime *trialSpa
 	if w == nil || !w.ChunkLoaded(key.x, key.z) {
 		return
 	}
-	if name, ok := s.blockNameOf(w.BlockAtNoLoad(key.x, key.y, key.z)); !ok || name != trialSpawnerBlockName {
+	if !s.r1609IsTrialSpawnerState(w.BlockAtNoLoad(key.x, key.y, key.z)) {
 		return
 	}
 	entity, err := w.BlockEntityAt(key.x, key.y, key.z)
@@ -230,7 +252,10 @@ func (s *Server) persistTrialSpawner(key trialChamberBlockKey, runtime *trialSpa
 		if len(runtime.MobIDs) == 0 {
 			entity.TrialSpawnerMobIDs = nil
 		} else {
-			ids := make([]int32, 0, len(runtime.MobIDs))
+			ids := entity.TrialSpawnerMobIDs[:0]
+			if cap(ids) < len(runtime.MobIDs) {
+				ids = make([]int32, 0, len(runtime.MobIDs))
+			}
 			for id := range runtime.MobIDs {
 				ids = append(ids, id)
 			}
@@ -256,32 +281,24 @@ func trialSpawnerStateWith(state uint16, ominous bool, phase int) (uint16, bool)
 	if phase < 0 || phase > 5 {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[trialSpawnerBlockName]
-	if !ok {
-		return 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != trialSpawnerBlockName || r.End-r.Start != 11 || state < r.Start || state > r.End {
+	r := r1609TrialSpawnerStateRange()
+	if !r.valid || state < r.start || state > r.end {
 		return 0, false
 	}
 	offset := phase
 	if !ominous {
 		offset += 6
 	}
-	return r.Start + uint16(offset), true
+	return r.start + uint16(offset), true
 }
 
 // trialSpawnerStateOf 返回 (ominous, phase)。
 func trialSpawnerStateOf(state uint16) (bool, int, bool) {
-	base, ok := registry.BlockStateIDs[trialSpawnerBlockName]
-	if !ok {
+	r := r1609TrialSpawnerStateRange()
+	if !r.valid || state < r.start || state > r.end {
 		return false, 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != trialSpawnerBlockName || r.End-r.Start != 11 || state < r.Start || state > r.End {
-		return false, 0, false
-	}
-	offset := int(state - r.Start)
+	offset := int(state - r.start)
 	return offset < 6, offset % 6, true
 }
 
@@ -305,8 +322,7 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
-	name, ok := s.blockNameOf(current)
-	if !ok || name != trialSpawnerBlockName {
+	if !s.r1609IsTrialSpawnerState(current) {
 		return false
 	}
 	// 原版 TrialSpawnerBlock.useWithoutItem：只有空手右键才激活；手持物品时
@@ -411,7 +427,7 @@ func (s *Server) trialSpawnerPlayerCount(player *session, dim world.Dimension, x
 			continue
 		}
 		dx, dz := ox-cx, oz-cz
-		if dx*dx+dz*dz > trialSpawnerPlayerRange*trialSpawnerPlayerRange {
+		if dx*dx+dz*dz > r1609TrialSpawnerPlayerRangeSq {
 			continue
 		}
 		count++
@@ -536,9 +552,22 @@ func (s *Server) tickTrialSpawners() {
 	}
 	var rewards []trialSpawnerReward
 	var stateChanges []trialSpawnerStateChange
+	var (
+		lastDim    world.Dimension
+		lastWorld  *world.World
+		hasLastDim bool
+	)
 	s.entityMu.Lock()
 	for key, runtime := range s.trialSpawners {
-		w := s.worldFor(key.dim)
+		var w *world.World
+		if hasLastDim && key.dim == lastDim {
+			w = lastWorld
+		} else {
+			w = s.worldFor(key.dim)
+			lastDim = key.dim
+			lastWorld = w
+			hasLastDim = true
+		}
 		if w == nil || !w.ChunkLoaded(key.x, key.z) {
 			// 区块已卸载：丢弃内存状态，重载后由方块实体恢复。
 			delete(s.trialSpawners, key)

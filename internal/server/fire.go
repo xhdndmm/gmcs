@@ -84,10 +84,104 @@ func initFireStates() {
 	})
 }
 
+type r1607FireFlammableEntry struct {
+	encouragement uint8
+	flammability  uint8
+}
+
+type r1607FireData struct {
+	soulFireBase          [1024]uint64
+	infiniburn            [3][1024]uint64
+	tnt                   [1024]uint64
+	campfire              [1024]uint64
+	increasedBurnoutBiome [1024]uint64
+	flammable             [65536]r1607FireFlammableEntry
+	fireMeta              []uint8 // 0=none, 0x80=soul_fire, 0x40|age=fire
+}
+
+func r1607FireDimIdx(dim world.Dimension) int {
+	switch dim {
+	case world.DimensionNether:
+		return 1
+	case world.DimensionEnd:
+		return 2
+	default:
+		return 0
+	}
+}
+
+var r1607FireTables = sync.OnceValue(func() *r1607FireData {
+	data := &r1607FireData{}
+	var tmpMeta [65536]uint8
+	maxMeta := 0
+	for id := 1; id < 65536; id++ {
+		state := uint16(id)
+		if registry.BlockTagContains("minecraft:soul_fire_base_blocks", state) {
+			r1607BitSet(&data.soulFireBase, state)
+		}
+		if registry.BlockTagContains("minecraft:infiniburn_overworld", state) {
+			r1607BitSet(&data.infiniburn[0], state)
+		}
+		if registry.BlockTagContains("minecraft:infiniburn_nether", state) {
+			r1607BitSet(&data.infiniburn[1], state)
+		}
+		if registry.BlockTagContains("minecraft:infiniburn_end", state) {
+			r1607BitSet(&data.infiniburn[2], state)
+		}
+		if enc, flam := registry.FireFlammability(state); enc > 0 || flam > 0 {
+			data.flammable[id] = r1607FireFlammableEntry{
+				encouragement: uint8(enc),
+				flammability:  uint8(flam),
+			}
+		}
+		if name, ok := registry.BlockNameByState(state); ok {
+			if name == "minecraft:tnt" {
+				r1607BitSet(&data.tnt, state)
+			} else if isCampfireBlockName(name) {
+				r1607BitSet(&data.campfire, state)
+			} else if name == soulFireBlockName {
+				tmpMeta[id] = 0x80
+				maxMeta = id
+			} else if name == fireBlockName {
+				if _, props, pOK := registry.StateProps(state); pOK {
+					age := 0
+					ageStr := props["age"]
+					if len(ageStr) == 1 && ageStr[0] >= '0' && ageStr[0] <= '9' {
+						age = int(ageStr[0] - '0')
+					} else if len(ageStr) == 2 && ageStr[0] == '1' && ageStr[1] >= '0' && ageStr[1] <= '5' {
+						age = 10 + int(ageStr[1]-'0')
+					} else if parsed, err := strconv.Atoi(ageStr); err == nil && parsed >= 0 && parsed <= fireMaxAge {
+						age = parsed
+					}
+					tmpMeta[id] = 0x40 | uint8(age)
+					maxMeta = id
+				}
+			}
+		}
+	}
+	if maxMeta > 0 {
+		data.fireMeta = make([]uint8, maxMeta+1)
+		copy(data.fireMeta, tmpMeta[:maxMeta+1])
+	}
+	for biomeID, enabled := range fireIncreasedBurnoutBiomes() {
+		if enabled {
+			r1607BitSet(&data.increasedBurnoutBiome, biomeID)
+		}
+	}
+	return data
+})
+
+func r1607FireMetaOf(tbl *r1607FireData, state uint16) uint8 {
+	if int(state) >= len(tbl.fireMeta) {
+		return 0
+	}
+	return tbl.fireMeta[state]
+}
+
 func (s *Server) firePlacementState(w *world.World, x, y, z, age int) (uint16, string, bool) {
 	initFireStates()
 	if _, ok := world.SectionIndex(y - 1); ok {
-		if registry.BlockTagContains("minecraft:soul_fire_base_blocks", w.BlockAtNoLoad(x, y-1, z)) {
+		if r1607BitTest(&r1607FireTables().soulFireBase, w.BlockAtNoLoad(x, y-1, z)) {
 			return soulFireState, soulFireBlockName, soulFireOK
 		}
 	}
@@ -123,7 +217,7 @@ func (s *Server) fireCanSurvive(w *world.World, name string, pos [3]int) bool {
 	}
 	below := w.BlockAtNoLoad(pos[0], pos[1]-1, pos[2])
 	if name == soulFireBlockName {
-		return registry.BlockTagContains("minecraft:soul_fire_base_blocks", below)
+		return r1607BitTest(&r1607FireTables().soulFireBase, below)
 	}
 	return s.faceSturdy(below, "up") || s.fireNearFuel(w, pos)
 }
@@ -170,7 +264,8 @@ func (s *Server) tryUseFlintAndSteelFire(player *session, w *world.World, use pr
 		return false
 	}
 	dim := w.Dimension()
-	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) && !campfireLitOf(current) {
+	tbl := r1607FireTables()
+	if r1607BitTest(&tbl.campfire, current) && !campfireLitOf(current) {
 		next, ok := campfireLitState(current, true)
 		if !ok || !w.SetBlock(use.X, use.Y, use.Z, next) {
 			return false
@@ -182,7 +277,7 @@ func (s *Server) tryUseFlintAndSteelFire(player *session, w *world.World, use pr
 			float64(use.X), float64(use.Z), s.playerSnapshot())
 		return true
 	}
-	if name, ok := s.blockNameOf(current); ok && name == "minecraft:tnt" {
+	if r1607BitTest(&tbl.tnt, current) {
 		if !s.primeTntBlock(dim, w, use.X, use.Y, use.Z) {
 			return false
 		}
@@ -213,18 +308,18 @@ var fireNeighborOffsets = [6][3]int{{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}
 
 // fireIsFuel 报告方块状态是否为燃料（原版 FireBlock.isFuel：鼓励值 > 0）。
 func (s *Server) fireIsFuel(state uint16) bool {
-	encouragement, _ := registry.FireFlammability(state)
-	return encouragement > 0
+	return r1607FireTables().flammable[state].encouragement > 0
 }
 
 // fireNearFuel 报告位置六邻域内是否存在可燃方块（原版 FireBlock.isNearFuel）。
 func (s *Server) fireNearFuel(w *world.World, pos [3]int) bool {
+	flammable := &r1607FireTables().flammable
 	for _, offset := range fireNeighborOffsets {
 		y := pos[1] + offset[1]
 		if _, ok := world.SectionIndex(y); !ok {
 			continue
 		}
-		if s.fireIsFuel(w.BlockAtNoLoad(pos[0]+offset[0], y, pos[2]+offset[2])) {
+		if flammable[w.BlockAtNoLoad(pos[0]+offset[0], y, pos[2]+offset[2])].encouragement > 0 {
 			return true
 		}
 	}
@@ -237,13 +332,14 @@ func (s *Server) fireIgniteOdds(w *world.World, x, y, z int) int {
 	if w.BlockAtNoLoad(x, y, z) != world.AirBlock {
 		return 0
 	}
+	flammable := &r1607FireTables().flammable
 	odds := 0
 	for _, offset := range fireNeighborOffsets {
 		ny := y + offset[1]
 		if _, ok := world.SectionIndex(ny); !ok {
 			continue
 		}
-		encouragement, _ := registry.FireFlammability(w.BlockAtNoLoad(x+offset[0], ny, z+offset[2]))
+		encouragement := int(flammable[w.BlockAtNoLoad(x+offset[0], ny, z+offset[2])].encouragement)
 		if encouragement > odds {
 			odds = encouragement
 		}
@@ -321,7 +417,7 @@ func (s *Server) fireIncreasedBurnout(w *world.World, pos [3]int) bool {
 	if !ok {
 		return false
 	}
-	return fireIncreasedBurnoutBiomes()[biome]
+	return r1607BitTest(&r1607FireTables().increasedBurnoutBiome, biome)
 }
 
 // fireCheckBurnOut 处理火焰对相邻方块的燃烧判定（原版 FireBlock.checkBurnOut）：
@@ -344,7 +440,8 @@ func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension,
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return false
 	}
-	_, flammability := registry.FireFlammability(target)
+	tbl := r1607FireTables()
+	flammability := int(tbl.flammable[target].flammability)
 	// 原版无论可燃度是否为 0 都会消耗一次随机数，这里保持一致。
 	if s.nextInt(chance) >= flammability {
 		return false
@@ -383,7 +480,7 @@ func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension,
 		s.updateRedstoneAround(dim, pos[0], pos[1], pos[2])
 	}
 	// 原版：被点燃的方块是 TNT 时点燃 TNT（FireBlock.checkBurnOut → TntBlock.primeTnt）。
-	if name, ok := s.blockNameOf(target); ok && name == "minecraft:tnt" {
+	if r1607BitTest(&tbl.tnt, target) {
 		s.primeTntBlock(dim, w, pos[0], pos[1], pos[2])
 		modified = true
 	}
@@ -392,18 +489,14 @@ func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension,
 
 // tickFire 是普通火方块的一次计划刻（原版 FireBlock.tick 的完整移植）。
 func (s *Server) tickFire(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	name, props, ok := registry.StateProps(state)
-	if !ok {
-		return
-	}
-	if name == soulFireBlockName {
+	tbl := r1607FireTables()
+	meta := r1607FireMetaOf(tbl, state)
+	if meta == 0 || (meta&0x80) != 0 {
 		// 原版 SoulFireBlock 没有 tick：灵魂火不推进 age、不蔓延、不自行熄灭，
 		// 这里不再重新排程（失去支撑由邻接方块更新路径处理）。
 		return
 	}
-	if name != fireBlockName {
-		return
-	}
+	age := int(meta & 0x0f)
 	// 原版 tick 第一步就重新排程（无论后续走哪个分支）。
 	s.scheduleRedstoneTick(dim, pos, fireTickDelay(s))
 	if !w.ChunkLoaded(pos[0], pos[2]) {
@@ -418,12 +511,25 @@ func (s *Server) tickFire(w *world.World, dim world.Dimension, pos [3]int, state
 	if (s.gameTicks.Load()+int64(pos[0]*31+pos[1]*17+pos[2]*13))%4 == 0 {
 		s.playFireAmbientSoundF45(dim, pos)
 	}
-	s.fireTickBody(w, dim, pos, props)
+	s.r1607FireTickBodyAge(w, dim, pos, age, tbl)
 }
 
 // fireTickBody 执行一次火焰推进（原版 FireBlock.tick 在 canSurvive/年龄/
 // 燃烧判定/蔓延部分的行为；区块与玩家半径门控在 tickFire 中）。
 func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, props map[string]string) {
+	ageStr := props["age"]
+	var age int
+	if len(ageStr) == 1 && ageStr[0] >= '0' && ageStr[0] <= '9' {
+		age = int(ageStr[0] - '0')
+	} else if len(ageStr) == 2 && ageStr[0] == '1' && ageStr[1] >= '0' && ageStr[1] <= '5' {
+		age = 10 + int(ageStr[1]-'0')
+	} else if parsed, err := strconv.Atoi(ageStr); err == nil {
+		age = parsed
+	}
+	s.r1607FireTickBodyAge(w, dim, pos, age, r1607FireTables())
+}
+
+func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [3]int, age int, tbl *r1607FireData) {
 	// 预读 5x8x5 区域（覆盖 3x3x6 蔓延目标、自身六邻域及其六邻域），
 	// 把 fireCanSurvive/fireNearFuel/checkBurnOut/蔓延循环的数百次单格锁查询合并为 1 次。
 	// 若后续燃烧判定或蔓延实际写入了方块，则失效并回退实时读取。
@@ -437,6 +543,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 	var spreadBox [boxSizeX * boxSizeY * boxSizeZ]uint16
 	w.BlockBoxNoLoad(pos[0]-2, pos[1]-2, pos[2]-2, boxSizeX, boxSizeY, boxSizeZ, spreadBox[:])
 	boxValid := true
+	flammable := &tbl.flammable
 
 	var belowID uint16
 	_, belowOK := world.SectionIndex(pos[1] - 1)
@@ -452,7 +559,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 			continue
 		}
 		nIdx := selfIdx + offset[0]*boxSizeZ*boxSizeY + offset[2]*boxSizeY + offset[1]
-		if s.fireIsFuel(spreadBox[nIdx]) {
+		if flammable[spreadBox[nIdx]].encouragement > 0 {
 			nearFuel = true
 			break
 		}
@@ -461,16 +568,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 		// 原版：失去支撑时先移除，然后继续执行后面的分支（可能以新 age 重新放置）。
 		s.removeFire(w, dim, pos)
 	}
-	infiniburn := registry.BlockTagContains(fireInfiniburnTag(dim), belowID)
-	ageStr := props["age"]
-	var age int
-	if len(ageStr) == 1 && ageStr[0] >= '0' && ageStr[0] <= '9' {
-		age = int(ageStr[0] - '0')
-	} else if len(ageStr) == 2 && ageStr[0] == '1' && ageStr[1] >= '0' && ageStr[1] <= '5' {
-		age = 10 + int(ageStr[1]-'0')
-	} else if parsed, err := strconv.Atoi(ageStr); err == nil {
-		age = parsed
-	}
+	infiniburn := r1607BitTest(&tbl.infiniburn[r1607FireDimIdx(dim)], belowID)
 	// 原版：正在下雨且火焰附近（自身 + 四个水平邻居）下雨时，按
 	// 0.2 + age × 0.03 的概率直接被浇灭（FireBlock.tick 中先于年龄推进结算）。
 	// 降雨浇灭不受 infiniburn 影响：原版 FireBlock.tick 的降雨分支在
@@ -500,7 +598,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 			}
 			return
 		}
-		if age == fireMaxAge && s.nextInt(4) == 0 && !s.fireIsFuel(belowID) {
+		if age == fireMaxAge && s.nextInt(4) == 0 && flammable[belowID].encouragement == 0 {
 			s.removeFire(w, dim, pos)
 			return
 		}
@@ -555,12 +653,12 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 					bx, by, bz := dx+2, dy+2, dz+2
 					centerIdx := (bx*boxSizeZ+bz)*boxSizeY + by
 					if spreadBox[centerIdx] == world.AirBlock {
-						n0, _ := registry.FireFlammability(spreadBox[centerIdx-1])
-						n1, _ := registry.FireFlammability(spreadBox[centerIdx+1])
-						n2, _ := registry.FireFlammability(spreadBox[centerIdx-boxSizeY])
-						n3, _ := registry.FireFlammability(spreadBox[centerIdx+boxSizeY])
-						n4, _ := registry.FireFlammability(spreadBox[centerIdx-boxSizeZ*boxSizeY])
-						n5, _ := registry.FireFlammability(spreadBox[centerIdx+boxSizeZ*boxSizeY])
+						n0 := int(flammable[spreadBox[centerIdx-1]].encouragement)
+						n1 := int(flammable[spreadBox[centerIdx+1]].encouragement)
+						n2 := int(flammable[spreadBox[centerIdx-boxSizeY]].encouragement)
+						n3 := int(flammable[spreadBox[centerIdx+boxSizeY]].encouragement)
+						n4 := int(flammable[spreadBox[centerIdx-boxSizeZ*boxSizeY]].encouragement)
+						n5 := int(flammable[spreadBox[centerIdx+boxSizeZ*boxSizeY]].encouragement)
 						fuel = max(n0, n1, n2, n3, n4, n5)
 					}
 				} else {
@@ -603,8 +701,7 @@ func (s *Server) fireTickBody(w *world.World, dim world.Dimension, pos [3]int, p
 // removeFire 移除火方块并广播（水流灌入、燃料耗尽或失去支撑时）。
 func (s *Server) removeFire(w *world.World, dim world.Dimension, pos [3]int) {
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, _, ok := registry.StateProps(current)
-	if !ok || (name != fireBlockName && name != soulFireBlockName) {
+	if r1607FireMetaOf(r1607FireTables(), current) == 0 {
 		return
 	}
 	if !w.SetBlock(pos[0], pos[1], pos[2], world.AirBlock) {

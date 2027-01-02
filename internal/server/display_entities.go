@@ -5,12 +5,14 @@
 package server
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -118,6 +120,13 @@ type interactionAction struct {
 	Timestamp  int64
 }
 
+var (
+	r1609StoneBlockState = sync.OnceValue(func() uint16 {
+		return registry.BlockStateIDs["minecraft:stone"]
+	})
+	r1609EmptyNBTString = protocol.AppendNBTString(nil, "")
+)
+
 func newDisplayEntity(id int32, uuid [16]byte, dim world.Dimension, kind displayKind, x, y, z float64) *displayEntity {
 	d := &displayEntity{
 		ID:                id,
@@ -138,7 +147,7 @@ func newDisplayEntity(id int32, uuid [16]byte, dim world.Dimension, kind display
 		TextBackground:    0x40000000,
 		TextOpacity:       0xFF,
 		TextSeeThrough:    0,
-		BlockState:        registry.BlockStateIDs["minecraft:stone"],
+		BlockState:        r1609StoneBlockState(),
 	}
 	if d.Kind == displayItem {
 		d.Item = item.Empty()
@@ -151,6 +160,18 @@ func newDisplayEntity(id int32, uuid [16]byte, dim world.Dimension, kind display
 }
 
 func displayKindFromName(name string) (displayKind, bool) {
+	switch name {
+	case "minecraft:text_display", "text_display":
+		return displayText, true
+	case "minecraft:item_display", "item_display":
+		return displayItem, true
+	case "minecraft:block_display", "block_display":
+		return displayBlock, true
+	case "minecraft:marker", "marker":
+		return displayMarker, true
+	case "minecraft:interaction", "interaction":
+		return displayInteraction, true
+	}
 	name = strings.ToLower(strings.TrimSpace(name))
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
@@ -242,7 +263,8 @@ func (s *Server) displayPackets(d *displayEntity) [][]byte {
 	if typeID == 0 {
 		return nil
 	}
-	packets := [][]byte{protocol.EncodeAddEntity(d.ID, d.UUID, typeID, d.X, d.Y, d.Z, 0, 0, 0, 0, 0)}
+	packets := make([][]byte, 0, 2)
+	packets = append(packets, protocol.EncodeAddEntity(d.ID, d.UUID, typeID, d.X, d.Y, d.Z, 0, 0, 0, 0, 0))
 	if metadata := s.displayMetadataPacket(d); metadata != nil {
 		packets = append(packets, metadata)
 	}
@@ -253,9 +275,12 @@ func (s *Server) displayMetadataPacket(d *displayEntity) []byte {
 	if d == nil || d.Kind == displayMarker {
 		return nil
 	}
-	capHint := 128
-	if d.Kind == displayInteraction {
+	capHint := 160
+	switch d.Kind {
+	case displayInteraction:
 		capHint = 32
+	case displayText:
+		capHint = 192 + len(d.TextJSON)
 	}
 	packet := make([]byte, 0, capHint)
 	packet = protocol.AppendVarInt(packet, int32(protocol.PlayPacketIDEntityMetadata))
@@ -290,9 +315,15 @@ func (s *Server) displayMetadataPacket(d *displayEntity) []byte {
 
 	switch d.Kind {
 	case displayText:
-		component, err := encodeTellrawComponent(d.TextJSON)
-		if err != nil {
-			component = protocol.AppendNBTString(nil, "")
+		var component []byte
+		if d.TextJSON == "" {
+			component = r1609EmptyNBTString
+		} else {
+			var err error
+			component, err = encodeTellrawComponent(d.TextJSON)
+			if err != nil {
+				component = r1609EmptyNBTString
+			}
 		}
 		appendDisplayMetadataEntry(&packet, displayMetadataContent, protocol.EntityMetadataComponentType)
 		packet = append(packet, component...)
@@ -403,16 +434,21 @@ func appendDisplayMetadataFloat(packet *[]byte, index byte, value float32) {
 
 func appendDisplayMetadataVector3(packet *[]byte, index byte, value [3]float32) {
 	appendDisplayMetadataEntry(packet, index, displayMetadataVector3Type)
-	for _, component := range value {
-		*packet = protocol.AppendFloat32(*packet, component)
-	}
+	var buf [12]byte
+	binary.BigEndian.PutUint32(buf[0:4], math.Float32bits(value[0]))
+	binary.BigEndian.PutUint32(buf[4:8], math.Float32bits(value[1]))
+	binary.BigEndian.PutUint32(buf[8:12], math.Float32bits(value[2]))
+	*packet = append(*packet, buf[:]...)
 }
 
 func appendDisplayMetadataQuaternion(packet *[]byte, index byte, value [4]float32) {
 	appendDisplayMetadataEntry(packet, index, displayMetadataQuaternionType)
-	for _, component := range value {
-		*packet = protocol.AppendFloat32(*packet, component)
-	}
+	var buf [16]byte
+	binary.BigEndian.PutUint32(buf[0:4], math.Float32bits(value[0]))
+	binary.BigEndian.PutUint32(buf[4:8], math.Float32bits(value[1]))
+	binary.BigEndian.PutUint32(buf[8:12], math.Float32bits(value[2]))
+	binary.BigEndian.PutUint32(buf[12:16], math.Float32bits(value[3]))
+	*packet = append(*packet, buf[:]...)
 }
 
 func (s *Server) setDisplayCommandField(entity commandEntity, key, value, action string) error {

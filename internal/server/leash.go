@@ -108,6 +108,10 @@ var leashItemID = sync.OnceValue(func() int32 {
 	return id
 })
 
+const r1609RadToDeg = 180.0 / math.Pi
+
+var r1609ZeroUUID [16]byte
+
 // tryUseLeashOnFence 处理拴绳右键栅栏：把玩家已拴住的生物系到该栅栏的
 // 绳结上（原版 LeadItem.useOn → bindPlayerMobs）。没有可系生物时不创建
 // 绳结；无论是否创建，都消费这次方块交互（原版返回 SUCCESS，不消耗物品）。
@@ -118,7 +122,8 @@ func (s *Server) tryUseLeashOnFence(player *session, w *world.World, dim world.D
 		player.dimensionID() != dim {
 		return false
 	}
-	if !isItem(player.inventory.Get(player.selectedHotbarSlot()), "minecraft:lead") {
+	leadID := leashItemID()
+	if leadID == 0 || player.inventory.Get(player.selectedHotbarSlot()).ItemID != leadID {
 		return false
 	}
 	name, ok := s.blockNameOf(state)
@@ -210,7 +215,7 @@ func (s *Server) tickLeashes(players []*session) {
 	hasLeash := hasKnots
 	if !hasLeash {
 		for _, m := range s.mobs {
-			if m != nil && !m.Dead && m.LeashHolder != ([16]byte{}) {
+			if m != nil && !m.Dead && m.LeashHolder != r1609ZeroUUID {
 				hasLeash = true
 				break
 			}
@@ -433,7 +438,11 @@ type leashDrop struct {
 // sendLeashKnotToNearby 向新进入 64 格范围的玩家补发绳结 Add Entity 与
 // 已系生物的 Set Entity Link；已收到过的玩家不会重复收到 Add Entity。
 func (s *Server) sendLeashKnotToNearby(knot *leashKnot, players []*session) {
-	if knot == nil || leashKnotEntityTypeID() == 0 {
+	if knot == nil {
+		return
+	}
+	typeID := leashKnotEntityTypeID()
+	if typeID == 0 {
 		return
 	}
 	table := leashKnotTableIfExists(s)
@@ -496,7 +505,7 @@ func (s *Server) sendLeashKnotToNearby(knot *leashKnot, players []*session) {
 	if len(targets) == 0 {
 		return
 	}
-	add := protocol.EncodeAddEntity(knot.ID, knot.UUID, leashKnotEntityTypeID(),
+	add := protocol.EncodeAddEntity(knot.ID, knot.UUID, typeID,
 		knot.X, knot.Y, knot.Z, 0, 0, 0, 0, 0)
 	for _, target := range targets {
 		target.player.tryWrite(add)
@@ -520,6 +529,11 @@ func (s *Server) destroyLeashKnot(knot *leashKnot) {
 		return
 	}
 	table.mu.Lock()
+	if len(knot.Seen) == 0 {
+		knot.Seen = nil
+		table.mu.Unlock()
+		return
+	}
 	seen := make([]*session, 0, len(knot.Seen))
 	for player := range knot.Seen {
 		seen = append(seen, player)
@@ -543,8 +557,12 @@ func (s *Server) updateLeashKnotAt(dim world.Dimension, x, y, z int) {
 	if table == nil {
 		return
 	}
-	key := containerKey{dim: dim, x: x, y: y, z: z}
 	table.mu.Lock()
+	if len(table.knots) == 0 {
+		table.mu.Unlock()
+		return
+	}
+	key := containerKey{dim: dim, x: x, y: y, z: z}
 	knot := table.knots[key]
 	table.mu.Unlock()
 	if knot == nil {

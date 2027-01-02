@@ -605,8 +605,9 @@ func (c *surfaceContext) steep() bool {
 	localZ := c.blockZ & 15
 	zMinus := max(localZ-1, 0)
 	zPlus := min(localZ+1, 15)
-	zMinusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zMinus)
-	zPlusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zPlus)
+	heights := &c.chunk.heights
+	zMinusHeight := heights[zMinus*16+localX]
+	zPlusHeight := heights[zPlus*16+localX]
 	if zPlusHeight >= zMinusHeight+4 {
 		c.steepVal = true
 		c.hasSteep = true
@@ -614,8 +615,9 @@ func (c *surfaceContext) steep() bool {
 	}
 	xMinus := max(localX-1, 0)
 	xPlus := min(localX+1, 15)
-	xMinusHeight := c.chunk.HeightAt(c.chunk.MinX+xMinus, c.chunk.MinZ+localZ)
-	xPlusHeight := c.chunk.HeightAt(c.chunk.MinX+xPlus, c.chunk.MinZ+localZ)
+	rowBase := localZ * 16
+	xMinusHeight := heights[rowBase+xMinus]
+	xPlusHeight := heights[rowBase+xPlus]
 	c.steepVal = xMinusHeight >= xPlusHeight+4
 	c.hasSteep = true
 	return c.steepVal

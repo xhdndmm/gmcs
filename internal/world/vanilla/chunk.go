@@ -84,28 +84,43 @@ func (g *denseGrid) sample(ctx Context) (float64, bool) {
 	localX := ctx.X - g.originX
 	localY := ctx.Y - g.originY
 	localZ := ctx.Z - g.originZ
-	if localX < 0 || localY < 0 || localZ < 0 {
+	if (localX | localY | localZ) < 0 {
 		return 0, false
 	}
 	var ix, iy, iz int
 	var deltaX, deltaY, deltaZ float64
-	if g.cellWidthShift >= 0 {
+	if g.cellWidthShift >= 0 && g.cellHeightShift >= 0 {
+		wMask := g.cellWidthMask
+		dxTable := g.deltaX
 		ix = localX >> g.cellWidthShift
 		iz = localZ >> g.cellWidthShift
-		deltaX = g.deltaX[localX&g.cellWidthMask]
-		deltaZ = g.deltaX[localZ&g.cellWidthMask]
-	} else {
-		ix = localX / g.cellWidth
-		iz = localZ / g.cellWidth
-		deltaX = g.deltaX[localX-ix*g.cellWidth]
-		deltaZ = g.deltaX[localZ-iz*g.cellWidth]
-	}
-	if g.cellHeightShift >= 0 {
 		iy = localY >> g.cellHeightShift
+		deltaX = dxTable[localX&wMask]
+		deltaZ = dxTable[localZ&wMask]
 		deltaY = g.deltaY[localY&g.cellHeightMask]
 	} else {
-		iy = localY / g.cellHeight
-		deltaY = g.deltaY[localY-iy*g.cellHeight]
+		if g.cellWidthShift >= 0 {
+			dxTable := g.deltaX
+			wMask := g.cellWidthMask
+			ix = localX >> g.cellWidthShift
+			iz = localZ >> g.cellWidthShift
+			deltaX = dxTable[localX&wMask]
+			deltaZ = dxTable[localZ&wMask]
+		} else {
+			cw := g.cellWidth
+			ix = localX / cw
+			iz = localZ / cw
+			deltaX = g.deltaX[localX-ix*cw]
+			deltaZ = g.deltaX[localZ-iz*cw]
+		}
+		if g.cellHeightShift >= 0 {
+			iy = localY >> g.cellHeightShift
+			deltaY = g.deltaY[localY&g.cellHeightMask]
+		} else {
+			ch := g.cellHeight
+			iy = localY / ch
+			deltaY = g.deltaY[localY-iy*ch]
+		}
 	}
 	if ix >= g.countX-1 || iy >= g.countY-1 || iz >= g.countZ-1 {
 		return 0, false
@@ -345,20 +360,25 @@ func (s *ChunkSampler) buildGrid(node *Node, lazy bool) *denseGrid {
 	data := grid.data
 	originX, originZ := s.originX, s.originZ
 	minY := s.setting.MinY
+	row := 0
+	y := minY
 	for iy := 0; iy < countY; iy++ {
-		y := minY + iy*cellHeight
+		x := originX
 		for ix := 0; ix < countX; ix++ {
-			x := originX + ix*cellWidth
-			row := (iy*countX + ix) * countZ
 			rowSlice := data[row : row+countZ]
+			z := originZ
 			for iz := 0; iz < countZ; iz++ {
 				rowSlice[iz] = eval.Evaluate(child, Context{
 					X: x,
 					Y: y,
-					Z: originZ + iz*cellWidth,
+					Z: z,
 				})
+				z += cellWidth
 			}
+			x += cellWidth
+			row += countZ
 		}
+		y += cellHeight
 	}
 	return grid
 }

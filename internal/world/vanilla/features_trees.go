@@ -56,7 +56,37 @@ var (
 	}
 	paleMossCarpetBlock       = SurfaceBlock{Name: "minecraft:pale_moss_carpet", Properties: map[string]string{"bottom": "false"}}
 	paleMossCarpetBottomBlock = SurfaceBlock{Name: "minecraft:pale_moss_carpet", Properties: map[string]string{"bottom": "true"}}
+
+	r1603CardDirs    = [6][3]int{{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}}
+	r1603BeehiveDirs = [3][3]int{{1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
+
+	r1603IDsOnce       sync.Once
+	r1603ObsidianID    uint16
+	r1603EndGatewayID  uint16
+	r1603SnowBlockID   uint16
+	r1603BlueIceID     uint16
+	r1603PackedIceID   uint16
+	r1603SandstoneID   uint16
+	r1603MossyCobbleID uint16
+	r1603CobbleID      uint16
 )
+
+func r1603EnsureBlockIDs() {
+	r1603IDsOnce.Do(func() {
+		r1603ObsidianID = internBlock(SurfaceBlock{Name: "minecraft:obsidian"})
+		r1603EndGatewayID = internBlock(SurfaceBlock{Name: "minecraft:end_gateway"})
+		r1603SnowBlockID = internBlock(SurfaceBlock{Name: "minecraft:snow_block"})
+		r1603BlueIceID = internBlock(SurfaceBlock{Name: "minecraft:blue_ice"})
+		r1603PackedIceID = internBlock(SurfaceBlock{Name: "minecraft:packed_ice"})
+		r1603SandstoneID = internBlock(SurfaceBlock{Name: "minecraft:sandstone"})
+		r1603MossyCobbleID = internBlock(SurfaceBlock{Name: "minecraft:mossy_cobblestone"})
+		r1603CobbleID = internBlock(SurfaceBlock{Name: "minecraft:cobblestone"})
+	})
+}
+
+func r1603IsAirID(id uint16) bool {
+	return id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir
+}
 
 func sortFeaturePositionsByY(positions []featurePosition) {
 	slices.SortStableFunc(positions, func(a, b featurePosition) int {
@@ -570,20 +600,19 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			sortFeaturePositionsByY(logs)
 			lowestLogY := logs[0].y
 			highestLogY := logs[len(logs)-1].y
-			leavesForHive := append([]featurePosition(nil), leaves...)
-			sortFeaturePositionsByY(leavesForHive)
 			levelY := 0
-			if len(leavesForHive) > 0 {
-				levelY = max(leavesForHive[0].y-1, lowestLogY+1)
+			if len(leaves) > 0 {
+				levelY = max(leaves[0].y-1, lowestLogY+1)
 			} else {
 				levelY = min(lowestLogY+1+random.nextIntBounded(3), highestLogY)
 			}
-			candidates := make([]featurePosition, 0, len(logs)*3)
+			var candidatesBuf [16]featurePosition
+			candidates := candidatesBuf[:0]
 			for _, log := range logs {
 				if log.y != levelY {
 					continue
 				}
-				for _, dir := range [][3]int{{1, 0, 0}, {0, 0, 1}, {-1, 0, 0}} {
+				for _, dir := range r1603BeehiveDirs {
 					candidates = append(candidates, featurePosition{x: log.x + dir[0], y: log.y, z: log.z + dir[2]})
 				}
 			}
@@ -698,10 +727,13 @@ func addPaleMossHanger(chunk *GeneratedChunk, world *featureWorld, random *legac
 }
 
 func allNeighborsAreLogs(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
-	for _, dir := range [][3]int{{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}} {
+	for _, dir := range r1603CardDirs {
 		px, py, pz := x+dir[0], y+dir[1], z+dir[2]
-		if !treeViewInRange(chunk, world, px, py, pz) ||
-			!registry.BlockNameInTag("minecraft:logs", treeViewBlockAt(chunk, world, px, py, pz).Name) {
+		if !treeViewInRange(chunk, world, px, py, pz) {
+			return false
+		}
+		id := treeViewBlockIDAt(chunk, world, px, py, pz)
+		if r1603IsAirID(id) || !registry.BlockNameInTag("minecraft:logs", SurfaceBlockByID(id).Name) {
 			return false
 		}
 	}
@@ -1052,7 +1084,7 @@ func (r *Router) placeOre(world *featureWorld, random *legacyRandom, configurati
 						continue
 					}
 					index := xyBase + (z-minZ)*strideZ
-					if index < 0 || index >= visitedBits {
+					if uint(index) >= uint(visitedBits) {
 						continue
 					}
 					wordIdx := index >> 6
@@ -1224,33 +1256,52 @@ func oreTargetPlaceAllowed(random *legacyRandom, discard float32, world *feature
 }
 
 func (w *featureWorld) HasAirExposure(x, y, z int) bool {
+	if src := w.source; src != nil {
+		lx := x - src.MinX
+		lz := z - src.MinZ
+		ly := y - src.MinY
+		if uint(lx-1) < 14 && uint(lz-1) < 14 && uint(ly-1) < uint(src.Height-2) {
+			dirty := w.overlaySecMask[1][1] | w.priorSecMask[1][1]
+			yMask := (uint32(1) << uint((ly-1)>>4)) | (uint32(1) << uint(ly>>4)) | (uint32(1) << uint((ly+1)>>4))
+			if dirty&yMask == 0 {
+				blocks := src.blocks
+				idx := ly*256 + lz*16 + lx
+				return r1603IsAirID(blocks[idx+1]) ||
+					r1603IsAirID(blocks[idx-1]) ||
+					r1603IsAirID(blocks[idx+256]) ||
+					r1603IsAirID(blocks[idx-256]) ||
+					r1603IsAirID(blocks[idx+16]) ||
+					r1603IsAirID(blocks[idx-16])
+			}
+		}
+	}
 	if w.InRange(x+1, y, z) {
-		if id := w.BlockIDAt(x+1, y, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+		if id := w.BlockIDAt(x+1, y, z); r1603IsAirID(id) {
 			return true
 		}
 	}
 	if w.InRange(x-1, y, z) {
-		if id := w.BlockIDAt(x-1, y, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+		if id := w.BlockIDAt(x-1, y, z); r1603IsAirID(id) {
 			return true
 		}
 	}
 	if w.InRange(x, y+1, z) {
-		if id := w.BlockIDAt(x, y+1, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+		if id := w.BlockIDAt(x, y+1, z); r1603IsAirID(id) {
 			return true
 		}
 	}
 	if w.InRange(x, y-1, z) {
-		if id := w.BlockIDAt(x, y-1, z); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+		if id := w.BlockIDAt(x, y-1, z); r1603IsAirID(id) {
 			return true
 		}
 	}
 	if w.InRange(x, y, z+1) {
-		if id := w.BlockIDAt(x, y, z+1); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+		if id := w.BlockIDAt(x, y, z+1); r1603IsAirID(id) {
 			return true
 		}
 	}
 	if w.InRange(x, y, z-1) {
-		if id := w.BlockIDAt(x, y, z-1); id == blockIDAir || id == blockIDCaveAir || id == blockIDVoidAir {
+		if id := w.BlockIDAt(x, y, z-1); r1603IsAirID(id) {
 			return true
 		}
 	}

@@ -165,7 +165,7 @@ func init() {
 // ItemName 返回物品注册表 ID 对应的命名空间 ID（ItemID 的反向映射）。
 // 用于需要与 Minecraft 版本无关标识的场景（如玩家数据持久化）。
 func ItemName(id int32) (string, bool) {
-	if id < 0 || int(id) >= len(itemNamesTable) {
+	if uint(id) >= uint(len(itemNamesTable)) {
 		return "", false
 	}
 	name := itemNamesTable[id]
@@ -177,7 +177,7 @@ func ItemName(id int32) (string, bool) {
 
 // Food 返回物品的食物数值（营养与饱和度）；不是食物时返回 false。
 func Food(itemID int32) (FoodValue, bool) {
-	if itemID < 0 || int(itemID) >= len(foodByItemID) {
+	if uint(itemID) >= uint(len(foodByItemID)) {
 		return FoodValue{}, false
 	}
 	entry := foodByItemID[itemID]
@@ -189,7 +189,7 @@ func Food(itemID int32) (FoodValue, bool) {
 // （minecraft:equippable 组件的 slot，且玩家 canUseSlot 支持该槽位）。
 // 用于玩家物品栏窗口的盔甲槽 Slot.mayPlace、Shift 点击自动装备与副手槽判定。
 func PlayerEquippableSlot(itemID int32) string {
-	if itemID < 0 || int(itemID) >= len(equippableByItemID) {
+	if uint(itemID) >= uint(len(equippableByItemID)) {
 		return ""
 	}
 	return equippableByItemID[itemID]
@@ -198,7 +198,7 @@ func PlayerEquippableSlot(itemID int32) string {
 // ItemTool 返回工具物品的挖掘数据（原版 ItemStack 的 minecraft:tool 组件）；
 // 非工具物品返回 false（此时挖掘速度按 1.0 处理、且不算“正确工具”）。
 func ItemTool(itemID int32) (ToolComponent, bool) {
-	if itemID < 0 || int(itemID) >= len(toolByItemID) {
+	if uint(itemID) >= uint(len(toolByItemID)) {
 		return ToolComponent{}, false
 	}
 	entry := toolByItemID[itemID]
@@ -208,9 +208,9 @@ func ItemTool(itemID int32) (ToolComponent, bool) {
 // MiningSpeed 返回该工具对方块状态的挖掘速度倍率（原版 Tool.getMiningSpeed：
 // 取首个匹配规则，未匹配时用 default_mining_speed）。
 func (t ToolComponent) MiningSpeed(state uint16) float32 {
-	for _, rule := range t.Rules {
-		if rule.Matches(state) {
-			return rule.Speed
+	for i := range t.Rules {
+		if t.Rules[i].Matches(state) {
+			return t.Rules[i].Speed
 		}
 	}
 	return t.DefaultSpeed
@@ -219,9 +219,9 @@ func (t ToolComponent) MiningSpeed(state uint16) float32 {
 // CorrectForDrops 报告该工具对指定方块状态是否算“正确工具”
 // （原版 Tool.isCorrectForDrops：取首个匹配规则，未匹配为 false）。
 func (t ToolComponent) CorrectForDrops(state uint16) bool {
-	for _, rule := range t.Rules {
-		if rule.Matches(state) {
-			return rule.Correct
+	for i := range t.Rules {
+		if t.Rules[i].Matches(state) {
+			return t.Rules[i].Correct
 		}
 	}
 	return false
@@ -249,7 +249,7 @@ func (r ToolRule) Matches(state uint16) bool {
 
 // MaxStackSize 返回物品的堆叠上限（未收录的物品按 64 处理）。
 func MaxStackSize(itemID int32) int32 {
-	if itemID < 0 || int(itemID) >= len(maxStackSizeTableData) {
+	if uint(itemID) >= uint(len(maxStackSizeTableData)) {
 		return 64
 	}
 	return maxStackSizeTableData[itemID]
@@ -257,7 +257,7 @@ func MaxStackSize(itemID int32) int32 {
 
 // MaxDamage 返回物品的耐久上限；不可损坏物品返回 false。
 func MaxDamage(itemID int32) (int32, bool) {
-	if itemID < 0 || int(itemID) >= len(maxDamageByItemID) {
+	if uint(itemID) >= uint(len(maxDamageByItemID)) {
 		return 0, false
 	}
 	entry := maxDamageByItemID[itemID]
@@ -267,7 +267,7 @@ func MaxDamage(itemID int32) (int32, bool) {
 // ArmorStats 返回物品提供的护甲值与韧性（官方 attribute_modifiers 的
 // minecraft:armor / minecraft:armor_toughness）；不提供护甲值时 ok 为 false。
 func ArmorStats(itemID int32) (ArmorStat, bool) {
-	if itemID < 0 || int(itemID) >= len(armorStatsByItemID) {
+	if uint(itemID) >= uint(len(armorStatsByItemID)) {
 		return ArmorStat{}, false
 	}
 	entry := armorStatsByItemID[itemID]
@@ -277,7 +277,7 @@ func ArmorStats(itemID int32) (ArmorStat, bool) {
 // IsRepairMaterial 报告 material 是否为 item 在铁砧中接受的修复材料
 // （minecraft:repairable 组件；其中的标签引用已在生成时展开）。
 func IsRepairMaterial(itemID, materialID int32) bool {
-	if itemID < 0 || int(itemID) >= len(repairItemsByItemID) {
+	if uint(itemID) >= uint(len(repairItemsByItemID)) {
 		return false
 	}
 	for _, id := range repairItemsByItemID[itemID] {
@@ -291,7 +291,7 @@ func IsRepairMaterial(itemID, materialID int32) bool {
 // ItemDisplayName 返回物品在服务端语言文件中的悬停名
 // （原版 ItemStack.getHoverName().getString()；缺翻译时为翻译键）。
 func ItemDisplayName(itemID int32) (string, bool) {
-	if itemID < 0 || int(itemID) >= len(displayNameByItemID) {
+	if uint(itemID) >= uint(len(displayNameByItemID)) {
 		return "", false
 	}
 	entry := displayNameByItemID[itemID]
@@ -301,7 +301,7 @@ func ItemDisplayName(itemID int32) (string, bool) {
 // HasStoredEnchantments 报告物品是否携带 stored_enchantments 组件
 // （1.21.11 为附魔书；铁砧的 rightIsBook 判定）。
 func HasStoredEnchantments(itemID int32) bool {
-	if itemID < 0 || int(itemID) >= len(storedEnchantByItemID) {
+	if uint(itemID) >= uint(len(storedEnchantByItemID)) {
 		return false
 	}
 	return storedEnchantByItemID[itemID]
@@ -346,15 +346,35 @@ func StaticEntryID(registryName, entry string) (int32, bool) {
 	return id, ok
 }
 
-// staticNameIndex 是静态注册表的反向索引（注册表名 → ID → 条目名）。
-var staticNameIndex = sync.OnceValue(func() map[string]map[int32]string {
-	index := make(map[string]map[int32]string, len(StaticEntryIDs))
+type r1601StaticNameEntry struct {
+	names []string
+	byID  map[int32]string
+}
+
+// r1601StaticNameIndex 是静态注册表的反向索引（注册表名 → 密集切片/映射 → 条目名）。
+var r1601StaticNameIndex = sync.OnceValue(func() map[string]r1601StaticNameEntry {
+	index := make(map[string]r1601StaticNameEntry, len(StaticEntryIDs))
 	for name, entries := range StaticEntryIDs {
 		byID := make(map[int32]string, len(entries))
+		maxID := int32(-1)
+		dense := len(entries) > 0
 		for entry, id := range entries {
 			byID[id] = entry
+			if id < 0 {
+				dense = false
+			} else if id > maxID {
+				maxID = id
+			}
 		}
-		index[name] = byID
+		var names []string
+		// Use a dense slice when IDs are reasonably compact.
+		if dense && maxID >= 0 && int(maxID) < len(entries)*2+16 {
+			names = make([]string, int(maxID)+1)
+			for entry, id := range entries {
+				names[id] = entry
+			}
+		}
+		index[name] = r1601StaticNameEntry{names: names, byID: byID}
 	}
 	return index
 })
@@ -366,7 +386,21 @@ func StaticEntryCount(registryName string) int {
 
 // StaticEntryName 查询静态注册表 ID 对应的条目名。
 func StaticEntryName(registryName string, id int32) (string, bool) {
-	name, ok := staticNameIndex()[registryName][id]
+	entry, ok := r1601StaticNameIndex()[registryName]
+	if !ok {
+		return "", false
+	}
+	if entry.names != nil {
+		if uint(id) >= uint(len(entry.names)) {
+			return "", false
+		}
+		name := entry.names[id]
+		if name == "" {
+			return "", false
+		}
+		return name, true
+	}
+	name, ok := entry.byID[id]
 	return name, ok
 }
 

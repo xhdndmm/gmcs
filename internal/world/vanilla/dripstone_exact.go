@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -55,7 +56,37 @@ var (
 	dripstoneBlock             = SurfaceBlock{Name: "minecraft:dripstone_block"}
 	dripstoneWaterSourceBlock  = SurfaceBlock{Name: "minecraft:water", Properties: map[string]string{"level": "0"}}
 	dripstoneHorizontalOffsets = [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+
+	r1604DripstoneIDsOnce    sync.Once
+	r1604DripstoneBlockID    uint16
+	r1604DripstoneWaterID    uint16
+	r1604PointedDripstoneIDs [2][5][2]uint16
 )
+
+func r1604EnsureDripstoneIDs() {
+	r1604DripstoneIDsOnce.Do(func() {
+		r1604DripstoneBlockID = internBlock(dripstoneBlock)
+		r1604DripstoneWaterID = internBlock(dripstoneWaterSourceBlock)
+		for d := range pointedDripstoneStates {
+			for t := range pointedDripstoneStates[d] {
+				for w := range pointedDripstoneStates[d][t] {
+					r1604PointedDripstoneIDs[d][t][w] = internBlock(pointedDripstoneStates[d][t][w])
+				}
+			}
+		}
+	})
+}
+
+func r1604DripstoneSetBlockID(view dripstoneBlockAccess, x, y, z int, id uint16, fallback SurfaceBlock) {
+	switch v := view.(type) {
+	case *GeneratedChunk:
+		v.SetBlockID(x, y, z, id)
+	case *featureWorld:
+		v.SetBlockID(x, y, z, id)
+	default:
+		view.SetBlock(x, y, z, fallback)
+	}
+}
 
 func dripstoneIsBase(block SurfaceBlock) bool {
 	if block.Name == "minecraft:dripstone_block" {
@@ -112,7 +143,8 @@ func dripstoneReplaceIfPossible(view dripstoneBlockAccess, x, y, z int) bool {
 	if block.IsAir() || !registry.BlockNameInTag("minecraft:dripstone_replaceable_blocks", block.Name) {
 		return false
 	}
-	view.SetBlock(x, y, z, dripstoneBlock)
+	r1604EnsureDripstoneIDs()
+	r1604DripstoneSetBlockID(view, x, y, z, r1604DripstoneBlockID, dripstoneBlock)
 	return true
 }
 
@@ -186,6 +218,7 @@ func dripstoneGrowPointed(view dripstoneBlockAccess, x, y, z, direction int, hei
 	if height <= 0 || !dripstoneIsBase(view.BlockAt(x, y-direction, z)) {
 		return
 	}
+	r1604EnsureDripstoneIDs()
 	dirIdx := 0
 	if direction > 0 {
 		dirIdx = 1
@@ -211,7 +244,7 @@ func dripstoneGrowPointed(view dripstoneBlockAccess, x, y, z, direction int, hei
 		if hasWaterFluid(view.BlockAt(x, cy, z)) {
 			waterIdx = 1
 		}
-		view.SetBlock(x, cy, z, pointedDripstoneStates[dirIdx][thickIdx][waterIdx])
+		r1604DripstoneSetBlockID(view, x, cy, z, r1604PointedDripstoneIDs[dirIdx][thickIdx][waterIdx], pointedDripstoneStates[dirIdx][thickIdx][waterIdx])
 		cy += direction
 	}
 }
@@ -456,7 +489,8 @@ columns:
 				block := view.BlockAt(wx, wy, wz)
 				if dripstoneIsAirOrWater(block) {
 					placed = true
-					view.SetBlock(wx, wy, wz, dripstoneBlock)
+					r1604EnsureDripstoneIDs()
+					r1604DripstoneSetBlockID(view, wx, wy, wz, r1604DripstoneBlockID, dripstoneBlock)
 				} else if placed && dripstoneIsBaseStoneOverworld(block) {
 					// 原版 continue block1 跳到外层 dx 循环，跳过当前 dx 的
 					// 其余 dz 列；旧实现只 break 当前列，导致同一行后续列
@@ -706,7 +740,8 @@ func (r *Router) placeDripstoneClusterColumn(view dripstoneBlockAccess, random *
 	if wet && column.hasFloor && dripstoneCanPlacePool(view, x, column.floor, z) {
 		fl := column.floor
 		column = column.withFloor(fl - 1)
-		view.SetBlock(x, fl, z, dripstoneWaterSourceBlock)
+		r1604EnsureDripstoneIDs()
+		r1604DripstoneSetBlockID(view, x, fl, z, r1604DripstoneWaterID, dripstoneWaterSourceBlock)
 	}
 	ceiling := column.ceiling
 	floor := column.floor

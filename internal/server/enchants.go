@@ -167,7 +167,7 @@ var enchants = sync.OnceValue(func() enchantIDs {
 
 // enchantLevel 返回堆栈上指定附魔的等级（附魔 ID < 0 时为 0）。
 func enchantLevel(stack item.Stack, id int32) int32 {
-	if id < 0 {
+	if id < 0 || len(stack.Enchantments) == 0 {
 		return 0
 	}
 	return stack.EnchantmentLevel(id)
@@ -195,17 +195,47 @@ func linearEnchantValue(base, perLevel float32, level int32) float32 {
 // 穿刺同时作用于近战与投掷的三叉戟（1.21.11 的 impaling 是 damage 效果，
 // 不是投掷物专属）；投掷路径在 arrows.go 单独结算。
 func (s *Server) meleeEnchantDamage(held item.Stack, m *mob) float32 {
+	if len(held.Enchantments) == 0 {
+		return 0
+	}
 	ids := enchants()
-	bonus := linearEnchantValue(1, 0.5, enchantLevel(held, ids.sharpness))
+	var sharpLvl, smiteLvl, baneLvl, impaleLvl int32
+	for _, entry := range held.Enchantments {
+		if entry.Level <= 0 {
+			continue
+		}
+		switch entry.ID {
+		case ids.sharpness:
+			if entry.ID >= 0 && sharpLvl == 0 {
+				sharpLvl = entry.Level
+			}
+		case ids.smite:
+			if entry.ID >= 0 && smiteLvl == 0 {
+				smiteLvl = entry.Level
+			}
+		case ids.baneOfArthropods:
+			if entry.ID >= 0 && baneLvl == 0 {
+				baneLvl = entry.Level
+			}
+		case ids.impaling:
+			if entry.ID >= 0 && impaleLvl == 0 {
+				impaleLvl = entry.Level
+			}
+		}
+	}
+	bonus := linearEnchantValue(1, 0.5, sharpLvl)
+	if smiteLvl == 0 && baneLvl == 0 && impaleLvl == 0 {
+		return bonus
+	}
 	entityType := s.mobTypeIDs[m.Kind]
-	if registry.EntityTypeInTag("minecraft:sensitive_to_smite", entityType) {
-		bonus += linearEnchantValue(2.5, 2.5, enchantLevel(held, ids.smite))
+	if smiteLvl > 0 && registry.EntityTypeInTag("minecraft:sensitive_to_smite", entityType) {
+		bonus += linearEnchantValue(2.5, 2.5, smiteLvl)
 	}
-	if registry.EntityTypeInTag("minecraft:sensitive_to_bane_of_arthropods", entityType) {
-		bonus += linearEnchantValue(2.5, 2.5, enchantLevel(held, ids.baneOfArthropods))
+	if baneLvl > 0 && registry.EntityTypeInTag("minecraft:sensitive_to_bane_of_arthropods", entityType) {
+		bonus += linearEnchantValue(2.5, 2.5, baneLvl)
 	}
-	if registry.EntityTypeInTag("minecraft:sensitive_to_impaling", entityType) {
-		bonus += linearEnchantValue(2.5, 2.5, enchantLevel(held, ids.impaling))
+	if impaleLvl > 0 && registry.EntityTypeInTag("minecraft:sensitive_to_impaling", entityType) {
+		bonus += linearEnchantValue(2.5, 2.5, impaleLvl)
 	}
 	return bonus
 }
@@ -261,33 +291,72 @@ func damageAfterArmor(amount, armor, toughness float32) float32 {
 // protectionEPF 返回护甲的保护类附魔有效保护点数（原版
 // EnchantmentHelper.getDamageProtection；上限 20）。
 func (s *session) protectionEPF(damageTypeID int32) float32 {
+	var armorEnch [4]item.Stack
+	count := 0
+	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
+		stack := s.inventory.Get(slot)
+		if stack.IsEmpty() || len(stack.Enchantments) == 0 {
+			continue
+		}
+		armorEnch[count] = stack
+		count++
+	}
+	if count == 0 {
+		return 0
+	}
 	// 原版保护类附魔的 requirement 都要求伤害不绕过无敌帧。
 	if registry.DamageTypeInTag("minecraft:bypasses_invulnerability", damageTypeID) {
 		return 0
 	}
 	ids := enchants()
-	isFall := registry.DamageTypeInTag("minecraft:is_fall", damageTypeID)
-	isFire := registry.DamageTypeInTag("minecraft:is_fire", damageTypeID)
-	isExplosion := registry.DamageTypeInTag("minecraft:is_explosion", damageTypeID)
-	isProjectile := registry.DamageTypeInTag("minecraft:is_projectile", damageTypeID)
-	epf := float32(0)
-	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
-		stack := s.inventory.Get(slot)
-		if stack.IsEmpty() {
-			continue
-		}
-		epf += float32(enchantLevel(stack, ids.protection))
-		if isFall {
-			epf += 3 * float32(enchantLevel(stack, ids.featherFalling))
-		}
-		if isFire {
-			epf += 2 * float32(enchantLevel(stack, ids.fireProtection))
-		}
-		if isExplosion {
-			epf += 2 * float32(enchantLevel(stack, ids.blastProtection))
-		}
-		if isProjectile {
-			epf += 2 * float32(enchantLevel(stack, ids.projectileProtection))
+	var (
+		fallChecked, isFall             bool
+		fireChecked, isFire             bool
+		explosionChecked, isExplosion   bool
+		projectileChecked, isProjectile bool
+		epf                             float32
+	)
+	for i := 0; i < count; i++ {
+		for _, entry := range armorEnch[i].Enchantments {
+			if entry.ID < 0 || entry.Level <= 0 {
+				continue
+			}
+			switch entry.ID {
+			case ids.protection:
+				epf += float32(entry.Level)
+			case ids.featherFalling:
+				if !fallChecked {
+					isFall = registry.DamageTypeInTag("minecraft:is_fall", damageTypeID)
+					fallChecked = true
+				}
+				if isFall {
+					epf += 3 * float32(entry.Level)
+				}
+			case ids.fireProtection:
+				if !fireChecked {
+					isFire = registry.DamageTypeInTag("minecraft:is_fire", damageTypeID)
+					fireChecked = true
+				}
+				if isFire {
+					epf += 2 * float32(entry.Level)
+				}
+			case ids.blastProtection:
+				if !explosionChecked {
+					isExplosion = registry.DamageTypeInTag("minecraft:is_explosion", damageTypeID)
+					explosionChecked = true
+				}
+				if isExplosion {
+					epf += 2 * float32(entry.Level)
+				}
+			case ids.projectileProtection:
+				if !projectileChecked {
+					isProjectile = registry.DamageTypeInTag("minecraft:is_projectile", damageTypeID)
+					projectileChecked = true
+				}
+				if isProjectile {
+					epf += 2 * float32(entry.Level)
+				}
+			}
 		}
 		if epf >= 20 {
 			return 20
@@ -718,15 +787,14 @@ func lootingLevel(held item.Stack) int32 {
 	return enchantLevel(held, enchants().looting)
 }
 
-// mendingItems 返回带经验修补的可损坏物品槽位。
-// 按固定槽位顺序遍历（原版随机选择；gmcs 使用确定顺序以便测试）。
-// 一次加锁取整栏快照，避免在 Tick 线程反复加锁。
-func (s *session) mendingItems() []int {
+// r1608MendingItemsInto 将带经验修补的可损坏物品槽位写入调用方提供的栈上缓冲，
+// 避免拾取经验球时产生切片堆分配。
+func r1608MendingItemsInto(s *session, buf *[45]int) []int {
 	mending := enchants().mending
 	if mending < 0 {
 		return nil
 	}
-	var slots []int
+	slots := buf[:0]
 	all := s.inventory.Slots() // 一次加锁取快照
 	for slot, stack := range all {
 		if stack.IsEmpty() || enchantLevel(stack, mending) <= 0 {
@@ -741,6 +809,20 @@ func (s *session) mendingItems() []int {
 	return slots
 }
 
+// mendingItems 返回带经验修补的可损坏物品槽位。
+// 按固定槽位顺序遍历（原版随机选择；gmcs 使用确定顺序以便测试）。
+// 一次加锁取整栏快照，避免在 Tick 线程反复加锁。
+func (s *session) mendingItems() []int {
+	var buf [45]int
+	slots := r1608MendingItemsInto(s, &buf)
+	if len(slots) == 0 {
+		return nil
+	}
+	out := make([]int, len(slots))
+	copy(out, slots)
+	return out
+}
+
 // repairWithExperience 消耗经验修复带经验修补的物品，返回消耗的经验点数。
 // 原版 repair_with_xp 的 multiply 因子为 2（每点经验修复 2 点耐久）。
 // 修复在物品栏锁内完成，避免与读循环的槽位写入互相覆盖。
@@ -750,7 +832,8 @@ func (s *session) repairWithExperience(points int32) int32 {
 	}
 	remaining := points
 	mending := enchants().mending
-	for _, slot := range s.mendingItems() {
+	var buf [45]int
+	for _, slot := range r1608MendingItemsInto(s, &buf) {
 		if remaining <= 0 {
 			break
 		}

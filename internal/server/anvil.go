@@ -284,7 +284,15 @@ type anvilEnchantMerge struct {
 func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creative bool) anvilEnchantMerge {
 	// 输入为附魔书时全部附魔可用（书可以承载任意附魔组合）。
 	inputIsBook := registry.HasStoredEnchantments(input.ItemID)
-	entries := make([]item.EnchantmentEntry, 0, len(input.Enchantments)+len(additional.Enchantments))
+	totalCap := len(input.Enchantments) + len(additional.Enchantments)
+	var entriesBuf [16]item.EnchantmentEntry
+	useStack := totalCap <= len(entriesBuf)
+	var entries []item.EnchantmentEntry
+	if useStack {
+		entries = entriesBuf[:0]
+	} else {
+		entries = make([]item.EnchantmentEntry, 0, totalCap)
+	}
 	for _, entry := range input.Enchantments {
 		found := false
 		for i := range entries {
@@ -365,15 +373,12 @@ func anvilMergeEnchantments(input, additional item.Stack, additionIsBook, creati
 	}
 	// item.Stack 约定：附魔按 ID 升序。
 	if len(entries) > 1 {
-		slices.SortFunc(entries, func(a, b item.EnchantmentEntry) int {
-			if a.ID < b.ID {
-				return -1
-			}
-			if a.ID > b.ID {
-				return 1
-			}
-			return 0
-		})
+		r1608SortEnchantmentEntries(entries)
+	}
+	if useStack {
+		out := make([]item.EnchantmentEntry, len(entries))
+		copy(out, entries)
+		entries = out
 	}
 	return anvilEnchantMerge{enchantments: entries, costDelta: cost}
 }
@@ -573,12 +578,12 @@ func (s *Server) sendAnvilContent(player *session) {
 	// 打开时先计算一次（原版菜单打开后会立即计算并同步成本属性）。
 	s.refreshAnvil(player, state)
 	backing := anvilSlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, anvilSlots)
+	var slotsBuf [anvilSlots][]byte
 	for i := 0; i < anvilSlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+		slotsBuf[i] = backing.Get(i).AppendSlot(nil)
 	}
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slotsBuf[:], player.getCursor().AppendSlot(nil)))
 }
 
 // closeAnvil 关闭铁砧窗口：两个输入槽归还背包（放不下则掉落）。

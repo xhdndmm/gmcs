@@ -5,7 +5,8 @@
 package vanilla
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 )
 
@@ -278,19 +279,19 @@ func (e *scatteredEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside 
 	if wx1 > wx2 || wy1 > wy2 || wz1 > wz2 {
 		return
 	}
-	bState := shTransformState(boundary, dir)
+	bID := internBlock(shTransformState(boundary, dir))
 	same := boundary.Name == inside.Name && boundary.Properties == nil && inside.Properties == nil
 	if !skipAir && same {
 		for y := wy1; y <= wy2; y++ {
 			for x := wx1; x <= wx2; x++ {
 				for z := wz1; z <= wz2; z++ {
-					c.SetBlock(x, y, z, bState)
+					c.SetBlockID(x, y, z, bID)
 				}
 			}
 		}
 		return
 	}
-	iState := shTransformState(inside, dir)
+	iID := internBlock(shTransformState(inside, dir))
 	for y := wy1; y <= wy2; y++ {
 		yEdge := y == oy1 || y == oy2
 		for x := wx1; x <= wx2; x++ {
@@ -300,9 +301,9 @@ func (e *scatteredEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside 
 					continue
 				}
 				if xyEdge || z == oz1 || z == oz2 {
-					c.SetBlock(x, y, z, bState)
+					c.SetBlockID(x, y, z, bID)
 				} else {
-					c.SetBlock(x, y, z, iState)
+					c.SetBlockID(x, y, z, iID)
 				}
 			}
 		}
@@ -310,7 +311,99 @@ func (e *scatteredEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside 
 }
 
 func (e *scatteredEmitter) generateAirBox(x1, y1, z1, x2, y2, z2 int) {
-	e.fillBox(x1, y1, z1, x2, y2, z2, airState, airState, false)
+	b := e.box
+	wy1 := b.minY + y1
+	wy2 := b.minY + y2
+	var wx1, wx2, wz1, wz2 int
+	switch e.dir {
+	case fortNorth:
+		wx1, wx2 = b.minX+x1, b.minX+x2
+		wz1, wz2 = b.maxZ-z2, b.maxZ-z1
+	case fortSouth:
+		wx1, wx2 = b.minX+x1, b.minX+x2
+		wz1, wz2 = b.minZ+z1, b.minZ+z2
+	case fortWest:
+		wx1, wx2 = b.maxX-z2, b.maxX-z1
+		wz1, wz2 = b.minZ+x1, b.minZ+x2
+	default: // fortEast
+		wx1, wx2 = b.minX+z1, b.minX+z2
+		wz1, wz2 = b.minZ+x1, b.minZ+x2
+	}
+	c := e.chunk
+	cMinX := c.ChunkX * 16
+	cMaxX := cMinX + 15
+	cMinZ := c.ChunkZ * 16
+	cMaxZ := cMinZ + 15
+	cMinY := c.MinY
+	cMaxY := c.MinY + c.Height - 1
+	if wx1 < cMinX {
+		wx1 = cMinX
+	}
+	if wx2 > cMaxX {
+		wx2 = cMaxX
+	}
+	if wy1 < cMinY {
+		wy1 = cMinY
+	}
+	if wy2 > cMaxY {
+		wy2 = cMaxY
+	}
+	if wz1 < cMinZ {
+		wz1 = cMinZ
+	}
+	if wz2 > cMaxZ {
+		wz2 = cMaxZ
+	}
+	if wx1 > wx2 || wy1 > wy2 || wz1 > wz2 {
+		return
+	}
+	for y := wy1; y <= wy2; y++ {
+		for x := wx1; x <= wx2; x++ {
+			for z := wz1; z <= wz2; z++ {
+				c.SetBlockID(x, y, z, blockIDAir)
+			}
+		}
+	}
+}
+
+func (e *scatteredEmitter) r1604GenerateBoxRandom2(x1, y1, z1, x2, y2, z2 int, random *legacyRandom, prob float32, stateA, stateB SurfaceBlock) {
+	c := e.chunk
+	b := e.box
+	dir := e.dir
+	cMinX := c.ChunkX * 16
+	cMaxX := cMinX + 15
+	cMinZ := c.ChunkZ * 16
+	cMaxZ := cMinZ + 15
+	cMinY := c.MinY
+	cMaxY := c.MinY + c.Height - 1
+	idA := internBlock(shTransformState(stateA, dir))
+	idB := internBlock(shTransformState(stateB, dir))
+	for y := y1; y <= y2; y++ {
+		wy := b.minY + y
+		yIn := wy >= cMinY && wy <= cMaxY
+		for x := x1; x <= x2; x++ {
+			for z := z1; z <= z2; z++ {
+				var wx, wz int
+				switch dir {
+				case fortNorth:
+					wx, wz = b.minX+x, b.maxZ-z
+				case fortSouth:
+					wx, wz = b.minX+x, b.minZ+z
+				case fortWest:
+					wx, wz = b.maxX-z, b.minZ+x
+				default: // fortEast
+					wx, wz = b.minX+z, b.minZ+x
+				}
+				id := idB
+				if random.nextFloat() < prob {
+					id = idA
+				}
+				if yIn && wx >= cMinX && wx <= cMaxX && wz >= cMinZ && wz <= cMaxZ {
+					c.SetBlockID(wx, wy, wz, id)
+				}
+			}
+		}
+	}
 }
 
 func (e *scatteredEmitter) generateBoxRandom(x1, y1, z1, x2, y2, z2 int, skipAir bool, random *legacyRandom, sel func(*legacyRandom, int, int, int, bool) SurfaceBlock) {
@@ -374,7 +467,7 @@ func (e *scatteredEmitter) fillColumnDown(lx, ly, lz int, state SurfaceBlock) {
 	if !e.chunk.InRange(wx, e.chunk.MinY, wz) {
 		return
 	}
-	transformed := shTransformState(state, e.dir)
+	transformedID := internBlock(shTransformState(state, e.dir))
 	c := e.chunk
 	minY := c.MinY + 1
 	maxY := c.MinY + c.Height
@@ -385,7 +478,7 @@ func (e *scatteredEmitter) fillColumnDown(lx, ly, lz int, state SurfaceBlock) {
 		if !scatteredIsReplaceable(c.BlockAt(wx, y, wz)) {
 			break
 		}
-		c.SetBlock(wx, y, wz, transformed)
+		c.SetBlockID(wx, y, wz, transformedID)
 	}
 }
 
@@ -975,12 +1068,14 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 	e.placeBlock(cx, cy+1, cz-4, cut)
 	e.placeBlock(cx, -2, cz-4, chiseled)
 
+	suspiciousSandID := internBlock(suspiciousSand)
+	sandID := internBlock(sand)
 	// DesertPyramidStructure.afterPlace (fhk.java)
 	placeSusp := func(wx, wy, wz int) {
 		if !chunk.InRange(wx, wy, wz) {
 			return
 		}
-		chunk.SetBlock(wx, wy, wz, suspiciousSand)
+		chunk.SetBlockID(wx, wy, wz, suspiciousSandID)
 		chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 			Type:      "minecraft:brushable_block",
 			LootTable: "minecraft:archaeology/desert_pyramid",
@@ -990,15 +1085,14 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 	placeSusp(crx, cry, crz)
 
 	// 按 Vec3i.compareTo (Y, Z, X) 去重排序（对应 ObjectAVLTreeSet(Vec3i::compareTo)）。
-	sort.Slice(potentialSuspicious, func(i, j int) bool {
-		a, b := potentialSuspicious[i], potentialSuspicious[j]
+	slices.SortFunc(potentialSuspicious, func(a, b [3]int) int {
 		if a[1] != b[1] {
-			return a[1] < b[1]
+			return cmp.Compare(a[1], b[1])
 		}
 		if a[2] != b[2] {
-			return a[2] < b[2]
+			return cmp.Compare(a[2], b[2])
 		}
-		return a[0] < b[0]
+		return cmp.Compare(a[0], b[0])
 	})
 	uniq := potentialSuspicious[:0]
 	for _, p := range potentialSuspicious {
@@ -1022,7 +1116,7 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 		if i < suspCount {
 			placeSusp(p[0], p[1], p[2])
 		} else if chunk.InRange(p[0], p[1], p[2]) {
-			chunk.SetBlock(p[0], p[1], p[2], sand)
+			chunk.SetBlockID(p[0], p[1], p[2], sandID)
 		}
 	}
 }
@@ -1080,26 +1174,20 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	cobble := scatteredCobble
 	mossy := scatteredMossyCobble
 	chiseledBrick := scatteredChiseledBrick
-	mossSel := func(rng *legacyRandom, _, _, _ int, _ bool) SurfaceBlock {
-		if rng.nextFloat() < 0.4 {
-			return cobble
-		}
-		return mossy
-	}
 
-	e.generateBoxRandom(0, -4, 0, w-1, 0, d-1, false, random, mossSel)
-	e.generateBoxRandom(2, 1, 2, 9, 2, 2, false, random, mossSel)
-	e.generateBoxRandom(2, 1, 12, 9, 2, 12, false, random, mossSel)
-	e.generateBoxRandom(2, 1, 3, 2, 2, 11, false, random, mossSel)
-	e.generateBoxRandom(9, 1, 3, 9, 2, 11, false, random, mossSel)
-	e.generateBoxRandom(1, 3, 1, 10, 6, 1, false, random, mossSel)
-	e.generateBoxRandom(1, 3, 13, 10, 6, 13, false, random, mossSel)
-	e.generateBoxRandom(1, 3, 2, 1, 6, 12, false, random, mossSel)
-	e.generateBoxRandom(10, 3, 2, 10, 6, 12, false, random, mossSel)
-	e.generateBoxRandom(2, 3, 2, 9, 3, 12, false, random, mossSel)
-	e.generateBoxRandom(2, 6, 2, 9, 6, 12, false, random, mossSel)
-	e.generateBoxRandom(3, 7, 3, 8, 7, 11, false, random, mossSel)
-	e.generateBoxRandom(4, 8, 4, 7, 8, 10, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(0, -4, 0, w-1, 0, d-1, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(2, 1, 2, 9, 2, 2, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(2, 1, 12, 9, 2, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(2, 1, 3, 2, 2, 11, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(9, 1, 3, 9, 2, 11, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(1, 3, 1, 10, 6, 1, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(1, 3, 13, 10, 6, 13, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(1, 3, 2, 1, 6, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(10, 3, 2, 10, 6, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(2, 3, 2, 9, 3, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(2, 6, 2, 9, 6, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(3, 7, 3, 8, 7, 11, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(4, 8, 4, 7, 8, 10, random, 0.4, cobble, mossy)
 
 	e.generateAirBox(3, 1, 3, 8, 2, 11)
 	e.generateAirBox(4, 3, 6, 7, 3, 9)
@@ -1117,29 +1205,29 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.placeBlock(10, 5, 9, airState)
 
 	for z := 0; z <= 14; z += 14 {
-		e.generateBoxRandom(2, 4, z, 2, 5, z, false, random, mossSel)
-		e.generateBoxRandom(4, 4, z, 4, 5, z, false, random, mossSel)
-		e.generateBoxRandom(7, 4, z, 7, 5, z, false, random, mossSel)
-		e.generateBoxRandom(9, 4, z, 9, 5, z, false, random, mossSel)
+		e.r1604GenerateBoxRandom2(2, 4, z, 2, 5, z, random, 0.4, cobble, mossy)
+		e.r1604GenerateBoxRandom2(4, 4, z, 4, 5, z, random, 0.4, cobble, mossy)
+		e.r1604GenerateBoxRandom2(7, 4, z, 7, 5, z, random, 0.4, cobble, mossy)
+		e.r1604GenerateBoxRandom2(9, 4, z, 9, 5, z, random, 0.4, cobble, mossy)
 	}
-	e.generateBoxRandom(5, 6, 0, 6, 6, 0, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(5, 6, 0, 6, 6, 0, random, 0.4, cobble, mossy)
 	for x := 0; x <= 11; x += 11 {
 		for z := 2; z <= 12; z += 2 {
-			e.generateBoxRandom(x, 4, z, x, 5, z, false, random, mossSel)
+			e.r1604GenerateBoxRandom2(x, 4, z, x, 5, z, random, 0.4, cobble, mossy)
 		}
-		e.generateBoxRandom(x, 6, 5, x, 6, 5, false, random, mossSel)
-		e.generateBoxRandom(x, 6, 9, x, 6, 9, false, random, mossSel)
+		e.r1604GenerateBoxRandom2(x, 6, 5, x, 6, 5, random, 0.4, cobble, mossy)
+		e.r1604GenerateBoxRandom2(x, 6, 9, x, 6, 9, random, 0.4, cobble, mossy)
 	}
 
-	e.generateBoxRandom(2, 7, 2, 2, 9, 2, false, random, mossSel)
-	e.generateBoxRandom(9, 7, 2, 9, 9, 2, false, random, mossSel)
-	e.generateBoxRandom(2, 7, 12, 2, 9, 12, false, random, mossSel)
-	e.generateBoxRandom(9, 7, 12, 9, 9, 12, false, random, mossSel)
-	e.generateBoxRandom(4, 9, 4, 4, 9, 4, false, random, mossSel)
-	e.generateBoxRandom(7, 9, 4, 7, 9, 4, false, random, mossSel)
-	e.generateBoxRandom(4, 9, 10, 4, 9, 10, false, random, mossSel)
-	e.generateBoxRandom(7, 9, 10, 7, 9, 10, false, random, mossSel)
-	e.generateBoxRandom(5, 9, 7, 6, 9, 7, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(2, 7, 2, 2, 9, 2, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(9, 7, 2, 9, 9, 2, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(2, 7, 12, 2, 9, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(9, 7, 12, 9, 9, 12, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(4, 9, 4, 4, 9, 4, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(7, 9, 4, 7, 9, 4, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(4, 9, 10, 4, 9, 10, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(7, 9, 10, 7, 9, 10, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(5, 9, 7, 6, 9, 7, random, 0.4, cobble, mossy)
 
 	stE := scatteredCobbleStairsE
 	stW := scatteredCobbleStairsW
@@ -1159,10 +1247,10 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.placeBlock(7, 1, 8, stN)
 	e.placeBlock(7, 2, 9, stN)
 	e.placeBlock(7, 3, 10, stN)
-	e.generateBoxRandom(4, 1, 9, 4, 1, 9, false, random, mossSel)
-	e.generateBoxRandom(7, 1, 9, 7, 1, 9, false, random, mossSel)
-	e.generateBoxRandom(4, 1, 10, 7, 2, 10, false, random, mossSel)
-	e.generateBoxRandom(5, 4, 5, 6, 4, 5, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(4, 1, 9, 4, 1, 9, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(7, 1, 9, 7, 1, 9, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(4, 1, 10, 7, 2, 10, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(5, 4, 5, 6, 4, 5, random, 0.4, cobble, mossy)
 	e.placeBlock(4, 4, 5, stE)
 	e.placeBlock(7, 4, 5, stW)
 
@@ -1175,15 +1263,15 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.generateAirBox(1, -3, 1, 3, -1, 13)
 	e.generateAirBox(1, -3, 1, 9, -1, 5)
 	for z := 1; z <= 13; z += 2 {
-		e.generateBoxRandom(1, -3, z, 1, -2, z, false, random, mossSel)
+		e.r1604GenerateBoxRandom2(1, -3, z, 1, -2, z, random, 0.4, cobble, mossy)
 	}
 	for z := 2; z <= 12; z += 2 {
-		e.generateBoxRandom(1, -1, z, 3, -1, z, false, random, mossSel)
+		e.r1604GenerateBoxRandom2(1, -1, z, 3, -1, z, random, 0.4, cobble, mossy)
 	}
-	e.generateBoxRandom(2, -2, 1, 5, -2, 1, false, random, mossSel)
-	e.generateBoxRandom(7, -2, 1, 9, -2, 1, false, random, mossSel)
-	e.generateBoxRandom(6, -3, 1, 6, -3, 1, false, random, mossSel)
-	e.generateBoxRandom(6, -1, 1, 6, -1, 1, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(2, -2, 1, 5, -2, 1, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(7, -2, 1, 9, -2, 1, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(6, -3, 1, 6, -3, 1, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(6, -1, 1, 6, -1, 1, random, 0.4, cobble, mossy)
 
 	e.placeBlock(1, -3, 8, scatteredHookE)
 	e.placeBlock(4, -3, 8, scatteredHookW)
@@ -1227,7 +1315,7 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.placeBlock(7, -2, 5, mossy)
 	e.placeBlock(7, -1, 5, mossy)
 	e.placeBlock(8, -3, 5, mossy)
-	e.generateBoxRandom(9, -1, 1, 9, -1, 5, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(9, -1, 1, 9, -1, 5, random, 0.4, cobble, mossy)
 
 	e.generateAirBox(8, -3, 8, 10, -1, 10)
 	e.placeBlock(8, -2, 11, chiseledBrick)
@@ -1237,8 +1325,8 @@ func placeJungleTempleExact(chunk *GeneratedChunk, data *scatteredPieceData, ran
 	e.placeBlock(8, -2, 12, lever)
 	e.placeBlock(9, -2, 12, lever)
 	e.placeBlock(10, -2, 12, lever)
-	e.generateBoxRandom(8, -3, 8, 8, -3, 10, false, random, mossSel)
-	e.generateBoxRandom(10, -3, 8, 10, -3, 10, false, random, mossSel)
+	e.r1604GenerateBoxRandom2(8, -3, 8, 8, -3, 10, random, 0.4, cobble, mossy)
+	e.r1604GenerateBoxRandom2(10, -3, 8, 10, -3, 10, random, 0.4, cobble, mossy)
 	e.placeBlock(10, -2, 9, mossy)
 	e.placeBlock(8, -2, 9, wireNS)
 	e.placeBlock(8, -2, 10, wireNS)

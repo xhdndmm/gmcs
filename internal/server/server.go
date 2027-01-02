@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -504,7 +505,10 @@ type Server struct {
 	farmBoxesValid   bool
 
 	// rsaKey 用于正版登录的加密握手（仅在线模式生成）。
-	rsaKey *rsa.PrivateKey
+	rsaKey          *rsa.PrivateKey
+	r1605PubKeyOnce sync.Once
+	r1605PubKeyDER  []byte
+	r1605PubKeyErr  error
 	// httpClient 用于访问会话服务器。
 	httpClient *http.Client
 	// profileAPIURL 是 /fetchprofile 按玩家名查询档案的服务基地址
@@ -1210,4 +1214,11 @@ func (s *Server) publishPlayersSnapshotLocked() {
 		snapshot = append(snapshot, player)
 	}
 	s.playersSnap.Store(&snapshot)
+}
+
+func (s *Server) r1605RSAPublicKeyDER() ([]byte, error) {
+	s.r1605PubKeyOnce.Do(func() {
+		s.r1605PubKeyDER, s.r1605PubKeyErr = x509.MarshalPKIXPublicKey(&s.rsaKey.PublicKey)
+	})
+	return s.r1605PubKeyDER, s.r1605PubKeyErr
 }
