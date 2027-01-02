@@ -761,12 +761,18 @@ func (r *clientRuntime) nearestEntity(x, y, z, maxDistance float64) (int32, bool
 
 // parseAddEntity 解析 Add Entity 的实体 ID、坐标与类型，忽略 UUID 与速度。
 func parseAddEntity(packet []byte, offset int) (id int32, x, y, z float64, typeID int32, ok bool) {
+	if offset < 0 || offset >= len(packet) {
+		return 0, 0, 0, 0, 0, false
+	}
 	var size int
 	id, size, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil {
 		return 0, 0, 0, 0, 0, false
 	}
 	offset += size
+	if offset < 0 || offset+16 > len(packet) {
+		return 0, 0, 0, 0, 0, false
+	}
 	offset += 16 // UUID
 	typeID, size, err = protocol.DecodeVarInt(packet[offset:])
 	if err != nil {
@@ -790,6 +796,9 @@ func parseAddEntity(packet []byte, offset int) (id int32, x, y, z float64, typeI
 
 // parseEntityPosition 解析 Entity Position Sync 的实体 ID 与绝对坐标。
 func parseEntityPosition(packet []byte, offset int) (id int32, x, y, z float64, ok bool) {
+	if offset < 0 || offset >= len(packet) {
+		return 0, 0, 0, 0, false
+	}
 	var size int
 	id, size, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil {
@@ -813,6 +822,9 @@ func parseEntityPosition(packet []byte, offset int) (id int32, x, y, z float64, 
 
 // parseRemoveEntitiesInto 解析 Remove Entities 的实体 ID 列表到 dst 中以复用底层数组。
 func parseRemoveEntitiesInto(dst []int32, packet []byte, offset int) []int32 {
+	if offset < 0 || offset >= len(packet) {
+		return nil
+	}
 	count, size, err := protocol.DecodeVarInt(packet[offset:])
 	if err != nil || count < 0 || count > 4096 {
 		return dst[:0]
@@ -825,8 +837,8 @@ func parseRemoveEntitiesInto(dst []int32, packet []byte, offset int) []int32 {
 	}
 	for i := int32(0); i < count; i++ {
 		id, size, err := protocol.DecodeVarInt(packet[offset:])
-		if err != nil {
-			return dst[:0]
+		if err != nil || offset < 0 || offset > len(packet) {
+			return nil
 		}
 		offset += size
 		dst = append(dst, id)

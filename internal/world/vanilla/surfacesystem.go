@@ -300,6 +300,9 @@ func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
 }
 
 func (s *SurfaceSystem) bandID(x, y, z int) uint16 {
+	if s == nil || s.noiseClayBandsOffset == nil {
+		return 0
+	}
 	offset := int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
 	n := len(s.clayBandIDs)
 	if n == 0 {

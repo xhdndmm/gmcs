@@ -27,6 +27,12 @@ const PlayPacketIDLevelParticles = 0x2E
 
 // EncodeLevelParticles 编码无参数粒子包。
 func EncodeLevelParticles(x, y, z float64, distX, distY, distZ, maxSpeed float32, count int32, particleID int32, force bool) []byte {
+	if count < 0 {
+		count = 0
+	}
+	x, y, z = sanitizeFiniteFloat64(x), sanitizeFiniteFloat64(y), sanitizeFiniteFloat64(z)
+	distX, distY, distZ = sanitizeFiniteFloat32(distX), sanitizeFiniteFloat32(distY), sanitizeFiniteFloat32(distZ)
+	maxSpeed = sanitizeFiniteFloat32(maxSpeed)
 	size := 47 + varIntLen(particleID)
 	packet := make([]byte, size)
 	_ = packet[46]

@@ -71,8 +71,8 @@ func EncodePing(id int32) []byte {
 func EncodeSetBorderCenter(x, z float64) []byte {
 	packet := make([]byte, 17)
 	packet[0] = PlayPacketIDSetBorderCenter
-	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(x))
-	binary.BigEndian.PutUint64(packet[9:], math.Float64bits(z))
+	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(sanitizeFiniteFloat64(x)))
+	binary.BigEndian.PutUint64(packet[9:], math.Float64bits(sanitizeFiniteFloat64(z)))
 	return packet
 }
 
@@ -81,8 +81,8 @@ func EncodeSetBorderCenter(x, z float64) []byte {
 func EncodeSetBorderLerpSize(oldSize, newSize float64, lerpTime int64) []byte {
 	packet := make([]byte, 17+varLongLen(lerpTime))
 	packet[0] = PlayPacketIDSetBorderLerpSize
-	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(oldSize))
-	binary.BigEndian.PutUint64(packet[9:], math.Float64bits(newSize))
+	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(sanitizeFiniteFloat64(oldSize)))
+	binary.BigEndian.PutUint64(packet[9:], math.Float64bits(sanitizeFiniteFloat64(newSize)))
 	r1901PutVarLong(packet, 17, lerpTime)
 	return packet
 }
@@ -91,7 +91,7 @@ func EncodeSetBorderLerpSize(oldSize, newSize float64, lerpTime int64) []byte {
 func EncodeSetBorderSize(size float64) []byte {
 	packet := make([]byte, 9)
 	packet[0] = PlayPacketIDSetBorderSize
-	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(size))
+	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(sanitizeFiniteFloat64(size)))
 	return packet
 }
 

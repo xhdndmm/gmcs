@@ -14,6 +14,9 @@ import (
 // 加载或生成；区块不在内存时返回 false。调用方用完后应调用 Release 归还
 // 方块数组。
 func (w *World) VanillaChunkSnapshot(chunkX, chunkZ int) (*vanilla.GeneratedChunk, bool) {
+	if w == nil {
+		return nil, false
+	}
 	w.mu.RLock()
 	chunk := w.chunks[ChunkPos{X: chunkX, Z: chunkZ}]
 	w.mu.RUnlock()

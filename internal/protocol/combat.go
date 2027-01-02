@@ -65,13 +65,16 @@ const soundEntityGenericExplode = 668
 //
 // 字段布局来自 1.21.11 官方协议（packet_explosion）。
 func EncodeExplosion(x, y, z float64, radius float32, blockCount int32, particleID int32) []byte {
+	if blockCount < 0 {
+		blockCount = 0
+	}
 	size := 37 + varIntLen(particleID)
 	packet := make([]byte, size)
 	packet[0] = PlayPacketIDExplosion
-	binary.BigEndian.PutUint64(packet[1:9], math.Float64bits(x))
-	binary.BigEndian.PutUint64(packet[9:17], math.Float64bits(y))
-	binary.BigEndian.PutUint64(packet[17:25], math.Float64bits(z))
-	binary.BigEndian.PutUint32(packet[25:29], math.Float32bits(radius))
+	binary.BigEndian.PutUint64(packet[1:9], math.Float64bits(sanitizeFiniteFloat64(x)))
+	binary.BigEndian.PutUint64(packet[9:17], math.Float64bits(sanitizeFiniteFloat64(y)))
+	binary.BigEndian.PutUint64(packet[17:25], math.Float64bits(sanitizeFiniteFloat64(z)))
+	binary.BigEndian.PutUint32(packet[25:29], math.Float32bits(sanitizeFiniteFloat32(radius)))
 	binary.BigEndian.PutUint32(packet[29:33], uint32(blockCount))
 	packet[33] = 0x00 // playerKnockback: 无
 	tail := AppendVarInt(packet[34:34], particleID)

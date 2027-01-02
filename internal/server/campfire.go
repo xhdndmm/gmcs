@@ -139,10 +139,10 @@ var r1705CampfireTables = sync.OnceValue(func() r1705CampfireTableData {
 			d.waterCauldronStart, d.waterCauldronEnd, d.waterCauldronOK = r.Start, r.End, true
 		}
 	}
-	if id, ok := registry.StaticEntryID("minecraft:item", "minecraft:potion"); ok {
+	if id, err := registry.ItemID("minecraft:potion"); err == nil {
 		d.potionItemID = id
 	}
-	if id, ok := registry.StaticEntryID("minecraft:item", "minecraft:splash_potion"); ok {
+	if id, err := registry.ItemID("minecraft:splash_potion"); err == nil {
 		d.splashPotionItemID = id
 	}
 	return d

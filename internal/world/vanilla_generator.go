@@ -6,6 +6,7 @@ package world
 
 import (
 	"log/slog"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -158,6 +159,9 @@ func resolveVanillaBlockID(id uint16, warned *sync.Map) (uint16, []int32) {
 
 // GenerateChunk 实现 Generator。
 func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
+	if g == nil {
+		return FlatGenerator{}.GenerateChunk(x, z)
+	}
 	g.genSem <- struct{}{}
 	defer func() { <-g.genSem }()
 	session := g.pool.Get().(*vanilla.Router)
@@ -293,6 +297,9 @@ func generatedInts(value any) ([]int, bool) {
 		case int:
 			result = append(result, number)
 		case float64:
+			if math.IsNaN(number) || math.IsInf(number, 0) {
+				return nil, false
+			}
 			result = append(result, int(number))
 		default:
 			return nil, false
@@ -316,7 +323,7 @@ func SurfaceBlockState(block vanilla.SurfaceBlock) (uint16, bool) {
 // SpawnHint 是 world.FindSpawn 的可选廉价提示：用群系源跳过海洋/河流，
 // 避免为每个出生点候选列生成完整区块。原版出生点搜索不会在海洋中心落地。
 func (g *VanillaGenerator) SpawnHint(x, z int) bool {
-	if g.dimension != DimensionOverworld {
+	if g == nil || g.dimension != DimensionOverworld {
 		return true
 	}
 	session := g.pool.Get().(*vanilla.Router)
@@ -332,6 +339,9 @@ func (g *VanillaGenerator) SpawnHint(x, z int) bool {
 // SurfaceY 实现 Generator。原版生成器没有独立的纯函数高度图，
 // 这里按区块生成一次并缓存每列最高固体方块，供出生点搜索使用。
 func (g *VanillaGenerator) SurfaceY(x, z int) int {
+	if g == nil {
+		return FlatGroundLevel
+	}
 	pos := ChunkPos{X: x >> 4, Z: z >> 4}
 	value, ok := g.heights.Load(pos)
 	if !ok {
@@ -357,5 +367,8 @@ func (g *VanillaGenerator) SurfaceY(x, z int) int {
 
 // Dimension 实现 Generator。
 func (g *VanillaGenerator) Dimension() Dimension {
+	if g == nil {
+		return DimensionOverworld
+	}
 	return g.dimension
 }

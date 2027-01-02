@@ -6,6 +6,7 @@ package item
 
 import (
 	"slices"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 )
@@ -32,10 +33,23 @@ type PlayerProfile struct {
 // maxProfileProperties 是原版 ResolvableProfile 的属性列表上限。
 const maxProfileProperties = 16
 
+func profileTextValid(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func profilePropertyValid(property ProfileProperty) bool {
 	return property.Name != "" && property.Value != "" &&
 		len(property.Name) <= 64 && len(property.Value) <= 32767 &&
-		len(property.Signature) <= 1024
+		len(property.Signature) <= 1024 &&
+		profileTextValid(property.Name) && profileTextValid(property.Value) && profileTextValid(property.Signature)
 }
 
 func varIntSize(v int) int {
@@ -59,7 +73,11 @@ func varIntSize(v int) int {
 func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 	name := profile.Name
 	if len(name) > 16 {
-		name = name[:16]
+		cut := 16
+		for cut > 0 && !utf8.ValidString(name[:cut]) {
+			cut--
+		}
+		name = name[:cut]
 	}
 	var validIdx [maxProfileProperties]uint8
 	validCount := 0
@@ -138,7 +156,7 @@ func r1801ReadProfileBool(payload []byte, offset int) (bool, int, bool) {
 
 func r1801ReadProfileString(payload []byte, offset int) (string, int, bool) {
 	value, next, err := readString(payload, offset)
-	if err != nil {
+	if err != nil || !profileTextValid(value) {
 		return "", offset, false
 	}
 	return value, next, true

@@ -724,6 +724,12 @@ func appendFireworkColors(dst []byte, colors []int32) []byte {
 
 // fireworksPayload 追加一个爆炸的负载。
 func appendFireworkExplosion(dst []byte, explosion FireworkExplosion) []byte {
+	if len(explosion.Colors) > 256 {
+		explosion.Colors = explosion.Colors[:256]
+	}
+	if len(explosion.FadeColors) > 256 {
+		explosion.FadeColors = explosion.FadeColors[:256]
+	}
 	dst = protocol.AppendVarInt(dst, explosion.Shape)
 	dst = appendFireworkColors(dst, explosion.Colors)
 	dst = appendFireworkColors(dst, explosion.FadeColors)
@@ -755,7 +761,14 @@ func (s Stack) FireworkExplosionComponent() (FireworkExplosion, bool) {
 
 // WithFireworkExplosion 设置烟花之星的爆炸组件。
 func (s Stack) WithFireworkExplosion(explosion FireworkExplosion) Stack {
-	capHint := 1 + 5 + len(explosion.Colors)*4 + 5 + len(explosion.FadeColors)*4 + 2
+	colors, fades := len(explosion.Colors), len(explosion.FadeColors)
+	if colors > 256 {
+		colors = 256
+	}
+	if fades > 256 {
+		fades = 256
+	}
+	capHint := 1 + 5 + colors*4 + 5 + fades*4 + 2
 	return s.withOwnedComponent(ComponentFireworkExplosion, appendFireworkExplosion(make([]byte, 0, capHint), explosion))
 }
 
@@ -790,13 +803,23 @@ func (s Stack) Fireworks() (FireworkRocket, bool) {
 
 // WithFireworks 设置烟花火箭的 fireworks 组件。
 func (s Stack) WithFireworks(rocket FireworkRocket) Stack {
+	if rocket.Flight < 0 {
+		return s
+	}
 	explosions := rocket.Explosions
 	if len(explosions) > 256 {
 		explosions = explosions[:256]
 	}
 	capHint := 10
 	for _, explosion := range explosions {
-		capHint += 1 + 5 + len(explosion.Colors)*4 + 5 + len(explosion.FadeColors)*4 + 2
+		c, f := len(explosion.Colors), len(explosion.FadeColors)
+		if c > 256 {
+			c = 256
+		}
+		if f > 256 {
+			f = 256
+		}
+		capHint += 1 + 5 + c*4 + 5 + f*4 + 2
 	}
 	dst := make([]byte, 0, capHint)
 	dst = protocol.AppendVarInt(dst, rocket.Flight)
@@ -873,7 +896,11 @@ func readString(data []byte, offset int) (string, int, error) {
 	if length < 0 || int(length) > len(data)-offset {
 		return "", offset, fmt.Errorf("string length out of range")
 	}
-	return string(data[offset : offset+int(length)]), offset + int(length), nil
+	value := data[offset : offset+int(length)]
+	if !utf8.Valid(value) {
+		return "", offset, fmt.Errorf("invalid utf-8 string")
+	}
+	return string(value), offset + int(length), nil
 }
 
 // readFilterableString 读取 Filterable<String>，返回原始字符串。
@@ -931,6 +958,9 @@ func (s Stack) ContainerContents() ([]Stack, bool) {
 // 组件负载本身仍由 AppendSlot 的同一套逻辑生成（componentIDs +
 // appendComponent），不另写一份编码。
 func (s Stack) WithContainerContents(slots []Stack) Stack {
+	if len(slots) > maxContainerSlots {
+		return s
+	}
 	filled := false
 	for _, slot := range slots {
 		if !slot.IsEmpty() {
@@ -962,6 +992,9 @@ func (s Stack) ChargedProjectiles() ([]Stack, bool) {
 // WithChargedProjectiles 返回带 charged_projectiles 组件的副本；空列表移除
 // 组件（原版未装填的弩不保留空组件）。
 func (s Stack) WithChargedProjectiles(projectiles []Stack) Stack {
+	if len(projectiles) > maxContainerSlots {
+		return s
+	}
 	filled := false
 	for _, projectile := range projectiles {
 		if !projectile.IsEmpty() {
@@ -1443,7 +1476,7 @@ func readPlainNBTString(payload []byte) (string, bool) {
 		return "", false
 	}
 	length := int(payload[1])<<8 | int(payload[2])
-	if 3+length != len(payload) {
+	if 3+length != len(payload) || !utf8.Valid(payload[3:]) {
 		return "", false
 	}
 	return string(payload[3:]), true
@@ -1601,6 +1634,9 @@ func (s Stack) BundleContents() ([]Stack, bool) {
 // （首项即“最后存入”的条目）；没有非空条目时移除组件（空收纳袋不写组件）。
 // 嵌套物品用 Stack.AppendSlot 的原版字段顺序写出（见 readBundleItemStack）。
 func (s Stack) WithBundleContents(items []Stack) Stack {
+	if len(items) > maxBundleEntries {
+		return s
+	}
 	filled := false
 	for _, stack := range items {
 		if !stack.IsEmpty() {

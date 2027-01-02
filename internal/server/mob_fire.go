@@ -480,11 +480,7 @@ func mobCanBreatheUnderwater(m *mob) bool {
 	if mobKinds[m.Kind].aquatic {
 		return true
 	}
-	if m.TypeID <= 0 {
-		return false
-	}
-	r1706InitFireCaches()
-	return int(m.TypeID) < len(r1706EntityBreatheWater) && r1706EntityBreatheWater[m.TypeID]
+	return registry.EntityTypeInTag("minecraft:can_breathe_under_water", m.TypeID)
 }
 
 // mobMaxAirSupply 返回生物的氧气上限（复用玩家头盔水下呼吸附魔公式：300 + level*20）。

@@ -93,6 +93,12 @@ func buildGoalSpecs(goals []aiGoal) []goalSpec {
 // tickGoalMob 是 Goal/Selector 生物的统一 tick：先感知，再目标 selector，
 // 最后行为 selector（与原版 Mob.tick 的顺序一致）。
 func tickGoalMob(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.NoAI {
+		return
+	}
+	if int(ctx.m.Kind) < 0 || int(ctx.m.Kind) >= len(mobAISpecs) {
+		return
+	}
 	m := ctx.m
 	spec := &mobAISpecs[m.Kind]
 	ctx.s.senseMob(ctx)

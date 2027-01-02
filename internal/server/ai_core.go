@@ -69,6 +69,10 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 	if ctx == nil || ctx.m == nil || len(specs) == 0 || ctx.m.NoAI {
 		return
 	}
+	if running == nil {
+		var local uint32
+		running = &local
+	}
 
 	if len(specs) == 1 {
 		r1904TickSingleGoal(ctx, &specs[0], running, target)
@@ -78,6 +82,9 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 }
 
 func r1904TickSingleGoal(ctx *aiContext, spec *goalSpec, running *uint32, target bool) {
+	if spec == nil || spec.goal == nil {
+		return
+	}
 	initialRun := *running
 	run := initialRun
 	bit := spec.bit
@@ -116,6 +123,10 @@ func r1904TickMultiGoal(ctx *aiContext, specs []goalSpec, running *uint32, targe
 				continue
 			}
 			goal := spec.goal
+			if goal == nil {
+				run &^= spec.bit
+				continue
+			}
 			if !goal.CanContinue(ctx) {
 				goal.Stop(ctx)
 				run &^= spec.bit
@@ -129,7 +140,7 @@ func r1904TickMultiGoal(ctx *aiContext, specs []goalSpec, running *uint32, targe
 	var conflictIdx [aiMaxGoals]uint8
 	for i := range specs {
 		spec := &specs[i]
-		if run&spec.bit != 0 {
+		if spec.goal == nil || run&spec.bit != 0 {
 			continue
 		}
 		flags := spec.goalFlags()

@@ -115,7 +115,7 @@ func EncodeTrackedWaypoint(op WaypointOperation, wp TrackedWaypoint) []byte {
 		pos = r1801PutVarInt(packet, pos, wp.ChunkX)
 		r1801PutVarInt(packet, pos, wp.ChunkZ)
 	case WaypointTypeAzimuth:
-		binary.BigEndian.PutUint32(packet[pos:pos+4], math.Float32bits(wp.Azimuth))
+		binary.BigEndian.PutUint32(packet[pos:pos+4], math.Float32bits(sanitizeFiniteFloat32(wp.Azimuth)))
 	}
 	return packet
 }
@@ -138,10 +138,16 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 		return 0, wp, err
 	}
 	pos += n
+	if opRaw < int32(WaypointOpTrack) || opRaw > int32(WaypointOpUpdate) {
+		return 0, wp, fmt.Errorf("unknown waypoint operation %d", opRaw)
+	}
 	if pos >= len(packet) {
 		return 0, wp, fmt.Errorf("waypoint packet truncated at bool")
 	}
-	isUUID := packet[pos] != 0
+	if packet[pos] > 1 {
+		return 0, wp, fmt.Errorf("invalid waypoint bool byte %d", packet[pos])
+	}
+	isUUID := packet[pos] == 1
 	pos++
 	if isUUID {
 		if pos+16 > len(packet) {
@@ -180,7 +186,10 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 	if pos >= len(packet) {
 		return 0, wp, fmt.Errorf("waypoint packet truncated at bool")
 	}
-	wp.Icon.HasColor = packet[pos] != 0
+	if packet[pos] > 1 {
+		return 0, wp, fmt.Errorf("invalid waypoint color flag %d", packet[pos])
+	}
+	wp.Icon.HasColor = packet[pos] == 1
 	pos++
 	if wp.Icon.HasColor {
 		if pos+3 > len(packet) {
@@ -222,8 +231,15 @@ func DecodeTrackedWaypoint(packet []byte) (WaypointOperation, TrackedWaypoint, e
 			return 0, wp, fmt.Errorf("waypoint azimuth truncated")
 		}
 		wp.Azimuth = math.Float32frombits(binary.BigEndian.Uint32(packet[pos : pos+4]))
+		if math.IsNaN(float64(wp.Azimuth)) || math.IsInf(float64(wp.Azimuth), 0) {
+			return 0, wp, fmt.Errorf("non-finite waypoint azimuth")
+		}
+		pos += 4
 	default:
 		return 0, wp, fmt.Errorf("unknown waypoint type %d", typeRaw)
+	}
+	if pos != len(packet) {
+		return 0, wp, fmt.Errorf("waypoint packet has %d trailing bytes", len(packet)-pos)
 	}
 	return WaypointOperation(opRaw), wp, nil
 }
