@@ -136,6 +136,48 @@ func megaMushroomBlocks(spec megaMushroomSpec) []growthBlock {
 	return appendMegaMushroomBlocks(make([]growthBlock, 0, spec.stemHeight+80), spec)
 }
 
+type r1907MegaMushroomTemplate struct {
+	blocks []growthBlock
+	minDX  int
+	maxDX  int
+	minDZ  int
+	maxDZ  int
+	ok     bool
+}
+
+var r1907MegaMushroomTemplates = sync.OnceValue(func() [2]r1907MegaMushroomTemplate {
+	specs := megaMushroomSpecsCached()
+	var out [2]r1907MegaMushroomTemplate
+	for i := range specs {
+		if !specs[i].ok {
+			continue
+		}
+		blocks := megaMushroomBlocks(specs[i].spec)
+		minDX, maxDX, minDZ, maxDZ := growthBlocksExtent(blocks)
+		out[i] = r1907MegaMushroomTemplate{
+			blocks: blocks,
+			minDX:  minDX,
+			maxDX:  maxDX,
+			minDZ:  minDZ,
+			maxDZ:  maxDZ,
+			ok:     true,
+		}
+	}
+	return out
+})
+
+func r1907MegaMushroomTemplateFor(spec megaMushroomSpec) (r1907MegaMushroomTemplate, bool) {
+	tmpls := r1907MegaMushroomTemplates()
+	switch spec.plant {
+	case mushroomBrownBlockName:
+		return tmpls[0], tmpls[0].ok
+	case mushroomRedBlockName:
+		return tmpls[1], tmpls[1].ok
+	default:
+		return r1907MegaMushroomTemplate{}, false
+	}
+}
+
 // growMegaMushroom 把 pos 处的小蘑菇长成巨型蘑菇；返回是否成功。体积内只
 // 允许空气或树叶、跨区块范围必须已全部加载，否则保留小蘑菇且不写入任何方块。
 func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]int, spec megaMushroomSpec) bool {
@@ -151,9 +193,16 @@ func (s *Server) growMegaMushroom(w *world.World, dim world.Dimension, pos [3]in
 	} else if blockNameOfState(current) != spec.plant {
 		return false
 	}
-	var buf [128]growthBlock
-	blocks := appendMegaMushroomBlocks(buf[:0], spec)
-	minDX, maxDX, minDZ, maxDZ := growthBlocksExtent(blocks)
+	var blocks []growthBlock
+	var minDX, maxDX, minDZ, maxDZ int
+	if tmpl, ok := r1907MegaMushroomTemplateFor(spec); ok && tmpl.blocks[0].state == spec.stem {
+		blocks = tmpl.blocks
+		minDX, maxDX, minDZ, maxDZ = tmpl.minDX, tmpl.maxDX, tmpl.minDZ, tmpl.maxDZ
+	} else {
+		var buf [128]growthBlock
+		blocks = appendMegaMushroomBlocks(buf[:0], spec)
+		minDX, maxDX, minDZ, maxDZ = growthBlocksExtent(blocks)
+	}
 	if !growthRectLoaded(w, x+minDX, x+maxDX, z+minDZ, z+maxDZ) {
 		return false
 	}

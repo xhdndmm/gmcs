@@ -5,6 +5,8 @@
 package server
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -15,12 +17,14 @@ import (
 	"net"
 	"net/http"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"gmcs/internal/world"
 )
 
 //go:embed webadmin/index.html
@@ -91,7 +95,7 @@ func (s *Server) webAdminAuthorized(r *http.Request) bool {
 	}
 	auth := r.Header.Get("Authorization")
 	const prefix = "Bearer "
-	if !strings.HasPrefix(auth, prefix) {
+	if len(auth) <= len(prefix) || !strings.HasPrefix(auth, prefix) {
 		return false
 	}
 	got := auth[len(prefix):]
@@ -114,11 +118,20 @@ func setWebAdminSecurityHeaders(w http.ResponseWriter) {
 }
 
 func isValidWebAdminMOTD(motd string) bool {
-	if !utf8.ValidString(motd) {
-		return false
-	}
-	for _, r := range motd {
-		if r < 0x20 || r == 0x7f {
+	for i := 0; i < len(motd); i++ {
+		b := motd[i]
+		if b >= utf8.RuneSelf {
+			if !utf8.ValidString(motd[i:]) {
+				return false
+			}
+			for _, r := range motd[i:] {
+				if r < 0x20 || r == 0x7f {
+					return false
+				}
+			}
+			return true
+		}
+		if b < 0x20 || b == 0x7f {
 			return false
 		}
 	}
@@ -129,6 +142,11 @@ var (
 	webAdminIndexOnce sync.Once
 	webAdminIndexHTML []byte
 	webAdminIndexErr  error
+	r1903JSONBufPool  = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 512))
+		},
+	}
 )
 
 func loadWebAdminIndexHTML() ([]byte, error) {
@@ -139,15 +157,27 @@ func loadWebAdminIndexHTML() ([]byte, error) {
 }
 
 func writeWebAdminJSON(w http.ResponseWriter, status int, payload any) {
-	data, err := json.Marshal(payload)
+	buf := r1903JSONBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	err := json.NewEncoder(buf).Encode(payload)
 	if err != nil {
+		if buf.Cap() <= 256*1024 {
+			r1903JSONBufPool.Put(buf)
+		}
 		http.Error(w, "marshal error", http.StatusInternalServerError)
 		return
+	}
+	data := buf.Bytes()
+	if len(data) > 0 && data[len(data)-1] == '\n' {
+		data = data[:len(data)-1]
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
+	if buf.Cap() <= 256*1024 {
+		r1903JSONBufPool.Put(buf)
+	}
 }
 
 func (s *Server) webAdminHandler() http.Handler {
@@ -258,11 +288,11 @@ func (s *Server) webAdminHandler() http.Handler {
 				continue
 			}
 			positions := gw.LoadedChunkPositions()
-			sort.Slice(positions, func(i, j int) bool {
-				if positions[i].X != positions[j].X {
-					return positions[i].X < positions[j].X
+			slices.SortFunc(positions, func(a, b world.ChunkPos) int {
+				if c := cmp.Compare(a.X, b.X); c != 0 {
+					return c
 				}
-				return positions[i].Z < positions[j].Z
+				return cmp.Compare(a.Z, b.Z)
 			})
 			coords := make([]webAdminChunkCoordDTO, len(positions))
 			for i, pos := range positions {

@@ -45,16 +45,31 @@ func bambooAge(state uint16) (int, bool) {
 	if !r.valid || state < r.start || state > r.end {
 		return 0, false
 	}
-	return int(state-r.start) / 6, true
+	if state-r.start >= 6 {
+		return 1, true
+	}
+	return 0, true
 }
 
 // bambooStateWithAge 返回保留 leaves/stage、只改 age 的状态。
 func bambooStateWithAge(state uint16, age int) (uint16, bool) {
-	current, ok := bambooAge(state)
-	if !ok || age < 0 || age > 1 {
+	if state == world.AirBlock || age < 0 || age > 1 {
 		return 0, false
 	}
-	return state + uint16((age-current)*6), true
+	r := cachedBambooStateRange()
+	if !r.valid || state < r.start || state > r.end {
+		return 0, false
+	}
+	if state-r.start >= 6 {
+		if age == 0 {
+			return state - 6, true
+		}
+		return state, true
+	}
+	if age == 1 {
+		return state + 6, true
+	}
+	return state, true
 }
 
 func r1306BambooColumnHeightAtMost(w *world.World, x, y, z int, r bambooStateRange, limit int) int {
@@ -100,8 +115,7 @@ func (s *Server) bambooRandomTick(w *world.World, dim world.Dimension, x, y, z i
 	if !r.valid || state < r.start || state > r.end {
 		return false
 	}
-	age := int(state-r.start) / 6
-	if age == 0 {
+	if state-r.start < 6 {
 		next := state + 6
 		if !w.SetBlockLoaded(x, y, z, next) {
 			return false

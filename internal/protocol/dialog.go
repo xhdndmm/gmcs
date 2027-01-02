@@ -37,23 +37,19 @@ func EncodeConfigClearDialog() []byte {
 
 // EncodeConfigShowDialog 编码配置阶段 Show Dialog 包（0x12，内联匿名 NBT Compound）。
 func EncodeConfigShowDialog(inlineNBT []byte) []byte {
-	payloadLen := len(inlineNBT)
-	if payloadLen == 0 {
-		payloadLen = 2
-	}
-	out := make([]byte, 0, varIntLen(ConfigPacketIDShowDialog)+payloadLen)
-	out = AppendVarInt(out, ConfigPacketIDShowDialog)
 	if len(inlineNBT) == 0 {
 		// 空匿名 Compound：tagType=10 + TAG_End(0)
-		return append(out, 0x0a, 0x00)
+		return []byte{ConfigPacketIDShowDialog, 0x0a, 0x00}
 	}
-	return append(out, inlineNBT...)
+	out := make([]byte, 1+len(inlineNBT))
+	out[0] = ConfigPacketIDShowDialog
+	copy(out[1:], inlineNBT)
+	return out
 }
 
 // EncodePlayClearDialog 编码 Play 阶段 Clear Dialog 包（0x89，无载荷）。
 func EncodePlayClearDialog() []byte {
-	out := make([]byte, 0, varIntLen(PlayPacketIDClearDialog))
-	return AppendVarInt(out, PlayPacketIDClearDialog)
+	return []byte{PlayPacketIDClearDialog | 0x80, PlayPacketIDClearDialog >> 7}
 }
 
 // EncodePlayShowDialog 编码 Play 阶段 Show Dialog 包（0x8A，Holder<Dialog>）：
@@ -61,21 +57,25 @@ func EncodePlayClearDialog() []byte {
 //   - registryID < 0：写入 VarInt(0) + 内联匿名 NBT Compound。
 func EncodePlayShowDialog(registryID int32, inlineNBT []byte) []byte {
 	if registryID >= 0 {
-		out := make([]byte, 0, varIntLen(PlayPacketIDShowDialog)+varIntLen(registryID+1))
-		out = AppendVarInt(out, PlayPacketIDShowDialog)
-		return AppendVarInt(out, registryID+1)
+		holder := registryID + 1
+		if holder < 0x80 {
+			return []byte{PlayPacketIDShowDialog | 0x80, PlayPacketIDShowDialog >> 7, byte(holder)}
+		}
+		out := make([]byte, 2+varIntLen(holder))
+		out[0] = PlayPacketIDShowDialog | 0x80
+		out[1] = PlayPacketIDShowDialog >> 7
+		r1501PutVarInt(out, 2, holder)
+		return out
 	}
-	payloadLen := len(inlineNBT)
-	if payloadLen == 0 {
-		payloadLen = 2
-	}
-	out := make([]byte, 0, varIntLen(PlayPacketIDShowDialog)+1+payloadLen)
-	out = AppendVarInt(out, PlayPacketIDShowDialog)
-	out = AppendVarInt(out, 0)
 	if len(inlineNBT) == 0 {
-		return append(out, 0x0a, 0x00)
+		return []byte{PlayPacketIDShowDialog | 0x80, PlayPacketIDShowDialog >> 7, 0x00, 0x0a, 0x00}
 	}
-	return append(out, inlineNBT...)
+	out := make([]byte, 3+len(inlineNBT))
+	out[0] = PlayPacketIDShowDialog | 0x80
+	out[1] = PlayPacketIDShowDialog >> 7
+	out[2] = 0x00
+	copy(out[3:], inlineNBT)
+	return out
 }
 
 // DecodeCustomClickAction 解码客户端上报的 custom_click_action（Identifier + Optional Anonymous NBT）。
@@ -91,13 +91,13 @@ func DecodeCustomClickAction(payload []byte) (CustomClickAction, error) {
 		return CustomClickAction{}, fmt.Errorf("custom_click_action id truncated: need %d, have %d", strLen, len(payload)-offset)
 	}
 	idBytes := payload[offset : offset+int(strLen)]
-	if !utf8.Valid(idBytes) {
-		return CustomClickAction{}, fmt.Errorf("custom_click_action id is not valid UTF-8")
+	if !r1901ValidIdentifierBytes(idBytes) {
+		if !utf8.Valid(idBytes) {
+			return CustomClickAction{}, fmt.Errorf("custom_click_action id is not valid UTF-8")
+		}
+		return CustomClickAction{}, fmt.Errorf("custom_click_action id is not a valid identifier: %q", string(idBytes))
 	}
 	id := string(idBytes)
-	if !ValidIdentifier(id) {
-		return CustomClickAction{}, fmt.Errorf("custom_click_action id is not a valid identifier: %q", id)
-	}
 	offset += int(strLen)
 	if offset >= len(payload) {
 		return CustomClickAction{}, fmt.Errorf("custom_click_action has_payload: EOF")

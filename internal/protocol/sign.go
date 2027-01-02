@@ -4,7 +4,11 @@
 
 package protocol
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+	"unicode/utf8"
+)
 
 // 告示牌相关的 Play 阶段包（1.21.11，协议 774）。
 //
@@ -57,11 +61,38 @@ func ParseSignUpdate(packet []byte) (SignUpdate, error) {
 		return update, err
 	}
 	for index := range update.Lines {
-		line, next, err := readStringAt(packet, offset)
+		length, start, err := decodeVarIntAt(packet, offset)
 		if err != nil {
 			return update, err
 		}
-		offset = next
+		if length < 0 || int(length) > len(packet)-start {
+			return update, fmt.Errorf("string length out of range")
+		}
+		end := start + int(length)
+		lineBytes := packet[start:end]
+		offset = end
+		ascii := true
+		for i := 0; i < len(lineBytes); i++ {
+			b := lineBytes[i]
+			if b < 0x20 || b == 0x7f {
+				return update, fmt.Errorf("sign line %d contains control character", index)
+			}
+			if b >= 0x80 {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			if len(lineBytes) > SignTextLineMaxLength {
+				return update, fmt.Errorf("sign line %d exceeds %d characters", index, SignTextLineMaxLength)
+			}
+			update.Lines[index] = string(lineBytes)
+			continue
+		}
+		if !utf8.Valid(lineBytes) {
+			return update, fmt.Errorf("string is not valid UTF-8")
+		}
+		line := string(lineBytes)
 		if signTextLineLength(line) > SignTextLineMaxLength {
 			return update, fmt.Errorf("sign line %d exceeds %d characters", index, SignTextLineMaxLength)
 		}
@@ -101,8 +132,11 @@ func signTextLineLength(value string) int {
 // EncodeOpenSignEditor 编码 Open Sign Editor（clientbound 0x3A）：
 // 打包 BlockPos + isFrontText（boolean）。
 func EncodeOpenSignEditor(x, y, z int, front bool) []byte {
-	packet := make([]byte, 0, 10)
-	packet = append(packet, PlayPacketIDOpenSignEditor)
-	packet = AppendInt64(packet, PackPosition(x, y, z))
-	return AppendBool(packet, front)
+	packet := make([]byte, 10)
+	packet[0] = PlayPacketIDOpenSignEditor
+	binary.BigEndian.PutUint64(packet[1:], uint64(PackPosition(x, y, z)))
+	if front {
+		packet[9] = 0x01
+	}
+	return packet
 }

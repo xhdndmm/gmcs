@@ -5,6 +5,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 )
@@ -53,42 +54,54 @@ func EncodeMoveVehicle(x, y, z float64, yaw, pitch float32) []byte {
 	if math.IsNaN(float64(pitch)) || math.IsInf(float64(pitch), 0) {
 		pitch = 0
 	}
-	packet := make([]byte, 0, 33)
-	packet = AppendVarInt(packet, int32(PlayPacketIDMoveVehicle))
-	packet = AppendFloat64(packet, x)
-	packet = AppendFloat64(packet, y)
-	packet = AppendFloat64(packet, z)
-	packet = AppendFloat32(packet, yaw)
-	return AppendFloat32(packet, pitch)
+	packet := make([]byte, 33)
+	packet[0] = PlayPacketIDMoveVehicle
+	binary.BigEndian.PutUint64(packet[1:], math.Float64bits(x))
+	binary.BigEndian.PutUint64(packet[9:], math.Float64bits(y))
+	binary.BigEndian.PutUint64(packet[17:], math.Float64bits(z))
+	binary.BigEndian.PutUint32(packet[25:], math.Float32bits(yaw))
+	binary.BigEndian.PutUint32(packet[29:], math.Float32bits(pitch))
+	return packet
 }
 
 // ParseMoveVehicle 解析服务端收到的 Move Vehicle 包。
 func ParseMoveVehicle(packet []byte) (MoveVehicle, error) {
-	packetID, offset, err := DecodeVarInt(packet)
-	if err != nil || packetID != PlayServerboundPacketIDMoveVehicle {
-		return MoveVehicle{}, fmt.Errorf("invalid move vehicle packet")
-	}
 	var result MoveVehicle
-	if result.X, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return MoveVehicle{}, err
-	}
-	if result.Y, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return MoveVehicle{}, err
-	}
-	if result.Z, offset, err = DecodeFloat64(packet, offset); err != nil {
-		return MoveVehicle{}, err
-	}
-	if result.Yaw, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return MoveVehicle{}, err
-	}
-	if result.Pitch, offset, err = DecodeFloat32(packet, offset); err != nil {
-		return MoveVehicle{}, err
-	}
-	if result.OnGround, offset, err = DecodeBool(packet, offset); err != nil {
-		return MoveVehicle{}, err
-	}
-	if offset != len(packet) {
-		return MoveVehicle{}, fmt.Errorf("move vehicle packet has %d trailing bytes", len(packet)-offset)
+	var offset int
+	if len(packet) == 34 && packet[0] == PlayServerboundPacketIDMoveVehicle {
+		result.X = math.Float64frombits(binary.BigEndian.Uint64(packet[1:]))
+		result.Y = math.Float64frombits(binary.BigEndian.Uint64(packet[9:]))
+		result.Z = math.Float64frombits(binary.BigEndian.Uint64(packet[17:]))
+		result.Yaw = math.Float32frombits(binary.BigEndian.Uint32(packet[25:]))
+		result.Pitch = math.Float32frombits(binary.BigEndian.Uint32(packet[29:]))
+		result.OnGround = packet[33] != 0
+	} else {
+		packetID, next, err := DecodeVarInt(packet)
+		if err != nil || packetID != PlayServerboundPacketIDMoveVehicle {
+			return MoveVehicle{}, fmt.Errorf("invalid move vehicle packet")
+		}
+		offset = next
+		if result.X, offset, err = DecodeFloat64(packet, offset); err != nil {
+			return MoveVehicle{}, err
+		}
+		if result.Y, offset, err = DecodeFloat64(packet, offset); err != nil {
+			return MoveVehicle{}, err
+		}
+		if result.Z, offset, err = DecodeFloat64(packet, offset); err != nil {
+			return MoveVehicle{}, err
+		}
+		if result.Yaw, offset, err = DecodeFloat32(packet, offset); err != nil {
+			return MoveVehicle{}, err
+		}
+		if result.Pitch, offset, err = DecodeFloat32(packet, offset); err != nil {
+			return MoveVehicle{}, err
+		}
+		if result.OnGround, offset, err = DecodeBool(packet, offset); err != nil {
+			return MoveVehicle{}, err
+		}
+		if offset != len(packet) {
+			return MoveVehicle{}, fmt.Errorf("move vehicle packet has %d trailing bytes", len(packet)-offset)
+		}
 	}
 	if math.IsNaN(result.X) || math.IsInf(result.X, 0) ||
 		math.IsNaN(result.Y) || math.IsInf(result.Y, 0) ||
@@ -111,12 +124,12 @@ func EncodeSetPassengers(vehicleID int32, passengers []int32) []byte {
 	for _, passenger := range passengers {
 		size += varIntLen(passenger)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetPassengers))
-	packet = AppendVarInt(packet, vehicleID)
-	packet = AppendVarInt(packet, int32(len(passengers)))
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetPassengers
+	off := r1501PutVarInt(packet, 1, vehicleID)
+	off = r1501PutVarInt(packet, off, int32(len(passengers)))
 	for _, passenger := range passengers {
-		packet = AppendVarInt(packet, passenger)
+		off = r1501PutVarInt(packet, off, passenger)
 	}
 	return packet
 }
@@ -125,6 +138,9 @@ func EncodeSetPassengers(vehicleID int32, passengers []int32) []byte {
 // 1.21.11 ServerboundPaddleBoatPacket 不带 entity ID（原版按“当前骑乘的
 // 载具”定位船），多读一个 VarInt 会把左桨布尔当成 entity ID 导致解码失败。
 func ParsePaddleBoat(packet []byte) (left, right bool, err error) {
+	if len(packet) == 3 && packet[0] == PlayServerboundPacketIDPaddleBoat {
+		return packet[1] != 0, packet[2] != 0, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPaddleBoat {
 		return false, false, fmt.Errorf("invalid paddle boat packet")

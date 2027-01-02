@@ -72,7 +72,12 @@ func (s *Server) tickShulkerBullets() {
 		return
 	}
 	s.entityMu.Lock()
-	list := make([]*shulkerBullet, 0, len(s.shulkerBullets))
+	if len(s.shulkerBullets) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	var stackBuf [maxActiveShulkerBullets]*shulkerBullet
+	list := stackBuf[:0]
 	for id, b := range s.shulkerBullets {
 		if b == nil {
 			delete(s.shulkerBullets, id)
@@ -136,7 +141,9 @@ func (s *Server) removeShulkerBullet(b *shulkerBullet) {
 	dim, x, z, id := b.Dim, b.X, b.Z, b.ID
 	s.entityMu.Unlock()
 	if finitePosition(x, 0, z) {
-		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
+		var idBuf [1]int32
+		idBuf[0] = id
+		s.broadcastToNearby(dim, protocol.EncodeRemoveEntities(idBuf[:]), x, z, s.playerSnapshot())
 	}
 }
 

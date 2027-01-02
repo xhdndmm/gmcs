@@ -83,29 +83,28 @@ var r1307CachedCopperBulbTable = sync.OnceValue(func() r1307CopperBulbTable {
 	return out
 })
 
-func isCopperBulbState(state uint16) bool {
+func r1907CopperBulbLookup(state uint16) (r1307CopperBulbEntry, bool) {
 	if state == world.AirBlock {
-		return false
+		return r1307CopperBulbEntry{}, false
 	}
 	t := r1307CachedCopperBulbTable()
 	if !t.ok || state < t.minState || state > t.maxState {
-		return false
+		return r1307CopperBulbEntry{}, false
 	}
-	return t.entries[state-t.minState].valid
+	info := t.entries[state-t.minState]
+	return info, info.valid
+}
+
+func isCopperBulbState(state uint16) bool {
+	_, ok := r1907CopperBulbLookup(state)
+	return ok
 }
 
 // refreshCopperBulb 实现 CopperBulbBlock 的红石边沿语义：
 // powered 跟随邻近信号；下一次 rising edge 翻转 lit。
 func (s *Server) refreshCopperBulb(w *world.World, pos [3]int, state uint16) {
-	if state == world.AirBlock {
-		return
-	}
-	t := r1307CachedCopperBulbTable()
-	if !t.ok || state < t.minState || state > t.maxState {
-		return
-	}
-	info := t.entries[state-t.minState]
-	if !info.valid {
+	info, ok := r1907CopperBulbLookup(state)
+	if !ok {
 		return
 	}
 	idx := 0

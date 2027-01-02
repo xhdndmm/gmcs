@@ -59,8 +59,19 @@ func ruinedPortalOriginalBlocks(chunk *GeneratedChunk, piece structurePiece) map
 }
 
 func ruinedPortalOriginalEntries(chunk *GeneratedChunk, piece structurePiece) []ruinedPortalOriginalEntry {
-	if chunk == nil || piece.template == nil {
+	var buf [32]ruinedPortalOriginalEntry
+	entries := r1902RuinedPortalOriginalEntriesBuf(chunk, piece, buf[:0])
+	if len(entries) == 0 {
 		return nil
+	}
+	out := make([]ruinedPortalOriginalEntry, len(entries))
+	copy(out, entries)
+	return out
+}
+
+func r1902RuinedPortalOriginalEntriesBuf(chunk *GeneratedChunk, piece structurePiece, dst []ruinedPortalOriginalEntry) []ruinedPortalOriginalEntry {
+	if chunk == nil || piece.template == nil {
+		return dst
 	}
 	blocks := piece.template.Blocks
 	paletteLen := len(piece.template.Palette)
@@ -69,7 +80,7 @@ func ruinedPortalOriginalEntries(chunk *GeneratedChunk, piece structurePiece) []
 	cMinX, cMinZ, cMinY := chunk.MinX, chunk.MinZ, chunk.MinY
 	cMaxX, cMaxZ, cMaxY := cMinX+15, cMinZ+15, cMinY+chunk.Height-1
 	hasEntities := len(chunk.blockEntities) > 0 || len(chunk.captureEntities) > 0
-	var entries []ruinedPortalOriginalEntry
+	var seen map[[3]int]struct{}
 	for _, block := range blocks {
 		if block.State < 0 || block.State >= paletteLen {
 			continue
@@ -79,32 +90,47 @@ func ruinedPortalOriginalEntries(chunk *GeneratedChunk, piece structurePiece) []
 		if x < cMinX || x > cMaxX || z < cMinZ || z > cMaxZ || y < cMinY || y > cMaxY {
 			continue
 		}
-		state := chunk.BlockAt(x, y, z)
+		id := chunk.BlockIDAt(x, y, z)
+		entry := blockEntryByID(id)
 		// 只记录可能触发边界恢复的位置（岩浆或受保护方块），大幅减少快照体积与开销。
-		if !state.IsLava() && ruinedPortalProcessorBoundaryAllows(state) {
+		if !entry.isLava && ruinedPortalProcessorBoundaryAllows(entry.block) {
 			continue
 		}
 		pos := [3]int{x, y, z}
-		dup := false
-		for i := range entries {
-			if entries[i].pos == pos {
-				dup = true
-				break
+		if seen != nil {
+			if _, dup := seen[pos]; dup {
+				continue
+			}
+			seen[pos] = struct{}{}
+		} else {
+			dup := false
+			for i := range dst {
+				if dst[i].pos == pos {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			if len(dst) >= 16 {
+				seen = make(map[[3]int]struct{}, len(dst)+8)
+				for i := range dst {
+					seen[dst[i].pos] = struct{}{}
+				}
+				seen[pos] = struct{}{}
 			}
 		}
-		if dup {
-			continue
-		}
-		original := ruinedPortalOriginalBlock{state: state}
+		original := ruinedPortalOriginalBlock{state: entry.block}
 		if hasEntities {
 			original.entity, original.hasEntity = chunk.BlockEntityAt(x, y, z)
 		}
-		entries = append(entries, ruinedPortalOriginalEntry{
+		dst = append(dst, ruinedPortalOriginalEntry{
 			pos:      pos,
 			original: original,
 		})
 	}
-	return entries
+	return dst
 }
 
 // restoreRuinedPortalProcessorBoundaries 复刻废弃传送门放置处理器链里
@@ -131,7 +157,7 @@ func restoreRuinedPortalProcessorBoundaries(chunk *GeneratedChunk, originals map
 }
 
 func restoreRuinedPortalOne(chunk *GeneratedChunk, pos [3]int, original ruinedPortalOriginalBlock) bool {
-	placed := chunk.BlockAt(pos[0], pos[1], pos[2])
+	placed := blockEntryByID(chunk.BlockIDAt(pos[0], pos[1], pos[2])).block
 	if original.state.IsLava() {
 		if placed.Equal(original.state) || solidRenderBlock(placed) {
 			return false
@@ -159,15 +185,16 @@ func restoreRuinedPortalOne(chunk *GeneratedChunk, pos [3]int, original ruinedPo
 // protected_blocks / lava_submerged 边界。world 用于 rule processor 读取
 // 放置前世界状态；nil 时退回 chunk。
 func placeRuinedPortalTemplate(chunk *GeneratedChunk, world templateWorld, piece structurePiece, random *legacyRandom) int {
-	entries := ruinedPortalOriginalEntries(chunk, piece)
+	var buf [32]ruinedPortalOriginalEntry
+	entries := r1902RuinedPortalOriginalEntriesBuf(chunk, piece, buf[:0])
 	placeTemplateWithWorld(chunk, world, piece.template, piece.origin[0], piece.origin[1], piece.origin[2],
 		piece.rotation, piece.mirror, random)
 	if len(entries) == 0 {
 		return 0
 	}
 	restored := 0
-	for _, entry := range entries {
-		if restoreRuinedPortalOne(chunk, entry.pos, entry.original) {
+	for i := range entries {
+		if restoreRuinedPortalOne(chunk, entries[i].pos, entries[i].original) {
 			restored++
 		}
 	}

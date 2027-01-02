@@ -5,7 +5,7 @@
 package server
 
 import (
-	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -28,7 +28,30 @@ const (
 	bellRingEventID    = 1
 	bellRingEventParam = 0
 	maxBellGlowTargets = 64
+
+	r1908BellRingRadiusSq     = bellRingRadius * bellRingRadius
+	r1908BellResonateRadiusSq = bellResonateRadius * bellResonateRadius
 )
+
+type r1908BellSoundTable struct {
+	useID      int32
+	useOK      bool
+	resonateID int32
+	resonateOK bool
+}
+
+var r1908BellSounds = sync.OnceValue(func() r1908BellSoundTable {
+	var t r1908BellSoundTable
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.use"); ok {
+		t.useID = id
+		t.useOK = true
+	}
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.resonate"); ok {
+		t.resonateID = id
+		t.resonateOK = true
+	}
+	return t
+})
 
 // bellGlowTarget 是一个待广播发光的袭击者。
 type bellGlowTarget struct {
@@ -57,20 +80,20 @@ func (s *Server) tryUseBell(player *session, w *world.World, dim world.Dimension
 	if player != nil {
 		player.awardCustomStat(protocol.CustomStatBellRing, 1)
 	}
+	bx, by, bz := float64(x)+0.5, float64(y)+0.5, float64(z)+0.5
+	sounds := r1908BellSounds()
 	// 音效与方块事件先广播，客户端看到摆动与听到声音不依赖实体效果。
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.use"); ok {
-		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
-			float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0),
-			dim, float64(x)+0.5, float64(z)+0.5, nil)
+	if sounds.useOK {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(sounds.useID, protocol.SoundCategoryBlock,
+			bx, by, bz, 1, 1, 0),
+			dim, bx, bz, nil)
 	}
+	players := s.playerSnapshot()
 	s.broadcastToNearby(dim, protocol.EncodeBlockAction(x, y, z, bellRingEventID, bellRingEventParam, int32(current)),
-		float64(x)+0.5, float64(z)+0.5, s.playerSnapshot())
+		bx, bz, players)
 
-	type bellCandidate struct {
-		mob      *mob
-		distance float64
-	}
-	var candidates []bellCandidate
+	var candidatesBuf [maxBellGlowTargets]*mob
+	candidateCount := 0
 	resonated := false
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
@@ -84,42 +107,44 @@ func (s *Server) tryUseBell(player *session, w *world.World, dim world.Dimension
 		if !ok || !registry.EntityTypeInTag("minecraft:raiders", typeID) {
 			continue
 		}
-		dx, dy, dz := m.X-(float64(x)+0.5), m.Y-(float64(y)+0.5), m.Z-(float64(z)+0.5)
-		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-		if !isFiniteFloat64(distance) || distance > bellRingRadius {
+		dx, dy, dz := m.X-bx, m.Y-by, m.Z-bz
+		distSq := dx*dx + dy*dy + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > r1908BellRingRadiusSq {
 			continue
 		}
-		if distance <= bellResonateRadius {
+		if distSq <= r1908BellResonateRadiusSq {
 			resonated = true
 		}
-		if len(candidates) < maxBellGlowTargets {
-			candidates = append(candidates, bellCandidate{mob: m, distance: distance})
+		if candidateCount < maxBellGlowTargets {
+			candidatesBuf[candidateCount] = m
+			candidateCount++
 		}
 	}
-	var targets []bellGlowTarget
+	var targetsBuf [maxBellGlowTargets]bellGlowTarget
+	targetCount := 0
 	if resonated {
-		for _, candidate := range candidates {
-			m := candidate.mob
+		for i := 0; i < candidateCount; i++ {
+			m := candidatesBuf[i]
 			applyMobEffectInstance(&m.Effects, registry.MobEffectGlowing, bellGlowingTicks, 0)
 			m.Glowing = true
-			targets = append(targets, bellGlowTarget{
+			targetsBuf[targetCount] = bellGlowTarget{
 				id:       m.ID,
 				effect:   mobEffectPacket(m.ID, registry.MobEffectGlowing, m.Effects[registry.MobEffectGlowing]),
 				metadata: protocol.EncodeEntityMetadataByte(m.ID, 0, mobSharedFlags(m)),
-			})
+			}
+			targetCount++
 		}
 	}
 	s.entityMu.Unlock()
-	if resonated {
-		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.resonate"); ok {
-			s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
-				float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, 1, 0),
-				dim, float64(x)+0.5, float64(z)+0.5, nil)
-		}
+	if resonated && sounds.resonateOK {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(sounds.resonateID, protocol.SoundCategoryBlock,
+			bx, by, bz, 1, 1, 0),
+			dim, bx, bz, nil)
 	}
-	for _, target := range targets {
-		s.broadcastToNearby(dim, target.effect, float64(x)+0.5, float64(z)+0.5, s.playerSnapshot())
-		s.broadcastToNearby(dim, target.metadata, float64(x)+0.5, float64(z)+0.5, s.playerSnapshot())
+	for i := 0; i < targetCount; i++ {
+		target := targetsBuf[i]
+		s.broadcastToNearby(dim, target.effect, bx, bz, players)
+		s.broadcastToNearby(dim, target.metadata, bx, bz, players)
 	}
 	// 带不祥之兆的玩家敲钟时在钟的位置触发最小袭击（原版由村庄判定触发）。
 	s.tryStartRaidFromBell(player, dim, x, y, z)

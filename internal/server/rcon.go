@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -38,6 +39,12 @@ type rconPacket struct {
 	Payload string
 }
 
+var r1903RCONBufPool = sync.Pool{
+	New: func() any {
+		return new([4 + 4 + 4 + rconMaxResponsePayload + 2]byte)
+	},
+}
+
 func readRCONPacket(r io.Reader) (rconPacket, error) {
 	var lenBuf [4]byte
 	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
@@ -48,11 +55,14 @@ func readRCONPacket(r io.Reader) (rconPacket, error) {
 		return rconPacket{}, fmt.Errorf("invalid rcon packet length %d", pktLen)
 	}
 	var stackBuf [256]byte
+	var pooled *[4 + 4 + 4 + rconMaxResponsePayload + 2]byte
 	var body []byte
 	if int(pktLen) <= len(stackBuf) {
 		body = stackBuf[:pktLen]
 	} else {
-		body = make([]byte, pktLen)
+		pooled = r1903RCONBufPool.Get().(*[4 + 4 + 4 + rconMaxResponsePayload + 2]byte)
+		defer r1903RCONBufPool.Put(pooled)
+		body = pooled[:pktLen]
 	}
 	if _, err := io.ReadFull(r, body); err != nil {
 		return rconPacket{}, err
@@ -81,11 +91,14 @@ func writeRCONPacket(w io.Writer, pkt rconPacket) error {
 	pktLen := int32(4 + 4 + payloadLen + 2)
 	totalLen := 4 + int(pktLen)
 	var stackBuf [256]byte
+	var pooled *[4 + 4 + 4 + rconMaxResponsePayload + 2]byte
 	var buf []byte
 	if totalLen <= len(stackBuf) {
 		buf = stackBuf[:totalLen]
 	} else {
-		buf = make([]byte, totalLen)
+		pooled = r1903RCONBufPool.Get().(*[4 + 4 + 4 + rconMaxResponsePayload + 2]byte)
+		defer r1903RCONBufPool.Put(pooled)
+		buf = pooled[:totalLen]
 	}
 	binary.LittleEndian.PutUint32(buf[0:4], uint32(pktLen))
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(pkt.ID))
@@ -102,7 +115,7 @@ func splitRCONPayload(text string, limit int) []string {
 	if limit <= 0 || len(text) <= limit {
 		return []string{text}
 	}
-	var chunks []string
+	chunks := make([]string, 0, (len(text)+limit-1)/limit)
 	for len(text) > limit {
 		cut := limit
 		for cut > 0 && (text[cut]&0xC0) == 0x80 {
@@ -269,7 +282,7 @@ func (s *Server) handleRCONConn(ctx context.Context, conn net.Conn) {
 			if err := writeRCONPacket(conn, rconPacket{
 				ID:      pkt.ID,
 				Type:    rconTypeResponse,
-				Payload: fmt.Sprintf("Unknown request %x", pkt.Type),
+				Payload: "Unknown request " + strconv.FormatInt(int64(pkt.Type), 16),
 			}); err != nil {
 				return
 			}

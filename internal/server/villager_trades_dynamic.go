@@ -55,16 +55,12 @@ func buildVillagerOfferWithServer(trade villagerTrade, random func(int) int, ser
 	if trade.dynamic == "" {
 		return buildVillagerOffer(trade)
 	}
-	trade = trade.normalized()
-	base, ok := buildVillagerOffer(villagerTrade{
-		buy: trade.buy, buyCount: trade.buyCount, sell: trade.sell, sellCount: trade.sellCount,
-		buyB: trade.buyB, buyBCount: trade.buyBCount, maxUses: trade.maxUses, xp: trade.xp,
-		priceMultiplier: trade.priceMultiplier,
-	})
+	dynamic := trade.dynamic
+	base, ok := buildVillagerOffer(trade)
 	if !ok {
 		return merchantOffer{}, false
 	}
-	switch trade.dynamic {
+	switch dynamic {
 	case "enchanted_book":
 		enchants := r1305EnchantingTableEntries()
 		entry := enchants[0]

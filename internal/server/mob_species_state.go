@@ -48,13 +48,13 @@ type mobSnifferState struct {
 // mobBeeState 保存蜜蜂授粉、归巢与蜇刺状态。
 type mobBeeState struct {
 	Nectar     bool
+	Stung      bool
 	Stay       int
 	Cooldown   int
+	StingTicks int
 	TargetX    float64
 	TargetY    float64
 	TargetZ    float64
-	Stung      bool
-	StingTicks int
 }
 
 // mobRavagerState 保存劫掠兽冲撞、眩晕与咆哮状态。

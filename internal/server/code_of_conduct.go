@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -19,6 +18,23 @@ const (
 	maxCodeOfConductLocaleLen = 64
 )
 
+func r1909HasSuffixFoldASCII(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	start := len(s) - len(suffix)
+	for i := 0; i < len(suffix); i++ {
+		c := s[start+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != suffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // codeOfConductStore 保存从 <WorldDir>/codeofconduct/*.txt 加载的多语言行为准则。
 type codeOfConductStore struct {
 	byLocale map[string]string
@@ -26,28 +42,33 @@ type codeOfConductStore struct {
 
 // loadCodeOfConductDir 读取 root/codeofconduct/*.txt。目录不存在时返回空集合。
 func loadCodeOfConductDir(root string) (codeOfConductStore, error) {
-	store := codeOfConductStore{byLocale: make(map[string]string)}
 	if strings.TrimSpace(root) == "" {
-		return store, nil
+		return codeOfConductStore{byLocale: make(map[string]string)}, nil
 	}
 	dir := filepath.Join(root, "codeofconduct")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		store := codeOfConductStore{byLocale: make(map[string]string)}
 		if os.IsNotExist(err) {
 			return store, nil
 		}
 		return store, fmt.Errorf("读取 codeofconduct 目录失败：%w", err)
 	}
+	capHint := len(entries)
+	if capHint > maxCodeOfConductFiles {
+		capHint = maxCodeOfConductFiles
+	}
+	store := codeOfConductStore{byLocale: make(map[string]string, capHint)}
 	loaded := 0
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasSuffix(strings.ToLower(name), ".txt") {
+		if !r1909HasSuffixFoldASCII(name, ".txt") {
 			continue
 		}
-		locale := normalizeCodeOfConductLocale(strings.TrimSuffix(name, filepath.Ext(name)))
+		locale := normalizeCodeOfConductLocale(name[:len(name)-4])
 		if locale == "" || len(locale) > maxCodeOfConductLocaleLen || hasControlChar(locale) {
 			continue
 		}
@@ -68,8 +89,38 @@ func loadCodeOfConductDir(root string) (codeOfConductStore, error) {
 }
 
 func normalizeCodeOfConductLocale(locale string) string {
-	s := strings.ToLower(strings.TrimSpace(locale))
-	return strings.ReplaceAll(s, "-", "_")
+	s := r1202TrimSpaceASCII(locale)
+	needsNorm := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			// Non-ASCII fallback to preserve exact Unicode trimming/lowercasing behavior.
+			return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(locale)), "-", "_")
+		}
+		if (c >= 'A' && c <= 'Z') || c == '-' {
+			needsNorm = true
+		}
+	}
+	if !needsNorm {
+		return s
+	}
+	var stackBuf [maxCodeOfConductLocaleLen]byte
+	var buf []byte
+	if len(s) <= len(stackBuf) {
+		buf = stackBuf[:len(s)]
+	} else {
+		buf = make([]byte, len(s))
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		} else if c == '-' {
+			c = '_'
+		}
+		buf[i] = c
+	}
+	return string(buf)
 }
 
 // Select 按原版 1.21.9+ 优先级选择行为准则文本：精确语言匹配 -> en_us 回退 -> 字典序首项。
@@ -85,12 +136,15 @@ func (c codeOfConductStore) Select(locale string) (string, bool) {
 	if text, ok := c.byLocale["en_us"]; ok {
 		return text, true
 	}
-	keys := make([]string, 0, len(c.byLocale))
+	var minKey string
+	first := true
 	for k := range c.byLocale {
-		keys = append(keys, k)
+		if first || k < minKey {
+			minKey = k
+			first = false
+		}
 	}
-	sort.Strings(keys)
-	return c.byLocale[keys[0]], true
+	return c.byLocale[minKey], true
 }
 
 // codeOfConductForLocale 从世界目录加载并选择对应语言的行为准则文本。

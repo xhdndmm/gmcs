@@ -69,17 +69,24 @@ var movingPistonStatesCached = sync.OnceValue(func() [2][6]uint16 {
 	return out
 })
 
+var r1907MovingPistonStatesCached = sync.OnceValue(func() [12]uint16 {
+	m := movingPistonStatesCached()
+	var out [12]uint16
+	copy(out[0:6], m[0][:])
+	copy(out[6:12], m[1][:])
+	return out
+})
+
 // movingPistonBlockState 构造移动活塞方块状态。
 func (s *Server) movingPistonBlockState(facing string, sticky bool) uint16 {
 	fidx := r1308PistonFacingIndex(facing)
 	if fidx < 0 {
 		return world.AirBlock
 	}
-	idx := 0
 	if sticky {
-		idx = 1
+		fidx += 6
 	}
-	return movingPistonStatesCached()[idx][fidx]
+	return r1907MovingPistonStatesCached()[fidx]
 }
 
 // startMovingPiston 把目标格替换为 MOVING_PISTON 并登记 2 tick 后落地。

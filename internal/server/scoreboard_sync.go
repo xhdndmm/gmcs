@@ -13,6 +13,14 @@ import (
 
 // scoreboardSlotID 把显示槽名称映射为协议枚举。
 func scoreboardSlotID(slot string) (int32, bool) {
+	switch slot {
+	case "list":
+		return protocol.ScoreboardSlotList, true
+	case "sidebar":
+		return protocol.ScoreboardSlotSidebar, true
+	case "below_name", "belowname":
+		return protocol.ScoreboardSlotBelowName, true
+	}
 	slot = strings.ToLower(strings.TrimSpace(slot))
 	switch slot {
 	case "list":
@@ -141,7 +149,7 @@ func scoreboardDisplayComponent(display string) []byte {
 		display = display[:maxScoreboardDisplayLen]
 	}
 	trimmed := strings.TrimSpace(display)
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
 		if component, err := encodeTellrawComponent(trimmed); err == nil {
 			return component
 		}

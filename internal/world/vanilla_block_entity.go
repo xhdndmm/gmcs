@@ -6,7 +6,6 @@ package world
 
 import (
 	"math"
-	"strings"
 	"sync"
 
 	"gmcs/internal/registry"
@@ -33,18 +32,24 @@ var blockEntityTypeIDs = sync.OnceValue(func() cachedBlockEntityIDs {
 	return ids
 })
 
+func r1902HasSuffix(s, suffix string) bool {
+	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
+}
+
 func lookupBlockEntityTypeID(name string) (int32, bool) {
-	switch {
-	case name == "minecraft:hanging_sign" || strings.HasSuffix(name, "_hanging_sign"):
+	if name == "minecraft:hanging_sign" || r1902HasSuffix(name, "_hanging_sign") {
 		ids := blockEntityTypeIDs()
 		return ids.hangingSign, ids.hasHanging
-	case name == "minecraft:sign" || strings.HasSuffix(name, "_sign"):
+	}
+	if name == "minecraft:sign" || r1902HasSuffix(name, "_sign") {
 		ids := blockEntityTypeIDs()
 		return ids.sign, ids.hasSign
-	case name == "minecraft:spawner":
+	}
+	switch name {
+	case "minecraft:spawner":
 		ids := blockEntityTypeIDs()
 		return ids.mobSpawner, ids.hasSpawner
-	case name == "minecraft:bee_nest":
+	case "minecraft:bee_nest":
 		ids := blockEntityTypeIDs()
 		return ids.beehive, ids.hasBeehive
 	default:
@@ -138,14 +143,16 @@ func BlockEntityFromVanilla(entity vanilla.GeneratedBlockEntity) (BlockEntity, b
 // canonicalBlockEntityType 把模板里的具体方块名（如 oak_sign、spruce_wall_sign、
 // oak_wall_hanging_sign）归一化为注册的方块实体类型 ID。
 func canonicalBlockEntityType(name string) string {
-	switch {
-	case name == "minecraft:hanging_sign" || strings.HasSuffix(name, "_hanging_sign"):
+	if name == "minecraft:hanging_sign" || r1902HasSuffix(name, "_hanging_sign") {
 		return "minecraft:hanging_sign"
-	case name == "minecraft:sign" || strings.HasSuffix(name, "_sign"):
+	}
+	if name == "minecraft:sign" || r1902HasSuffix(name, "_sign") {
 		return "minecraft:sign"
-	case name == "minecraft:spawner":
+	}
+	switch name {
+	case "minecraft:spawner":
 		return "minecraft:mob_spawner"
-	case name == "minecraft:bee_nest":
+	case "minecraft:bee_nest":
 		return "minecraft:beehive"
 	default:
 		return name
@@ -162,7 +169,9 @@ func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
 	merged := existing
 	if len(incoming.Items) > 0 {
 		n := min(len(incoming.Items), maxBlockEntityItems)
-		merged.Items = append([]ContainerItem(nil), incoming.Items[:n]...)
+		items := make([]ContainerItem, n)
+		copy(items, incoming.Items[:n])
+		merged.Items = items
 	}
 	if incoming.LootTable != "" {
 		merged.LootTable = incoming.LootTable
@@ -195,7 +204,9 @@ func MergePlacedBlockEntity(existing, incoming BlockEntity) BlockEntity {
 	}
 	if len(incoming.Bees) > 0 {
 		n := min(len(incoming.Bees), maxBlockEntityBees)
-		merged.Bees = append([]BeeEntry(nil), incoming.Bees[:n]...)
+		bees := make([]BeeEntry, n)
+		copy(bees, incoming.Bees[:n])
+		merged.Bees = bees
 	}
 	if incoming.GatewayExit != ([3]int{}) || incoming.GatewayExact {
 		merged.GatewayExit = incoming.GatewayExit

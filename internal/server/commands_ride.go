@@ -5,8 +5,7 @@
 package server
 
 import (
-	"fmt"
-	"strings"
+	"strconv"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -19,7 +18,8 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [4]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> mount <载具> | /ride <目标> dismount"))
 		return
@@ -29,8 +29,7 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 		player.tryWrite(protocol.EncodeSystemChat("目标无效：需要玩家目标"))
 		return
 	}
-	action := strings.ToLower(fields[1])
-	if action == "dismount" {
+	if r1910EqualFoldASCII(fields[1], "dismount") {
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> dismount"))
 			return
@@ -43,10 +42,14 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 			s.dismountVehicle(target)
 			count++
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已让 %d 名玩家下坐骑。", count)))
+		var buf [64]byte
+		b := append(buf[:0], "已让 "...)
+		b = strconv.AppendInt(b, int64(count), 10)
+		b = append(b, " 名玩家下坐骑。"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
-	if action != "mount" || len(fields) != 3 {
+	if !r1910EqualFoldASCII(fields[1], "mount") || len(fields) != 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/ride <目标> mount <载具>"))
 		return
 	}
@@ -137,6 +140,10 @@ func (s *Server) handleRideCommand(player *session, source commandSource, argume
 		}
 	}
 	if len(targets) > 1 && count > 0 {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已让 %d 名玩家骑乘。", count)))
+		var buf [64]byte
+		b := append(buf[:0], "已让 "...)
+		b = strconv.AppendInt(b, int64(count), 10)
+		b = append(b, " 名玩家骑乘。"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	}
 }

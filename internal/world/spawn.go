@@ -38,12 +38,6 @@ func (w *World) FindSpawn(halfSize float64) (x, y, z float64, ok bool) {
 	if w == nil || w.generator == nil {
 		return 0, 0, 0, false
 	}
-	inside := func(blockX, blockZ int) bool {
-		if halfSize <= 0 || math.IsNaN(halfSize) || math.IsInf(halfSize, 1) {
-			return true
-		}
-		return math.Abs(float64(blockX)+0.5) <= halfSize && math.Abs(float64(blockZ)+0.5) <= halfSize
-	}
 
 	// 第一阶段：16 格步长的螺旋粗扫（大陆度噪声周期 256 格，足以覆盖
 	// 多个大陆/海洋单元；最远 2048 格）。
@@ -51,63 +45,66 @@ func (w *World) FindSpawn(halfSize float64) (x, y, z float64, ok bool) {
 		step        = 16
 		maxDistance = 2048
 	)
-	consider := func(blockX, blockZ int) (float64, float64, float64, bool) {
-		if !inside(blockX, blockZ) {
-			return 0, 0, 0, false
-		}
-		if !spawnHint(w.generator, w.dimension, blockX, blockZ) {
-			return 0, 0, 0, false
-		}
-		chunk, err := w.Chunk(floorDiv(blockX, SectionSize), floorDiv(blockZ, SectionSize))
-		if err != nil || chunk == nil {
-			return 0, 0, 0, false
-		}
-		groundY, found := spawnGroundY(chunk, floorMod(blockX, SectionSize), floorMod(blockZ, SectionSize), w.dimension)
-		if !found {
-			return 0, 0, 0, false
-		}
-		// 出生点的玩家碰撞盒必须既无重叠也确有支撑面：栅栏/墙/箱子/台阶
-		// 之类的“地面顶面”若与玩家碰撞盒相交，原版移动校验会认为玩家处于
-		// 穿墙状态而拒绝全部移动，因此这类列必须跳过。
-		box := spawnPlayerBox(blockX, groundY+1, blockZ)
-		top, _, supported := w.SurfaceBelow(box, 1)
-		if !supported {
-			return 0, 0, 0, false
-		}
-		feetY := int(math.Ceil(top))
-		if w.Collides(spawnPlayerBox(blockX, feetY, blockZ)) {
-			return 0, 0, 0, false
-		}
-		return float64(blockX) + 0.5, float64(feetY), float64(blockZ) + 0.5, true
-	}
-
-	if x, y, z, found := consider(0, 0); found {
+	checkBorder := halfSize > 0 && !math.IsNaN(halfSize) && !math.IsInf(halfSize, 1)
+	if x, y, z, found := r1902ConsiderSpawn(w, 0, 0, halfSize, checkBorder); found {
 		return x, y, z, true
 	}
 	for radius := step; radius <= maxDistance; radius += step {
 		for dx := -radius; dx <= radius; dx += step {
-			for _, dz := range [...]int{-radius, radius} {
-				if x, y, z, found := consider(dx, dz); found {
-					return x, y, z, true
-				}
+			if x, y, z, found := r1902ConsiderSpawn(w, dx, -radius, halfSize, checkBorder); found {
+				return x, y, z, true
+			}
+			if x, y, z, found := r1902ConsiderSpawn(w, dx, radius, halfSize, checkBorder); found {
+				return x, y, z, true
 			}
 		}
 		for dz := -radius + step; dz <= radius-step; dz += step {
-			for _, dx := range [...]int{-radius, radius} {
-				if x, y, z, found := consider(dx, dz); found {
-					return x, y, z, true
-				}
+			if x, y, z, found := r1902ConsiderSpawn(w, -radius, dz, halfSize, checkBorder); found {
+				return x, y, z, true
+			}
+			if x, y, z, found := r1902ConsiderSpawn(w, radius, dz, halfSize, checkBorder); found {
+				return x, y, z, true
 			}
 		}
 	}
 	return 0, 0, 0, false
 }
 
+func r1902ConsiderSpawn(w *World, blockX, blockZ int, halfSize float64, checkBorder bool) (float64, float64, float64, bool) {
+	if checkBorder && (math.Abs(float64(blockX)+0.5) > halfSize || math.Abs(float64(blockZ)+0.5) > halfSize) {
+		return 0, 0, 0, false
+	}
+	if !spawnHint(w.generator, w.dimension, blockX, blockZ) {
+		return 0, 0, 0, false
+	}
+	chunk, err := w.Chunk(floorDiv(blockX, SectionSize), floorDiv(blockZ, SectionSize))
+	if err != nil || chunk == nil {
+		return 0, 0, 0, false
+	}
+	groundY, found := spawnGroundY(chunk, floorMod(blockX, SectionSize), floorMod(blockZ, SectionSize), w.dimension)
+	if !found {
+		return 0, 0, 0, false
+	}
+	// 出生点的玩家碰撞盒必须既无重叠也确有支撑面：栅栏/墙/箱子/台阶
+	// 之类的“地面顶面”若与玩家碰撞盒相交，原版移动校验会认为玩家处于
+	// 穿墙状态而拒绝全部移动，因此这类列必须跳过。
+	box := spawnPlayerBox(blockX, groundY+1, blockZ)
+	top, _, supported := w.SurfaceBelow(box, 1)
+	if !supported {
+		return 0, 0, 0, false
+	}
+	feetY := int(math.Ceil(top))
+	if w.Collides(spawnPlayerBox(blockX, feetY, blockZ)) {
+		return 0, 0, 0, false
+	}
+	return float64(blockX) + 0.5, float64(feetY), float64(blockZ) + 0.5, true
+}
+
 // spawnGroundY 返回区块内 (x, z) 列可站立的脚部 Y（地面顶面 + 1）。
 // 判定：自上而下找到第一个非空气方块；它必须是安全地面（非水/岩浆/
 // 树叶/原木/仙人掌），且上方至少两格空气或非固体装饰。
 func spawnGroundY(chunk *Chunk, x, z int, dimension Dimension) (int, bool) {
-	if chunk == nil {
+	if chunk == nil || uint(x) >= SectionSize || uint(z) >= SectionSize {
 		return 0, false
 	}
 	top := WorldMinY + WorldHeight - 1
@@ -119,26 +116,52 @@ func spawnGroundY(chunk *Chunk, x, z int, dimension Dimension) (int, bool) {
 	}
 	groundY := -1
 	var groundState uint16
+	xzOffset := (z << 4) | x
 	chunk.mu.RLock()
 	defer chunk.mu.RUnlock()
 	if dimension == DimensionNether {
 		// 下界顶部是基岩天花板，很多列从 120 往下全是净岩；不能把“第一块
 		// 非空气”当出生地面。这里找最高的“实心块 + 上方两格空气”的落脚点。
-		for y := top; y >= 5; y-- {
-			state := chunk.getBlockStateLocked(x, y, z)
+		for y := top; y >= 5; {
+			dy := y - WorldMinY
+			if uint(dy) >= WorldHeight {
+				y--
+				continue
+			}
+			secIdx := dy >> 4
+			s := chunk.sections[secIdx]
+			if s == nil {
+				y = WorldMinY + (secIdx << 4) - 1
+				continue
+			}
+			state := s.storage.at(((dy & 15) << 8) | xzOffset)
 			if state == AirBlock || state == LavaBlock || state == WaterBlock {
+				y--
 				continue
 			}
 			if chunk.getBlockStateLocked(x, y+1, z) == AirBlock && chunk.getBlockStateLocked(x, y+2, z) == AirBlock {
 				groundY, groundState = y, state
 				break
 			}
+			y--
 		}
 	} else {
 		minY := dimension.MinY() + 1
-		for y := top; y > minY; y-- {
-			state := chunk.getBlockStateLocked(x, y, z)
+		for y := top; y > minY; {
+			dy := y - WorldMinY
+			if uint(dy) >= WorldHeight {
+				y--
+				continue
+			}
+			secIdx := dy >> 4
+			s := chunk.sections[secIdx]
+			if s == nil {
+				y = WorldMinY + (secIdx << 4) - 1
+				continue
+			}
+			state := s.storage.at(((dy & 15) << 8) | xzOffset)
 			if state == AirBlock {
+				y--
 				continue
 			}
 			if state == WaterBlock {

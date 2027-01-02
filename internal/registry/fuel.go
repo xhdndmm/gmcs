@@ -133,7 +133,7 @@ var fuelBurnTicks = func() []int32 {
 
 // FuelBurnTicks 返回物品作为熔炉燃料的燃烧时长（tick）；不是燃料时返回 0。
 func FuelBurnTicks(itemID int32) int32 {
-	if itemID < 0 || int(itemID) >= len(fuelBurnTicks) {
+	if uint32(itemID) >= uint32(len(fuelBurnTicks)) {
 		return 0
 	}
 	return fuelBurnTicks[itemID]

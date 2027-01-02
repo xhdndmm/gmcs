@@ -34,46 +34,61 @@ func monumentBoxFromArray(box [6]int) fortBox {
 	return fortBox{box[0], box[1], box[2], box[3], box[4], box[5]}
 }
 
+const r1902MonumentFastRoomLimit = 256
+
 func snapshotMonument(layout *monumentLayout) *diskMonument {
 	disk := &diskMonument{
 		Direction: layout.dir,
 		Box:       monumentBoxArray(layout.box),
 		Children:  make([]diskMonumentChild, 0, len(layout.children)),
 	}
-	rooms := make(map[int]*monumentRoom, 52)
-	stack := make([]*monumentRoom, 0, 52)
-	for _, child := range layout.children {
-		if child.room != nil {
-			if rooms[child.room.id] == nil {
-				rooms[child.room.id] = child.room
-				stack = append(stack, child.room)
+	var fastRooms [r1902MonumentFastRoomLimit]*monumentRoom
+	var rooms map[int]*monumentRoom
+	var stackBuf [64]*monumentRoom
+	stack := stackBuf[:0]
+	roomCount := 0
+	maxFastID := -1
+	addRoom := func(rm *monumentRoom) {
+		if rm.id >= 0 && rm.id < r1902MonumentFastRoomLimit {
+			if fastRooms[rm.id] == nil {
+				fastRooms[rm.id] = rm
+				if rm.id > maxFastID {
+					maxFastID = rm.id
+				}
+				roomCount++
+				stack = append(stack, rm)
 			}
+			return
+		}
+		if rooms == nil {
+			rooms = make(map[int]*monumentRoom, 16)
+		}
+		if rooms[rm.id] == nil {
+			rooms[rm.id] = rm
+			roomCount++
+			stack = append(stack, rm)
+		}
+	}
+	for _, child := range layout.children {
+		id := -1
+		if child.room != nil {
+			id = child.room.id
+			addRoom(child.room)
 			for len(stack) > 0 {
 				cur := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				for _, other := range cur.neighbors {
-					if other != nil && rooms[other.id] == nil {
-						rooms[other.id] = other
-						stack = append(stack, other)
+					if other != nil {
+						addRoom(other)
 					}
 				}
 			}
 		}
-		id := -1
-		if child.room != nil {
-			id = child.room.id
-		}
 		disk.Children = append(disk.Children, diskMonumentChild{Kind: child.kind, Box: monumentBoxArray(child.box), Room: id, Variant: child.variant})
 	}
-	ids := make([]int, 0, len(rooms))
-	for id := range rooms {
-		ids = append(ids, id)
-	}
-	sort.Ints(ids)
-	disk.Rooms = make([]diskMonumentRoom, 0, len(ids))
-	for _, id := range ids {
-		room := rooms[id]
-		entry := diskMonumentRoom{ID: id, Open: room.open}
+	disk.Rooms = make([]diskMonumentRoom, 0, roomCount)
+	appendDiskRoom := func(room *monumentRoom) {
+		entry := diskMonumentRoom{ID: room.id, Open: room.open}
 		for dir, other := range room.neighbors {
 			entry.Neighbors[dir] = -1
 			if other != nil {
@@ -81,6 +96,33 @@ func snapshotMonument(layout *monumentLayout) *diskMonument {
 			}
 		}
 		disk.Rooms = append(disk.Rooms, entry)
+	}
+	if rooms == nil {
+		for id := 0; id <= maxFastID; id++ {
+			if room := fastRooms[id]; room != nil {
+				appendDiskRoom(room)
+			}
+		}
+		return disk
+	}
+	ids := make([]int, 0, roomCount)
+	for id := 0; id <= maxFastID; id++ {
+		if fastRooms[id] != nil {
+			ids = append(ids, id)
+		}
+	}
+	for id := range rooms {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	for _, id := range ids {
+		var room *monumentRoom
+		if id >= 0 && id < r1902MonumentFastRoomLimit {
+			room = fastRooms[id]
+		} else {
+			room = rooms[id]
+		}
+		appendDiskRoom(room)
 	}
 	return disk
 }
@@ -132,20 +174,43 @@ func restoreMonument(disk diskMonument) (*monumentLayout, bool) {
 		box:      layoutBox,
 		children: make([]monumentChild, 0, len(disk.Children)),
 	}
-	rooms := make(map[int]*monumentRoom, len(disk.Rooms))
+	var fastRooms [r1902MonumentFastRoomLimit]*monumentRoom
+	var rooms map[int]*monumentRoom
 	for _, entry := range disk.Rooms {
-		if entry.ID < 0 || rooms[entry.ID] != nil {
+		if entry.ID < 0 {
+			return nil, false
+		}
+		if entry.ID < r1902MonumentFastRoomLimit {
+			if fastRooms[entry.ID] != nil {
+				return nil, false
+			}
+			fastRooms[entry.ID] = &monumentRoom{id: entry.ID, open: entry.Open}
+			continue
+		}
+		if rooms == nil {
+			rooms = make(map[int]*monumentRoom, len(disk.Rooms))
+		}
+		if rooms[entry.ID] != nil {
 			return nil, false
 		}
 		rooms[entry.ID] = &monumentRoom{id: entry.ID, open: entry.Open}
 	}
+	lookupRoom := func(id int) *monumentRoom {
+		if id >= 0 && id < r1902MonumentFastRoomLimit {
+			return fastRooms[id]
+		}
+		if rooms != nil {
+			return rooms[id]
+		}
+		return nil
+	}
 	for _, entry := range disk.Rooms {
-		room := rooms[entry.ID]
+		room := lookupRoom(entry.ID)
 		for dir, id := range entry.Neighbors {
 			if id < 0 {
 				continue
 			}
-			other := rooms[id]
+			other := lookupRoom(id)
 			if other == nil {
 				return nil, false
 			}
@@ -159,7 +224,7 @@ func restoreMonument(disk diskMonument) (*monumentLayout, bool) {
 		}
 		var room *monumentRoom
 		if entry.Room >= 0 {
-			room = rooms[entry.Room]
+			room = lookupRoom(entry.Room)
 			if room == nil {
 				return nil, false
 			}

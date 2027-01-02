@@ -6,7 +6,7 @@ package server
 
 import (
 	"math"
-	"sort"
+	"slices"
 
 	"gmcs/internal/world"
 )
@@ -88,6 +88,28 @@ func farmSimBoxLess(a, b farmSimBox) bool {
 	return a.minCZ < b.minCZ
 }
 
+func r1907FarmSimBoxCmp(a, b farmSimBox) int {
+	if a.dim != b.dim {
+		if a.dim < b.dim {
+			return -1
+		}
+		return 1
+	}
+	if a.minCX != b.minCX {
+		if a.minCX < b.minCX {
+			return -1
+		}
+		return 1
+	}
+	if a.minCZ != b.minCZ {
+		if a.minCZ < b.minCZ {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // mergeFarmSimBoxes 把同维度相交（或相邻）的包围盒合并，减少每 section 的
 // 包含判断次数。玩家聚在一起时通常只会得到 1 个盒子。
 func mergeFarmSimBoxes(boxes []farmSimBox) []farmSimBox {
@@ -105,9 +127,7 @@ func mergeFarmSimBoxes(boxes []farmSimBox) []farmSimBox {
 			boxes[j+1] = cur
 		}
 	} else {
-		sort.Slice(boxes, func(i, j int) bool {
-			return farmSimBoxLess(boxes[i], boxes[j])
-		})
+		slices.SortFunc(boxes, r1907FarmSimBoxCmp)
 	}
 	merged := boxes[:1]
 	for _, box := range boxes[1:] {
@@ -130,6 +150,9 @@ func farmSimBoxContains(boxes []farmSimBox, dim world.Dimension, cx, cz int) boo
 	if boxes == nil {
 		// 无玩家：保持旧的确定性路径（全部推进）。
 		return true
+	}
+	if len(boxes) == 0 {
+		return false
 	}
 	for _, box := range boxes {
 		if box.dim != dim {

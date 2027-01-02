@@ -5,6 +5,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,7 +49,7 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 		host = h
 	}
 	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
+	if host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
@@ -293,7 +294,9 @@ func (s *Server) ObserveAgent(id string, voxelRadius int) (AgentObservation, err
 	}
 	s.entityMu.Unlock()
 	if len(nearby) > 1 {
-		sort.Slice(nearby, func(i, j int) bool { return nearby[i].ID < nearby[j].ID })
+		slices.SortFunc(nearby, func(a, b AgentEntityObs) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
 	}
 
 	return AgentObservation{
@@ -527,21 +530,26 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 
 	mux.HandleFunc("/v1/agents/", func(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimPrefix(r.URL.Path, "/v1/agents/")
-		parts := strings.Split(trimmed, "/")
-		if len(parts) == 1 && parts[0] != "" {
+		slash := strings.IndexByte(trimmed, '/')
+		if slash < 0 {
+			if trimmed == "" {
+				http.NotFound(w, r)
+				return
+			}
 			if r.Method != http.MethodDelete {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			s.RemoveAgent(parts[0])
-			writeWebAdminJSON(w, http.StatusOK, map[string]any{"removed": parts[0]})
+			s.RemoveAgent(trimmed)
+			writeWebAdminJSON(w, http.StatusOK, map[string]any{"removed": trimmed})
 			return
 		}
-		if len(parts) != 2 || parts[0] == "" {
+		agentID := trimmed[:slash]
+		verb := trimmed[slash+1:]
+		if agentID == "" || strings.IndexByte(verb, '/') >= 0 {
 			http.NotFound(w, r)
 			return
 		}
-		agentID, verb := parts[0], parts[1]
 		switch verb {
 		case "observe":
 			if r.Method != http.MethodGet {
@@ -628,7 +636,9 @@ func (s *Server) AgentHTTPHandlerWithSecret(secret string) http.Handler {
 			stepMu.Lock()
 			snap := s.SaveSnapshot()
 			stepMu.Unlock()
-			snapID := fmt.Sprintf("snap-%d", s.agentSnapSeq.Add(1))
+			var idBuf [28]byte
+			copy(idBuf[:5], "snap-")
+			snapID := string(strconv.AppendInt(idBuf[:5], s.agentSnapSeq.Add(1), 10))
 			s.agentMu.Lock()
 			if s.agentSnapshots == nil {
 				s.agentSnapshots = make(map[string]*MemorySnapshot)

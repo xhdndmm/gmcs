@@ -7,6 +7,7 @@ package vanilla
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 )
 
 // endSpike 是 SpikeFeature.EndSpike：中心、半径、高度与是否带铁栏笼子。
@@ -25,6 +26,29 @@ var (
 	endSpikeIronBars = SurfaceBlock{Name: "minecraft:iron_bars"}
 )
 
+type r1902EndSpikeBlockIDs struct {
+	obsidian uint16
+	bedrock  uint16
+	fire     uint16
+	ironBars uint16
+}
+
+var r1902EndSpikeIDs = sync.OnceValue(func() r1902EndSpikeBlockIDs {
+	return r1902EndSpikeBlockIDs{
+		obsidian: internBlock(endSpikeObsidian),
+		bedrock:  internBlock(endSpikeBedrock),
+		fire:     internBlock(endSpikeFire),
+		ironBars: internBlock(endSpikeIronBars),
+	}
+})
+
+type r1902EndSpikesEntry struct {
+	key    int64
+	spikes []endSpike
+}
+
+var r1902LastEndSpikes atomic.Pointer[r1902EndSpikesEntry]
+
 var endSpikeCache struct {
 	mu    sync.RWMutex
 	byKey map[int64][]endSpike
@@ -40,10 +64,14 @@ var endSpikeCache struct {
 // radius（2 + j/3）、height（76 + j*3）与 guarded（j==1/2）。
 func endSpikesForSeed(seed int64) []endSpike {
 	key := newLegacyRandom(seed).nextLong() & 0xFFFF
+	if last := r1902LastEndSpikes.Load(); last != nil && last.key == key {
+		return last.spikes
+	}
 	endSpikeCache.mu.RLock()
 	spikes, ok := endSpikeCache.byKey[key]
 	endSpikeCache.mu.RUnlock()
 	if ok {
+		r1902LastEndSpikes.Store(&r1902EndSpikesEntry{key: key, spikes: spikes})
 		return spikes
 	}
 	endSpikeCache.mu.Lock()
@@ -52,6 +80,7 @@ func endSpikesForSeed(seed int64) []endSpike {
 		endSpikeCache.byKey = make(map[int64][]endSpike)
 	}
 	if spikes, ok = endSpikeCache.byKey[key]; ok {
+		r1902LastEndSpikes.Store(&r1902EndSpikesEntry{key: key, spikes: spikes})
 		return spikes
 	}
 	random := newLegacyRandom(key)
@@ -79,6 +108,7 @@ func endSpikesForSeed(seed int64) []endSpike {
 		}
 	}
 	endSpikeCache.byKey[key] = spikes
+	r1902LastEndSpikes.Store(&r1902EndSpikesEntry{key: key, spikes: spikes})
 	return spikes
 }
 
@@ -116,21 +146,45 @@ func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
 		obsidianAirStart = airStart
 	}
 
-	for x := startX; x <= endX; x++ {
-		dx := x - spike.centerX
-		dx2 := dx * dx
-		for z := startZ; z <= endZ; z++ {
-			dz := z - spike.centerZ
-			if dx2+dz*dz <= radiusSqPlus1 {
-				for y := minY; y <= obsidianTop; y++ {
-					chunk.SetBlock(x, y, z, endSpikeObsidian)
+	ids := r1902EndSpikeIDs()
+	noCapture := chunk.capture == nil && chunk.captureCompact == nil
+	if noCapture {
+		for x := startX; x <= endX; x++ {
+			dx := x - spike.centerX
+			dx2 := dx * dx
+			for z := startZ; z <= endZ; z++ {
+				dz := z - spike.centerZ
+				if dx2+dz*dz <= radiusSqPlus1 {
+					for y := minY; y <= obsidianTop; y++ {
+						chunk.setBlockIDInRange(x, y, z, ids.obsidian)
+					}
+					for y := obsidianAirStart; y <= top; y++ {
+						chunk.setBlockIDInRange(x, y, z, blockIDAir)
+					}
+				} else {
+					for y := airStart; y <= top; y++ {
+						chunk.setBlockIDInRange(x, y, z, blockIDAir)
+					}
 				}
-				for y := obsidianAirStart; y <= top; y++ {
-					chunk.SetBlock(x, y, z, airState)
-				}
-			} else {
-				for y := airStart; y <= top; y++ {
-					chunk.SetBlock(x, y, z, airState)
+			}
+		}
+	} else {
+		for x := startX; x <= endX; x++ {
+			dx := x - spike.centerX
+			dx2 := dx * dx
+			for z := startZ; z <= endZ; z++ {
+				dz := z - spike.centerZ
+				if dx2+dz*dz <= radiusSqPlus1 {
+					for y := minY; y <= obsidianTop; y++ {
+						chunk.SetBlockID(x, y, z, ids.obsidian)
+					}
+					for y := obsidianAirStart; y <= top; y++ {
+						chunk.SetBlockID(x, y, z, blockIDAir)
+					}
+				} else {
+					for y := airStart; y <= top; y++ {
+						chunk.SetBlockID(x, y, z, blockIDAir)
+					}
 				}
 			}
 		}
@@ -138,10 +192,18 @@ func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
 	// 柱顶基岩与火：原版在 (centerX, height, centerZ) 放基岩，
 	// height+1 放火，水晶实体随后生成。
 	if chunk.InRange(spike.centerX, spike.height, spike.centerZ) {
-		chunk.SetBlock(spike.centerX, spike.height, spike.centerZ, endSpikeBedrock)
+		if noCapture {
+			chunk.setBlockIDInRange(spike.centerX, spike.height, spike.centerZ, ids.bedrock)
+		} else {
+			chunk.SetBlockID(spike.centerX, spike.height, spike.centerZ, ids.bedrock)
+		}
 	}
 	if chunk.InRange(spike.centerX, spike.height+1, spike.centerZ) {
-		chunk.SetBlock(spike.centerX, spike.height+1, spike.centerZ, endSpikeFire)
+		if noCapture {
+			chunk.setBlockIDInRange(spike.centerX, spike.height+1, spike.centerZ, ids.fire)
+		} else {
+			chunk.SetBlockID(spike.centerX, spike.height+1, spike.centerZ, ids.fire)
+		}
 	}
 	if !spike.guarded {
 		return
@@ -164,7 +226,11 @@ func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
 				if !edgeXZ && dy != 3 {
 					continue
 				}
-				chunk.SetBlock(x, spike.height+dy, z, endSpikeIronBars)
+				if noCapture {
+					chunk.setBlockIDInRange(x, spike.height+dy, z, ids.ironBars)
+				} else {
+					chunk.SetBlockID(x, spike.height+dy, z, ids.ironBars)
+				}
 			}
 		}
 	}

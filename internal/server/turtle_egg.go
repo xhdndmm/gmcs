@@ -86,17 +86,52 @@ func (s *Server) applyTurtleEggLay(lay pendingTurtleEggLay) bool {
 	return true
 }
 
+type r1907TurtleEggEntry struct {
+	eggs      uint8
+	hatch     uint8
+	nextEggSt uint16
+}
+
+type r1907TurtleEggTable struct {
+	start   uint16
+	end     uint16
+	ok      bool
+	entries [12]r1907TurtleEggEntry
+}
+
+var r1907TurtleEggTableCached = sync.OnceValue(func() r1907TurtleEggTable {
+	r, ok := turtleEggRangeCached()
+	if !ok {
+		return r1907TurtleEggTable{}
+	}
+	out := r1907TurtleEggTable{start: r.Start, end: r.End, ok: true}
+	for i := 0; i < 12; i++ {
+		eggs := i/3 + 1
+		hatch := i % 3
+		nextEgg := world.AirBlock
+		if eggs > 1 {
+			nextEgg = r.Start + uint16((eggs-2)*3)
+		}
+		out.entries[i] = r1907TurtleEggEntry{
+			eggs:      uint8(eggs),
+			hatch:     uint8(hatch),
+			nextEggSt: nextEgg,
+		}
+	}
+	return out
+})
+
 // turtleEggStateInfo 返回 eggs（1–4）与 hatch（0–2）。
 func turtleEggStateInfo(state uint16) (eggs, hatch int, ok bool) {
 	if state == world.AirBlock {
 		return 0, 0, false
 	}
-	r, ok := turtleEggRangeCached()
-	if !ok || state < r.Start || state > r.End {
+	t := r1907TurtleEggTableCached()
+	if !t.ok || state < t.start || state > t.end {
 		return 0, 0, false
 	}
-	offset := int(state - r.Start)
-	return offset/3 + 1, offset % 3, true
+	e := t.entries[state-t.start]
+	return int(e.eggs), int(e.hatch), true
 }
 
 // turtleEggState 返回指定 eggs/hatch 的状态。
@@ -104,11 +139,11 @@ func turtleEggState(eggs, hatch int) (uint16, bool) {
 	if eggs < 1 || eggs > 4 || hatch < 0 || hatch > 2 {
 		return 0, false
 	}
-	r, ok := turtleEggRangeCached()
-	if !ok {
+	t := r1907TurtleEggTableCached()
+	if !t.ok {
 		return 0, false
 	}
-	return r.Start + uint16((eggs-1)*3+hatch), true
+	return t.start + uint16((eggs-1)*3+hatch), true
 }
 
 // turtleEggRandomTick 推进一次海龟蛋随机刻。返回是否发生了状态变化。
@@ -116,13 +151,12 @@ func (s *Server) turtleEggRandomTick(w *world.World, dim world.Dimension, x, y, 
 	if state == world.AirBlock {
 		return false
 	}
-	r, ok := turtleEggRangeCached()
-	if !ok || state < r.Start || state > r.End {
+	t := r1907TurtleEggTableCached()
+	if !t.ok || state < t.start || state > t.end {
 		return false
 	}
-	offset := int(state - r.Start)
-	eggs, hatch := offset/3+1, offset%3
-	if hatch < 2 {
+	e := t.entries[state-t.start]
+	if e.hatch < 2 {
 		next := state + 1
 		if !w.SetBlock(x, y, z, next) {
 			return false
@@ -134,8 +168,8 @@ func (s *Server) turtleEggRandomTick(w *world.World, dim world.Dimension, x, y, 
 	if s.mobsEnabled {
 		s.addBabyMob(dim, mobTurtle, float64(x)+0.5, float64(y), float64(z)+0.5)
 	}
-	if eggs > 1 {
-		next := r.Start + uint16((eggs-2)*3)
+	if e.eggs > 1 {
+		next := e.nextEggSt
 		if !w.SetBlock(x, y, z, next) {
 			return false
 		}

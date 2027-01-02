@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -33,6 +34,18 @@ func (s *Server) atThrownProjectileCap() bool {
 	return len(s.arrows) >= maxActiveThrownProjectiles
 }
 
+var (
+	r1906SnowballItemID = sync.OnceValues(func() (int32, error) {
+		return registry.ItemID("minecraft:snowball")
+	})
+	r1906EggItemID = sync.OnceValues(func() (int32, error) {
+		return registry.ItemID("minecraft:egg")
+	})
+	r1906ExperienceBottleItemID = sync.OnceValues(func() (int32, error) {
+		return registry.ItemID("minecraft:experience_bottle")
+	})
+)
+
 // throwThrownItem 投掷雪球或鸡蛋：沿视线方向生成投射物并消耗一个物品。
 // 命中结算见 tickArrows（鸡蛋孵化在 hatchEgg）。
 func (s *Server) throwThrownItem(player *session, slot int, stack item.Stack, egg bool) {
@@ -46,18 +59,19 @@ func (s *Server) throwThrownItem(player *session, slot int, stack item.Stack, eg
 		return
 	}
 	typeID := s.snowballTypeID
-	itemName := "minecraft:snowball"
 	damageName := "a snowball"
+	var (
+		itemID int32
+		err    error
+	)
 	if egg {
 		typeID = s.eggTypeID
-		itemName = "minecraft:egg"
 		damageName = "an egg"
+		itemID, err = r1906EggItemID()
+	} else {
+		itemID, err = r1906SnowballItemID()
 	}
-	if typeID == 0 {
-		return
-	}
-	itemID, err := registry.ItemID(itemName)
-	if err != nil {
+	if typeID == 0 || err != nil {
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
@@ -121,7 +135,7 @@ func (s *Server) throwExperienceBottle(player *session, slot int) {
 	if s.atThrownProjectileCap() {
 		return
 	}
-	itemID, err := registry.ItemID("minecraft:experience_bottle")
+	itemID, err := r1906ExperienceBottleItemID()
 	if err != nil {
 		return
 	}
@@ -129,11 +143,7 @@ func (s *Server) throwExperienceBottle(player *session, slot int) {
 	if !finitePose(x, y, z, yaw, pitch) {
 		return
 	}
-	yawRad := float64(yaw) * math.Pi / 180
-	pitchRad := float64(pitch) * math.Pi / 180
-	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
-	dirY := -math.Sin(pitchRad)
-	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
+	dirX, dirY, dirZ := r1308ThrowDirection(yaw, pitch)
 	spawnY := y + player.eyeHeight() - 0.1
 	vx, vy, vz := dirX*thrownItemSpeed, dirY*thrownItemSpeed, dirZ*thrownItemSpeed
 	if !finitePosition(x, spawnY, z) || !finitePosition(vx, vy, vz) {

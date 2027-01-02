@@ -50,11 +50,12 @@ func (s *Server) shulkerTeleportSomewhere(m *mob) bool {
 		if !ok || !isFiniteFloat64(groundY) || math.Abs(groundY-m.Y) > float64(shulkerTeleportRadius) {
 			continue
 		}
-		if _, validY := world.SectionIndex(int(math.Floor(groundY))); !validY {
+		groundFloorY := int(math.Floor(groundY))
+		if _, validY := world.SectionIndex(groundFloorY); !validY {
 			continue
 		}
 		// 传送到原地不算传送：保留真正的位置变化语义。
-		if x == originX && z == originZ && int(math.Floor(groundY)) == originY {
+		if x == originX && z == originZ && groundFloorY == originY {
 			continue
 		}
 		m.X, m.Y, m.Z = float64(x)+0.5, groundY, float64(z)+0.5

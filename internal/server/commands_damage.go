@@ -5,9 +5,7 @@
 package server
 
 import (
-	"fmt"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -22,11 +20,25 @@ import (
 // 无敌帧（与原版 hurt 流程保持一致的保守实现）。
 const maxCommandDamage = 1e6
 
+func r1910FormatDamageApplied(damage float32, targetName string) string {
+	var buf [128]byte
+	b := append(buf[:0], "Applied "...)
+	if isFiniteFloat32(damage) {
+		b = strconv.AppendFloat(b, float64(damage), 'f', 1, 32)
+	} else {
+		b = append(b, "0.0"...)
+	}
+	b = append(b, " damage to "...)
+	b = append(b, targetName...)
+	return string(b)
+}
+
 func (s *Server) handleDamageCommand(player *session, source commandSource, argument string) {
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [12]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/damage <目标> <伤害> [伤害类型] [at <x y z>|by <实体> [from <原因>]]"))
 		return
@@ -54,12 +66,14 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 		damageTypeID = id
 	}
 
+	var srcPosBuf [3]float64
 	var sourcePosition *[3]float64
 	var attacker *commandEntity
 	cause := ""
 	for index < len(fields) {
-		switch strings.ToLower(fields[index]) {
-		case "at":
+		clause := fields[index]
+		switch {
+		case r1910EqualFoldASCII(clause, "at"):
 			if index+3 >= len(fields) {
 				player.tryWrite(protocol.EncodeSystemChat("at 需要三个坐标"))
 				return
@@ -69,9 +83,10 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 				player.tryWrite(protocol.EncodeSystemChat("坐标无效"))
 				return
 			}
-			sourcePosition = &[3]float64{x, y, z}
+			srcPosBuf = [3]float64{x, y, z}
+			sourcePosition = &srcPosBuf
 			index += 4
-		case "by":
+		case r1910EqualFoldASCII(clause, "by"):
 			if index+1 >= len(fields) {
 				player.tryWrite(protocol.EncodeSystemChat("by 缺少实体"))
 				return
@@ -83,7 +98,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			}
 			attacker = &entities[0]
 			index += 2
-		case "from":
+		case r1910EqualFoldASCII(clause, "from"):
 			if index+1 >= len(fields) {
 				player.tryWrite(protocol.EncodeSystemChat("from 缺少来源"))
 				return
@@ -91,7 +106,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			cause = fields[index+1]
 			index += 2
 		default:
-			player.tryWrite(protocol.EncodeSystemChat("未知参数：" + fields[index]))
+			player.tryWrite(protocol.EncodeSystemChat("未知参数：" + clause))
 			return
 		}
 	}
@@ -106,6 +121,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 		return
 	}
 	applied := 0
+	var attackerPosBuf [3]float64
 	for _, target := range targets {
 		if target.kind != commandEntityPlayer && target.kind != commandEntityMob {
 			player.tryWrite(protocol.EncodeSystemChat(target.name + " 不是可伤害实体"))
@@ -117,7 +133,8 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 		if attacker != nil {
 			ax, ay, az, _, _ := attacker.position()
 			if position == nil && isFiniteFloat64(ax) && isFiniteFloat64(ay) && isFiniteFloat64(az) {
-				position = &[3]float64{ax, ay, az}
+				attackerPosBuf = [3]float64{ax, ay, az}
+				position = &attackerPosBuf
 			}
 			sourceMobID = attacker.id
 			if sourceName == "" {
@@ -135,8 +152,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			if s.damagePlayer(target.player, damage, sourceName, sourceMobID, damageTypeID, position) {
 				applied++
 				// 原版 commands.damage.success = "Applied %s damage to %s"。
-				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Applied %s damage to %s",
-					formatDamageAmount(damage), target.name)))
+				player.tryWrite(protocol.EncodeSystemChat(r1910FormatDamageApplied(damage, target.name)))
 			} else {
 				player.tryWrite(protocol.EncodeSystemChat(target.name + " 未受到伤害"))
 			}
@@ -160,8 +176,7 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 			continue
 		}
 		applied++
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Applied %s damage to %s",
-			formatDamageAmount(damage), target.name)))
+		player.tryWrite(protocol.EncodeSystemChat(r1910FormatDamageApplied(damage, target.name)))
 		for _, packet := range env.packets {
 			s.broadcastToNearby(env.dim, packet, env.x, env.z, s.playerSnapshot())
 		}
@@ -170,7 +185,11 @@ func (s *Server) handleDamageCommand(player *session, source commandSource, argu
 		}
 	}
 	if len(targets) > 1 && applied > 0 {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已对 %d 个目标造成伤害。", applied)))
+		var buf [64]byte
+		b := append(buf[:0], "已对 "...)
+		b = strconv.AppendInt(b, int64(applied), 10)
+		b = append(b, " 个目标造成伤害。"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	}
 }
 
@@ -184,10 +203,5 @@ func formatDamageAmount(amount float32) string {
 }
 
 func isDamageClause(value string) bool {
-	switch strings.ToLower(value) {
-	case "at", "by", "from":
-		return true
-	default:
-		return false
-	}
+	return r1910EqualFoldASCII(value, "at") || r1910EqualFoldASCII(value, "by") || r1910EqualFoldASCII(value, "from")
 }

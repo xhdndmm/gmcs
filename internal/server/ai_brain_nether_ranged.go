@@ -67,14 +67,16 @@ func blazeFightTick(ctx *aiContext) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
+	mx, my, mz := m.X, m.Y, m.Z
+	eyeY := my + mobEyeHeight
 	px, py, pz, _, _ := nearest.playerPosition()
 	nearestDist := ctx.senses.nearestDistance
 	stats := ctx.stats
-	clear := nearestDist <= 24 && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	clear := nearestDist <= 24 && attackPathClear(ctx.w, mx, eyeY, mz, px, py+mobEyeHeight, pz)
 	attempted, moved := false, false
 	switch {
 	case clear && nearestDist >= 4:
-		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+		m.Yaw = float32(math.Atan2(-(px-mx), pz-mz) * 180 / math.Pi)
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -82,7 +84,7 @@ func blazeFightTick(ctx *aiContext) {
 			m.ShootCooldown = skeletonShootCooldown
 			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
 				mobID: m.ID, dim: m.Dim, player: nearest,
-				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				x: mx, y: eyeY, z: mz,
 				targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
 				typeID: ctx.s.smallFireballTypeID, speed: 0.7, name: "a fireball",
 				flame: true, noDrop: true,
@@ -105,12 +107,14 @@ func ghastFightTick(ctx *aiContext) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
+	mx, my, mz := m.X, m.Y, m.Z
+	eyeY := my + mobEyeHeight
 	px, py, pz, _, _ := nearest.playerPosition()
 	nearestDist := ctx.senses.nearestDistance
 	stats := ctx.stats
 	attempted, moved := false, false
-	if nearestDist >= 8 && nearestDist <= 32 && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
-		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+	if nearestDist >= 8 && nearestDist <= 32 && attackPathClear(ctx.w, mx, eyeY, mz, px, py+mobEyeHeight, pz) {
+		m.Yaw = float32(math.Atan2(-(px-mx), pz-mz) * 180 / math.Pi)
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -118,7 +122,7 @@ func ghastFightTick(ctx *aiContext) {
 			m.ShootCooldown = skeletonShootCooldown
 			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
 				mobID: m.ID, dim: m.Dim, player: nearest,
-				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+				x: mx, y: eyeY, z: mz,
 				targetX: px, targetY: py + 1.0, targetZ: pz, damage: stats.damage,
 				typeID: ctx.s.largeFireballTypeID, speed: 0.4, name: "a fireball",
 				flame: true, noDrop: true, explode: true,

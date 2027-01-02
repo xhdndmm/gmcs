@@ -6,7 +6,6 @@ package server
 
 import (
 	"strconv"
-	"strings"
 	"time"
 
 	"gmcs/internal/protocol"
@@ -19,7 +18,8 @@ func (s *Server) handleTickCommand(player *session, argument string) {
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [4]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tick freeze|unfreeze|step [次数]|rate <1-10000>|query"))
 		return

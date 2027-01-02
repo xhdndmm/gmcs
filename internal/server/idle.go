@@ -44,7 +44,7 @@ func (s *Server) advanceIdleRelease(now time.Time) {
 	if s == nil {
 		return
 	}
-	s.idleReleaseMu.Lock()
+	// Fast path: check under idleMu first so noop ticks avoid idleReleaseMu contention.
 	s.idleMu.Lock()
 	if s.idleSince.IsZero() {
 		s.idleSince = now
@@ -56,6 +56,34 @@ func (s *Server) advanceIdleRelease(now time.Time) {
 		elapsed = time.Nanosecond
 	}
 	desired := s.idleStage
+	if s.idleStage1Delay > 0 && elapsed >= s.idleStage1Delay && desired < 1 {
+		desired = 1
+	}
+	if s.idleStage2Delay > 0 && elapsed >= s.idleStage2Delay && desired < 2 {
+		desired = 2
+	}
+	if s.idleStage3Delay > 0 && elapsed >= s.idleStage3Delay && desired < 3 {
+		desired = 3
+	}
+	if s.idleStage4Delay > 0 && elapsed >= s.idleStage4Delay && desired < 4 {
+		desired = 4
+	}
+	if desired <= s.idleStage {
+		s.idleMu.Unlock()
+		return
+	}
+	s.idleMu.Unlock()
+
+	s.idleReleaseMu.Lock()
+	s.idleMu.Lock()
+	if s.idleSince.IsZero() {
+		s.idleSince = now
+	}
+	elapsed = now.Sub(s.idleSince)
+	if elapsed < time.Nanosecond {
+		elapsed = time.Nanosecond
+	}
+	desired = s.idleStage
 	if s.idleStage1Delay > 0 && elapsed >= s.idleStage1Delay && desired < 1 {
 		desired = 1
 	}
@@ -261,8 +289,12 @@ func (s *Server) releaseIdleWorldDimensions(includeOverworld bool) {
 		dim   world.Dimension
 		world *world.World
 	}
+	var targetBuf [4]target
+	targets := targetBuf[:0]
 	s.worldMu.Lock()
-	targets := make([]target, 0, len(s.worlds))
+	if len(s.worlds) > len(targetBuf) {
+		targets = make([]target, 0, len(s.worlds))
+	}
 	for dim, gameWorld := range s.worlds {
 		if dim == world.DimensionOverworld && !includeOverworld {
 			continue

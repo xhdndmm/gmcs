@@ -70,9 +70,12 @@ func ParseLoginAcknowledged(packet []byte) error {
 }
 
 func EncodeSetCompression(threshold int32) []byte {
-	packet := make([]byte, 0, varIntLen(LoginPacketIDSetCompression)+varIntLen(threshold))
-	packet = AppendVarInt(packet, int32(LoginPacketIDSetCompression))
-	packet = AppendVarInt(packet, threshold)
+	if threshold >= 0 && threshold < 0x80 {
+		return []byte{LoginPacketIDSetCompression, byte(threshold)}
+	}
+	packet := make([]byte, varIntLen(LoginPacketIDSetCompression)+varIntLen(threshold))
+	off := r1501PutVarInt(packet, 0, LoginPacketIDSetCompression)
+	r1501PutVarInt(packet, off, threshold)
 	return packet
 }
 
@@ -94,29 +97,33 @@ func EncodeLoginSuccess(uuid [16]byte, username string) []byte {
 // 结构：UUID（16 字节二进制）、用户名（String）、属性列表
 // （每项：名称、值、可选签名）。
 func EncodeLoginSuccessWithProperties(uuid [16]byte, username string, properties []GameProfileProperty) []byte {
-	size := varIntLen(LoginPacketIDSuccess) + len(uuid) +
+	size := 1 + len(uuid) +
 		varIntLen(int32(len(username))) + len(username) +
 		varIntLen(int32(len(properties)))
-	for _, property := range properties {
+	for i := range properties {
+		property := &properties[i]
 		size += varIntLen(int32(len(property.Name))) + len(property.Name) +
 			varIntLen(int32(len(property.Value))) + len(property.Value) + 1
 		if property.Signed {
 			size += varIntLen(int32(len(property.Signature))) + len(property.Signature)
 		}
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(LoginPacketIDSuccess))
-	packet = append(packet, uuid[:]...)
-	packet = appendString(packet, username)
-	packet = AppendVarInt(packet, int32(len(properties)))
-	for _, property := range properties {
-		packet = appendString(packet, property.Name)
-		packet = appendString(packet, property.Value)
+	packet := make([]byte, size)
+	packet[0] = LoginPacketIDSuccess
+	off := 1 + copy(packet[1:], uuid[:])
+	off = r1501PutString(packet, off, username)
+	off = r1501PutVarInt(packet, off, int32(len(properties)))
+	for i := range properties {
+		property := &properties[i]
+		off = r1501PutString(packet, off, property.Name)
+		off = r1501PutString(packet, off, property.Value)
 		if property.Signed {
-			packet = append(packet, 0x01)
-			packet = appendString(packet, property.Signature)
+			packet[off] = 0x01
+			off++
+			off = r1501PutString(packet, off, property.Signature)
 		} else {
-			packet = append(packet, 0x00)
+			packet[off] = 0x00
+			off++
 		}
 	}
 	return packet
@@ -124,13 +131,13 @@ func EncodeLoginSuccessWithProperties(uuid [16]byte, username string, properties
 
 // EncodeLoginDisconnect 编码 Login Disconnect 包（登录阶段的踢出消息）。
 func EncodeLoginDisconnect(reason string) []byte {
-	reasonLen := len(reason)
-	if reasonLen > 0xFFFF {
-		reasonLen = 0xFFFF
+	if len(reason) > 0xFFFF {
+		reason = truncateUTF8(reason, 0xFFFF)
 	}
-	packet := make([]byte, 0, varIntLen(LoginPacketIDDisconnect)+1+2+reasonLen)
-	packet = AppendVarInt(packet, int32(LoginPacketIDDisconnect))
-	return AppendNBTString(packet, reason)
+	packet := make([]byte, 1+3+len(reason))
+	packet[0] = LoginPacketIDDisconnect
+	r1501PutNBTString(packet, 1, reason)
+	return packet
 }
 
 // OfflineUUID 按原版离线模式规则生成 UUID：MD5("OfflinePlayer:"+username)，并设置 v3 变体位。

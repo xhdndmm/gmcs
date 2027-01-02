@@ -57,7 +57,7 @@ func mojangPlayerKeySignaturePayload(profileUUID [16]byte, expireMillis int64, e
 // mojangPlayerKeySignatureDigest 计算 Mojang 玩家证书签名负载的 SHA-1 摘要，
 // 对常见 DER 公钥（≤488 字节，覆盖 RSA-2048）使用栈缓冲避免堆分配。
 func mojangPlayerKeySignatureDigest(profileUUID [16]byte, expireMillis int64, encodedKey []byte) [sha1.Size]byte {
-	var stackBuf [512]byte
+	var stackBuf [640]byte
 	total := 16 + 8 + len(encodedKey)
 	if total <= len(stackBuf) {
 		copy(stackBuf[0:16], profileUUID[:])

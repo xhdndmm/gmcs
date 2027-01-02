@@ -93,6 +93,12 @@ func wrapDegrees(degrees float32) float32 {
 	if degrees >= -180 && degrees < 180 {
 		return degrees
 	}
+	if degrees >= 180 && degrees < 540 {
+		return degrees - 360
+	}
+	if degrees >= -540 && degrees < -180 {
+		return degrees + 360
+	}
 	degrees = float32(math.Mod(float64(degrees), 360))
 	if degrees >= 180 {
 		degrees -= 360

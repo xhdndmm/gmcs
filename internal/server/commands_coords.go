@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/world"
 )
@@ -51,44 +50,63 @@ func parseCommandPositionFrom(source commandSource, xText, yText, zText string) 
 	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) || !isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
 		return 0, 0, 0, fmt.Errorf("命令来源坐标无效")
 	}
-	yawRad := float64(yaw) * math.Pi / 180
-	pitchRad := float64(pitch) * math.Pi / 180
-	forward := [3]float64{
-		-math.Sin(yawRad) * math.Cos(pitchRad),
-		-math.Sin(pitchRad),
-		math.Cos(yawRad) * math.Cos(pitchRad),
-	}
-	left := [3]float64{math.Cos(yawRad), 0, math.Sin(yawRad)}
-	up := [3]float64{
-		forward[1]*left[2] - forward[2]*left[1],
-		forward[2]*left[0] - forward[0]*left[2],
-		forward[0]*left[1] - forward[1]*left[0],
-	}
-	origin := [3]float64{px, py, pz}
-	result := origin
-	for index, text := range []string{xText, yText, zText} {
-		text = strings.TrimSpace(text)
+	var (
+		basisComputed bool
+		left          [3]float64
+		up            [3]float64
+		forward       [3]float64
+	)
+	texts := [3]string{xText, yText, zText}
+	result := [3]float64{px, py, pz}
+	for index, text := range texts {
+		text = r1910TrimSpace(text)
 		if text == "" {
 			return 0, 0, 0, fmt.Errorf("空坐标")
 		}
 		switch text[0] {
 		case '^':
-			value, err := parseCoordinateNumber(strings.TrimPrefix(text, "^"))
+			value, err := parseCoordinateNumber(text[1:])
 			if err != nil {
 				return 0, 0, 0, err
 			}
-			basis := [][3]float64{left, up, forward}[index]
+			if !basisComputed {
+				yawRad := float64(yaw) * math.Pi / 180
+				pitchRad := float64(pitch) * math.Pi / 180
+				sinYaw, cosYaw := math.Sincos(yawRad)
+				sinPitch, cosPitch := math.Sincos(pitchRad)
+				forward = [3]float64{
+					-sinYaw * cosPitch,
+					-sinPitch,
+					cosYaw * cosPitch,
+				}
+				left = [3]float64{cosYaw, 0, sinYaw}
+				up = [3]float64{
+					forward[1]*left[2] - forward[2]*left[1],
+					forward[2]*left[0] - forward[0]*left[2],
+					forward[0]*left[1] - forward[1]*left[0],
+				}
+				basisComputed = true
+			}
+			var basis [3]float64
+			switch index {
+			case 0:
+				basis = left
+			case 1:
+				basis = up
+			default:
+				basis = forward
+			}
 			result[0] += value * basis[0]
 			result[1] += value * basis[1]
 			result[2] += value * basis[2]
 		case '~':
-			value, err := parseCoordinateNumber(strings.TrimPrefix(text, "~"))
+			value, err := parseCoordinateNumber(text[1:])
 			if err != nil {
 				return 0, 0, 0, err
 			}
 			result[index] += value
 		default:
-			value, err := parseCoordinateNumber(text)
+			value, err := r1910ParseTrimmedCoordinateNumber(text)
 			if err != nil {
 				return 0, 0, 0, err
 			}
@@ -108,7 +126,10 @@ func parseCommandPositionFrom(source commandSource, xText, yText, zText string) 
 
 // parseCoordinateNumber 解析坐标数值；空字符串（裸 ~ / ^）按 0 处理。
 func parseCoordinateNumber(text string) (float64, error) {
-	text = strings.TrimSpace(text)
+	return r1910ParseTrimmedCoordinateNumber(r1910TrimSpace(text))
+}
+
+func r1910ParseTrimmedCoordinateNumber(text string) (float64, error) {
 	if text == "" {
 		return 0, nil
 	}

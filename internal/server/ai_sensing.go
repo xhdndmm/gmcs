@@ -58,6 +58,9 @@ type aiSenses struct {
 func mobTargetsFingerprint(targets []mobTargetPlayer) uint64 {
 	const offset64 = 1469598103934665603
 	const prime64 = 1099511628211
+	if len(targets) == 0 {
+		return offset64
+	}
 	h := uint64(offset64) ^ uint64(len(targets))
 	for i := range targets {
 		t := &targets[i]

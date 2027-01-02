@@ -7,7 +7,6 @@ package server
 import (
 	"math"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -49,7 +48,8 @@ const locateBiomeRadiusChunks = 32
 
 // handleLocateCommand 实现 /locate biome <群系> 与 /locate structure <结构>。
 func (s *Server) handleLocateCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [4]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) != 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/locate biome <群系>"))
 		return
@@ -74,31 +74,23 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 		return
 	}
 	px, pz := int(math.Floor(source.x)), int(math.Floor(source.z))
+	baseChunkX, baseChunkZ := px>>4, pz>>4
 	bestX, bestZ := 0, 0
-	bestDistance := math.Inf(1)
+	bestDistSq := int64(math.MaxInt64)
 	found := false
-	check := func(x, z int, id uint16) {
-		if int32(id) != targetID {
-			return
-		}
-		dx, dz := float64(x-px), float64(z-pz)
-		if distance := math.Hypot(dx, dz); distance < bestDistance {
-			bestDistance = distance
-			bestX, bestZ = x, z
-			found = true
-		}
-	}
 	const locateBiomeMaxChunkLoads = 64
 	chunkLoads := 0
+	targetBiome := uint16(targetID)
 	// 先检查脚下区块，再按区块环向外搜索；同一环内找最近列。
 	for radius := 0; radius <= locateBiomeRadiusChunks && !found; radius++ {
 		for cx := -radius; cx <= radius; cx++ {
+			absCX := absInt(cx)
 			for cz := -radius; cz <= radius; cz++ {
-				if max(absInt(cx), absInt(cz)) != radius {
+				if max(absCX, absInt(cz)) != radius {
 					continue
 				}
-				chunkX := int(math.Floor(float64(px)/16)) + cx
-				chunkZ := int(math.Floor(float64(pz)/16)) + cz
+				chunkX := baseChunkX + cx
+				chunkZ := baseChunkZ + cz
 				chunk := w.LoadedChunk(chunkX, chunkZ)
 				if chunk == nil {
 					if chunkLoads >= locateBiomeMaxChunkLoads {
@@ -112,12 +104,23 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 					}
 				}
 				grid := chunk.BiomeGrid()
+				chunkBaseX := chunkX * 16
+				chunkBaseZ := chunkZ * 16
 				for cellX := 0; cellX < 4; cellX++ {
+					x := chunkBaseX + cellX*4 + 2
+					dx := int64(x - px)
+					dxSq := dx * dx
 					for cellZ := 0; cellZ < 4; cellZ++ {
-						id := grid[cellZ*4+cellX]
-						x := chunkX*16 + cellX*4 + 2
-						z := chunkZ*16 + cellZ*4 + 2
-						check(x, z, id)
+						if grid[cellZ*4+cellX] != targetBiome {
+							continue
+						}
+						z := chunkBaseZ + cellZ*4 + 2
+						dz := int64(z - pz)
+						if distSq := dxSq + dz*dz; distSq < bestDistSq {
+							bestDistSq = distSq
+							bestX, bestZ = x, z
+							found = true
+						}
 					}
 				}
 			}
@@ -128,7 +131,7 @@ func (s *Server) handleLocateCommand(player *session, source commandSource, argu
 		return
 	}
 	y := w.SurfaceY(bestX, bestZ)
-	player.tryWrite(protocol.EncodeSystemChat(r1102FormatLocateFound(name, bestX, y, bestZ, bestDistance)))
+	player.tryWrite(protocol.EncodeSystemChat(r1102FormatLocateFound(name, bestX, y, bestZ, math.Sqrt(float64(bestDistSq)))))
 }
 
 // locateStructure 搜索 random_spread 结构集与 concentric_rings 要塞的最近

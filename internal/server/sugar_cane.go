@@ -27,12 +27,32 @@ var sugarCaneRangeCached = sync.OnceValues(func() (registry.BlockStateRange, boo
 	return r, true
 })
 
+type r1907SugarCaneInfo struct {
+	start        uint16
+	end          uint16
+	ok           bool
+	contiguous16 bool
+}
+
+var r1907SugarCaneInfoCached = sync.OnceValue(func() r1907SugarCaneInfo {
+	r, ok := sugarCaneRangeCached()
+	if !ok {
+		return r1907SugarCaneInfo{}
+	}
+	return r1907SugarCaneInfo{
+		start:        r.Start,
+		end:          r.End,
+		ok:           true,
+		contiguous16: r.End-r.Start == 15,
+	}
+})
+
 func isSugarCaneState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	r, ok := sugarCaneRangeCached()
-	return ok && state >= r.Start && state <= r.End
+	info := r1907SugarCaneInfoCached()
+	return info.ok && state >= info.start && state <= info.end
 }
 
 func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
@@ -51,10 +71,7 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 	}
 	for _, dir := range sugarCaneHorizDirs {
 		neighbor := w.BlockAtNoLoad(x+dir[0], y-1, z+dir[1])
-		if neighbor == world.AirBlock {
-			continue
-		}
-		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
+		if r1907IsWaterOrWaterlogged(neighbor) {
 			return true
 		}
 	}
@@ -64,13 +81,13 @@ func sugarCaneCanSurvive(w *world.World, x, y, z int) bool {
 // tickSugarCaneAt 实现甘蔗随机刻：最多三格高；age<15 时增加 age，
 // age=15 时在顶部长出新甘蔗并把当前 age 重置为 0（原版 SugarCaneBlock）。
 func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16) {
-	r, hasRange := sugarCaneRangeCached()
-	if !hasRange || state < r.Start || state > r.End {
+	info := r1907SugarCaneInfoCached()
+	if !info.ok || state < info.start || state > info.end {
 		return
 	}
 	var age int
-	if r.End-r.Start == 15 {
-		age = int(state - r.Start)
+	if info.contiguous16 {
+		age = int(state - info.start)
 	} else {
 		var ok bool
 		age, ok = registry.BlockStateAge(state)
@@ -81,7 +98,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 	height := 0
 	for y := key.y - 1; y >= key.y-3; y-- {
 		st := w.BlockAtNoLoad(key.x, y, key.z)
-		if st < r.Start || st > r.End {
+		if st < info.start || st > info.end {
 			break
 		}
 		height++
@@ -92,7 +109,7 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 	if age < 15 {
 		var next uint16
 		var ok bool
-		if r.End-r.Start == 15 {
+		if info.contiguous16 {
 			next, ok = state+1, true
 		} else {
 			next, ok = registry.BlockStateWithAge(state, age+1)
@@ -106,8 +123,8 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 	if w.BlockAtNoLoad(aboveX, aboveY, aboveZ) != world.AirBlock {
 		return
 	}
-	top := r.Start
-	if r.End-r.Start != 15 {
+	top := info.start
+	if !info.contiguous16 {
 		var ok bool
 		top, ok = registry.BlockStateWithAge(state, 0)
 		if !ok {
@@ -115,9 +132,9 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 		}
 	}
 	// 先放置新顶格，再重置当前 age；顺序不影响最终状态。
-	if w.SetBlock(aboveX, aboveY, aboveZ, r.Start) {
+	if w.SetBlock(aboveX, aboveY, aboveZ, info.start) {
 		s.registerCrop(key.dim, aboveX, aboveY, aboveZ)
-		s.broadcastBlockUpdate(key.dim, aboveX, aboveY, aboveZ, int32(r.Start))
+		s.broadcastBlockUpdate(key.dim, aboveX, aboveY, aboveZ, int32(info.start))
 	}
 	if w.SetBlock(key.x, key.y, key.z, top) {
 		s.broadcastBlockUpdate(key.dim, key.x, key.y, key.z, int32(top))
@@ -127,14 +144,14 @@ func (s *Server) tickSugarCaneAt(w *world.World, key containerKey, state uint16)
 // applySugarCaneBoneMeal 对甘蔗使用骨粉：最多补到三格高。原版
 // SugarCaneBlock 的 Bonemealable 分支会在顶部追加新甘蔗。
 func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
-	r, hasRange := sugarCaneRangeCached()
-	if !hasRange {
+	info := r1907SugarCaneInfoCached()
+	if !info.ok {
 		return false
 	}
 	height := 1
 	for y := pos[1] - 1; y >= pos[1]-2; y-- {
 		st := w.BlockAtNoLoad(pos[0], y, pos[2])
-		if st < r.Start || st > r.End {
+		if st < info.start || st > info.end {
 			break
 		}
 		height++
@@ -146,15 +163,15 @@ func (s *Server) applySugarCaneBoneMeal(w *world.World, dim world.Dimension, pos
 	if w.BlockAtNoLoad(aboveX, aboveY, aboveZ) != world.AirBlock {
 		return false
 	}
-	if !w.SetBlock(aboveX, aboveY, aboveZ, r.Start) {
+	if !w.SetBlock(aboveX, aboveY, aboveZ, info.start) {
 		return false
 	}
 	s.registerCrop(dim, aboveX, aboveY, aboveZ)
-	s.broadcastBlockUpdate(dim, aboveX, aboveY, aboveZ, int32(r.Start))
-	if r.End-r.Start == 15 {
-		if state >= r.Start && state <= r.End && state != r.Start {
-			if w.SetBlock(pos[0], pos[1], pos[2], r.Start) {
-				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(r.Start))
+	s.broadcastBlockUpdate(dim, aboveX, aboveY, aboveZ, int32(info.start))
+	if info.contiguous16 {
+		if state >= info.start && state <= info.end && state != info.start {
+			if w.SetBlock(pos[0], pos[1], pos[2], info.start) {
+				s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(info.start))
 			}
 		}
 	} else if age, ok := registry.BlockStateAge(state); ok && age != 0 {

@@ -109,8 +109,29 @@ func selectAITargetPlayer(ctx *aiContext, skipSource func(aiTargetSource) bool) 
 		senses.ownerTarget == nil && senses.ownerAttacker == nil {
 		return nil, 0
 	}
+	if skipSource == nil {
+		followRange := ctx.stats.followRange
+		if ctx.m.Kind == mobWolf {
+			if senses.ownerAttacker != nil && senses.ownerAttackerDistance <= followRange {
+				return senses.ownerAttacker, senses.ownerAttackerDistance
+			}
+			if senses.ownerTarget != nil && senses.ownerTargetDistance <= followRange {
+				return senses.ownerTarget, senses.ownerTargetDistance
+			}
+		}
+		if senses.attackerPlayer != nil && senses.attackerDistance <= followRange {
+			return senses.attackerPlayer, senses.attackerDistance
+		}
+		if senses.retained != nil && senses.retainedDistance <= followRange {
+			return senses.retained, senses.retainedDistance
+		}
+		if senses.nearest != nil {
+			return senses.nearest, senses.nearestDistance
+		}
+		return nil, 0
+	}
 	for _, source := range aiTargetPriority(ctx.m.Kind) {
-		if skipSource != nil && skipSource(source) {
+		if skipSource(source) {
 			continue
 		}
 		if player, distance := aiTargetSourceCandidate(ctx, source); player != nil {

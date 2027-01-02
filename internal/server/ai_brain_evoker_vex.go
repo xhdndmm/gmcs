@@ -65,16 +65,18 @@ func evokerFightTick(ctx *aiContext) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
+	mx, my, mz := m.X, m.Y, m.Z
+	nearestDist := ctx.senses.nearestDistance
 	px, py, pz, _, _ := nearest.playerPosition()
-	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) ||
+	if !isFiniteFloat64(mx) || !isFiniteFloat64(my) || !isFiniteFloat64(mz) ||
 		!isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) ||
-		!isFiniteFloat64(ctx.senses.nearestDistance) {
+		!isFiniteFloat64(nearestDist) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
-	clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	clear := attackPathClear(ctx.w, mx, my+mobEyeHeight, mz, px, py+mobEyeHeight, pz)
 	attempted, moved := false, false
-	if clear && ctx.senses.nearestDistance >= 2 && ctx.senses.nearestDistance <= 12 {
+	if clear && nearestDist >= 2 && nearestDist <= 12 {
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -88,7 +90,7 @@ func evokerFightTick(ctx *aiContext) {
 				})
 			} else {
 				ctx.q.fangs = append(ctx.q.fangs, pendingEvokerFang{
-					dim: m.Dim, x: m.X, y: m.Y, z: m.Z, target: nearest,
+					dim: m.Dim, x: mx, y: my, z: mz, target: nearest,
 					ownerID: m.ID, ownerName: mobKinds[m.Kind].name,
 				})
 			}
@@ -99,10 +101,14 @@ func evokerFightTick(ctx *aiContext) {
 		if m.SummonCooldown <= 0 {
 			m.SummonCooldown = 200
 			if ctx.s.evokerCanSummonVexLocked(m) {
+				dim := m.Dim
 				queuedVex := 0
-				for _, pending := range ctx.q.summons {
-					if pending.kind == mobVex && pending.dim == m.Dim {
+				for i := range ctx.q.summons {
+					if ctx.q.summons[i].kind == mobVex && ctx.q.summons[i].dim == dim {
 						queuedVex++
+						if queuedVex >= evokerVexCap {
+							break
+						}
 					}
 				}
 				toSummon := evokerSummonVexCount
@@ -111,7 +117,7 @@ func evokerFightTick(ctx *aiContext) {
 				}
 				for i := 0; i < toSummon; i++ {
 					ctx.q.summons = append(ctx.q.summons, pendingSummon{
-						dim: m.Dim, x: m.X, y: m.Y, z: m.Z, kind: mobVex,
+						dim: dim, x: mx, y: my, z: mz, kind: mobVex,
 					})
 				}
 			}
@@ -133,14 +139,16 @@ func vexFightTick(ctx *aiContext) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
+	mx, my, mz := m.X, m.Y, m.Z
+	nearestDist := ctx.senses.nearestDistance
 	px, py, pz, _, _ := nearest.playerPosition()
-	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) ||
+	if !isFiniteFloat64(mx) || !isFiniteFloat64(my) || !isFiniteFloat64(mz) ||
 		!isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) ||
-		!isFiniteFloat64(ctx.senses.nearestDistance) {
+		!isFiniteFloat64(nearestDist) {
 		finishBrainAction(ctx, false, false)
 		return
 	}
-	inRange := ctx.senses.nearestDistance <= 2.2 && math.Abs(py-m.Y) <= 2
+	inRange := nearestDist <= 2.2 && math.Abs(py-my) <= 2
 	if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 		m.AttackCooldown = mobAttackWindupTicks
 	}

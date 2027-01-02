@@ -25,8 +25,10 @@ func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *B
 	if r.structureCacheDir != "" {
 		runtime.SetStructureCacheDir(r.structureCacheDir)
 	}
-	var rigids []beardRigid
-	var pieces []beardBox
+	var rigidBuf [16]beardRigid
+	var pieceBuf [16]beardBox
+	rigids := rigidBuf[:0]
+	pieces := pieceBuf[:0]
 	minChunkX := chunkX*16 - beardKernelRadius
 	maxChunkX := chunkX*16 + 15 + beardKernelRadius
 	minChunkZ := chunkZ*16 - beardKernelRadius
@@ -91,36 +93,39 @@ func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *B
 		}
 	}
 
+	const spreadRadius = 8
+	minOriginX, maxOriginX := chunkX-spreadRadius, chunkX+spreadRadius
+	minOriginZ, maxOriginZ := chunkZ-spreadRadius, chunkZ+spreadRadius
+	seed := r.seed
 	for setIndex, set := range runtime.sets {
 		if len(set.Structures) == 0 {
 			continue
 		}
 		if set.PlacementType == "minecraft:concentric_rings" {
 			const radius = 24
-			for _, origin := range runtime.ringOriginsNear(r.seed, setIndex, set, biomes, chunkX, chunkZ, radius) {
-				addStart(runtime.cachedStart(r.seed, setIndex, origin[0], origin[1], biomes, r))
+			for _, origin := range runtime.ringOriginsNear(seed, setIndex, set, biomes, chunkX, chunkZ, radius) {
+				addStart(runtime.cachedStart(seed, setIndex, origin[0], origin[1], biomes, r))
 			}
 			continue
 		}
 		if set.Spacing <= 0 {
 			continue
 		}
-		const radius = 8
-		startCellX := floorDiv(chunkX-radius, set.Spacing)
-		endCellX := floorDiv(chunkX+radius, set.Spacing)
-		startCellZ := floorDiv(chunkZ-radius, set.Spacing)
-		endCellZ := floorDiv(chunkZ+radius, set.Spacing)
+		startCellX := floorDiv(minOriginX, set.Spacing)
+		endCellX := floorDiv(maxOriginX, set.Spacing)
+		startCellZ := floorDiv(minOriginZ, set.Spacing)
+		endCellZ := floorDiv(maxOriginZ, set.Spacing)
 		for cellX := startCellX; cellX <= endCellX; cellX++ {
 			for cellZ := startCellZ; cellZ <= endCellZ; cellZ++ {
-				originX, originZ := randomSpreadOrigin(r.seed, set, cellX, cellZ)
-				if !structureFrequencyAllows(r.seed, set, originX, originZ) {
+				originX, originZ := randomSpreadOrigin(seed, set, cellX, cellZ)
+				if !structureFrequencyAllows(seed, set, originX, originZ) {
 					continue
 				}
-				if originX < chunkX-radius || originX > chunkX+radius ||
-					originZ < chunkZ-radius || originZ > chunkZ+radius {
+				if originX < minOriginX || originX > maxOriginX ||
+					originZ < minOriginZ || originZ > maxOriginZ {
 					continue
 				}
-				addStart(runtime.cachedStart(r.seed, setIndex, originX, originZ, biomes, r))
+				addStart(runtime.cachedStart(seed, setIndex, originX, originZ, biomes, r))
 			}
 		}
 	}

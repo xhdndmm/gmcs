@@ -7,7 +7,26 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 )
+
+var r1904MobRaiderKindTable = sync.OnceValue(func() [mobKindCount]bool {
+	var table [mobKindCount]bool
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		table[kind] = mobRaiderKind(kind)
+	}
+	return table
+})
+
+func r1904EqualFoldJohnny(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	if s == "Johnny" || s == "johnny" {
+		return true
+	}
+	return strings.EqualFold(s, "Johnny")
+}
 
 // Phase 6.3：Vindicator Goal/Selector 迁移。
 //
@@ -100,7 +119,7 @@ func (g *goalVindicatorCore) step(ctx *aiContext) {
 }
 
 func isJohnnyVindicator(m *mob) bool {
-	return m != nil && m.Kind == mobVindicator && len(m.CustomName) == 6 && strings.EqualFold(m.CustomName, "Johnny")
+	return m != nil && m.Kind == mobVindicator && r1904EqualFoldJohnny(m.CustomName)
 }
 
 // johnnyPreyLocked 返回 Johnny 卫道士 followRange 内最近的非灾厄活体生物。
@@ -112,11 +131,16 @@ func (s *Server) johnnyPreyLocked(m *mob) *mob {
 	var best *mob
 	bestDistance := ctxFollowRange(m)
 	bestDistSq := bestDistance * bestDistance
+	raiderTable := r1904MobRaiderKindTable()
+	mx, mz, mDim := m.X, m.Z, m.Dim
 	for _, other := range s.mobs {
-		if other == nil || other == m || other.Dead || other.Dim != m.Dim || mobRaiderKind(other.Kind) {
+		if other == nil || other == m || other.Dead || other.Dim != mDim {
 			continue
 		}
-		dx, dz := other.X-m.X, other.Z-m.Z
+		if int(other.Kind) < len(raiderTable) && raiderTable[other.Kind] {
+			continue
+		}
+		dx, dz := other.X-mx, other.Z-mz
 		if math.Abs(dx) > bestDistance || math.Abs(dz) > bestDistance {
 			continue
 		}

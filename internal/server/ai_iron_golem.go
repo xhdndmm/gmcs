@@ -90,8 +90,9 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 	angle := float64(s.nextRandom()%6283185) / 1000000
 	const span = int(ironGolemPatrolRadius - ironGolemPatrolMinDistance)
 	radius := ironGolemPatrolMinDistance + float64(s.nextInt(span+1))
-	targetX := m.IronGolemPatrolX + math.Cos(angle)*radius
-	targetZ := m.IronGolemPatrolZ + math.Sin(angle)*radius
+	sinA, cosA := math.Sincos(angle)
+	targetX := m.IronGolemPatrolX + cosA*radius
+	targetZ := m.IronGolemPatrolZ + sinA*radius
 	if !s.insideBorder(targetX, targetZ) {
 		// 世界边界外：直接下一次重试，避免把铁傀儡引到边界外。
 		m.IronGolemPatrolWait = ironGolemPatrolWaitMinTicks

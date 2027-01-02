@@ -5,7 +5,6 @@
 package server
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,10 +59,13 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	if err != nil {
 		return nil, err
 	}
-	query := request.URL.Query()
-	query.Set("username", username)
-	query.Set("serverId", serverHash)
-	request.URL.RawQuery = query.Encode()
+	var qb strings.Builder
+	qb.Grow(len(username) + len(serverHash) + 20)
+	qb.WriteString("serverId=")
+	qb.WriteString(url.QueryEscape(serverHash))
+	qb.WriteString("&username=")
+	qb.WriteString(url.QueryEscape(username))
+	request.URL.RawQuery = qb.String()
 
 	client := http.Client{Timeout: maxSessionTimeout}
 	if s.httpClient != nil {
@@ -117,7 +119,11 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	if err != nil {
 		return nil, err
 	}
-	profile := &playerProfile{UUID: uuid, Name: payload.Name}
+	profile := &playerProfile{
+		UUID:       uuid,
+		Name:       payload.Name,
+		Properties: make([]protocol.GameProfileProperty, 0, len(payload.Properties)),
+	}
 	for _, property := range payload.Properties {
 		if len(property.Name) > maxSessionPropNameLen || len(property.Value) > maxSessionPropValueLen || len(property.Signature) > maxSessionPropSigLen {
 			return nil, fmt.Errorf("会话服务器返回超长属性：%q", property.Name)
@@ -132,26 +138,48 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	return profile, nil
 }
 
+func r1903HexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
 // parseUndashedUUID 解析 32 位十六进制 UUID 或标准 36 位带连字符 UUID（8-4-4-4-12）。
 func parseUndashedUUID(value string) ([16]byte, error) {
 	var uuid [16]byte
-	var compact string
+	var compact [32]byte
 	switch len(value) {
 	case 32:
-		if strings.ContainsRune(value, '-') {
+		if strings.IndexByte(value, '-') >= 0 {
 			return uuid, fmt.Errorf("无效的 UUID：%q", value)
 		}
-		compact = value
+		copy(compact[:], value)
 	case 36:
 		if value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
 			return uuid, fmt.Errorf("无效的 UUID：%q", value)
 		}
-		compact = value[:8] + value[9:13] + value[14:18] + value[19:23] + value[24:]
+		copy(compact[0:8], value[0:8])
+		copy(compact[8:12], value[9:13])
+		copy(compact[12:16], value[14:18])
+		copy(compact[16:20], value[19:23])
+		copy(compact[20:32], value[24:36])
 	default:
 		return uuid, fmt.Errorf("无效的 UUID：%q", value)
 	}
-	if _, err := hex.Decode(uuid[:], []byte(compact)); err != nil {
-		return uuid, fmt.Errorf("无效的 UUID：%q", value)
+	for i := 0; i < 16; i++ {
+		hi, ok1 := r1903HexNibble(compact[i*2])
+		lo, ok2 := r1903HexNibble(compact[i*2+1])
+		if !ok1 || !ok2 {
+			return [16]byte{}, fmt.Errorf("无效的 UUID：%q", value)
+		}
+		uuid[i] = (hi << 4) | lo
 	}
 	return uuid, nil
 }

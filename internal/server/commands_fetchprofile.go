@@ -38,7 +38,8 @@ type profileLookupResponse struct {
 // HTTP 客户端通过 s.httpClient 注入（测试使用 httptest 服务）；网络错误、
 // 404/204 与非法响应都会明确报错，不访问真实网络以外的地址。
 func (s *Server) handleFetchProfileCommand(player *session, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [2]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) != 1 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/fetchprofile <玩家名|UUID>"))
 		return
@@ -54,7 +55,7 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 		b := append(buf[:0], "档案："...)
 		b = append(b, name...)
 		b = append(b, "（UUID "...)
-		b = append(b, uuidString(uuid)...)
+		b = r1910AppendUUIDHex(b, uuid)
 		b = append(b, "）"...)
 		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
@@ -72,7 +73,7 @@ func (s *Server) handleFetchProfileCommand(player *session, argument string) {
 	b := append(buf[:0], "档案："...)
 	b = append(b, name...)
 	b = append(b, "（UUID "...)
-	b = append(b, uuidString(uuid)...)
+	b = r1910AppendUUIDHex(b, uuid)
 	b = append(b, "）"...)
 	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
@@ -95,8 +96,15 @@ func (s *Server) fetchProfileByName(name string) (string, [16]byte, error) {
 	if !isValidMinecraftProfileName(name) {
 		return "", uuid, fmt.Errorf("无效的玩家名：%s", name)
 	}
-	endpoint := s.profileAPIBase() + "/users/profiles/minecraft/" + url.PathEscape(name)
-	response, err := s.fetchProfileLookup(endpoint)
+	// isValidMinecraftProfileName only allows [a-zA-Z0-9_], all URL-unreserved.
+	const path = "/users/profiles/minecraft/"
+	base := s.profileAPIBase()
+	var b strings.Builder
+	b.Grow(len(base) + len(path) + len(name))
+	b.WriteString(base)
+	b.WriteString(path)
+	b.WriteString(name)
+	response, err := s.fetchProfileLookup(b.String())
 	if err != nil {
 		return "", uuid, err
 	}
@@ -203,13 +211,13 @@ func (s *Server) fetchProfileLookup(endpoint string) (profileLookupResponse, err
 }
 
 func (s *Server) profileAPIBase() string {
-	base := strings.TrimSuffix(strings.TrimSpace(s.profileAPIURL), "/")
+	base := r1910TrimSuffixSlash(r1910TrimSpace(s.profileAPIURL))
 	if base != "" {
 		return base
 	}
 	// 测试/私有认证服务通常让档案查询与会话服务共用基地址；默认配置仍
 	// 使用 Mojang 的 api.mojang.com。
-	session := strings.TrimSuffix(strings.TrimSpace(s.config.SessionServerURL), "/")
+	session := r1910TrimSuffixSlash(r1910TrimSpace(s.config.SessionServerURL))
 	if session != "" && session != "https://sessionserver.mojang.com" {
 		return session
 	}
@@ -217,7 +225,7 @@ func (s *Server) profileAPIBase() string {
 }
 
 func (s *Server) sessionServerBase() string {
-	base := strings.TrimSuffix(strings.TrimSpace(s.config.SessionServerURL), "/")
+	base := r1910TrimSuffixSlash(r1910TrimSpace(s.config.SessionServerURL))
 	if base == "" {
 		return "https://sessionserver.mojang.com"
 	}

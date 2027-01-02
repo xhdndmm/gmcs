@@ -33,6 +33,32 @@ const (
 	MaxCookiePayloadSize = 5120
 )
 
+var r1901ValidNamespaceByte = [256]bool{
+	'-': true, '.': true,
+	'0': true, '1': true, '2': true, '3': true, '4': true,
+	'5': true, '6': true, '7': true, '8': true, '9': true,
+	'_': true,
+	'a': true, 'b': true, 'c': true, 'd': true, 'e': true,
+	'f': true, 'g': true, 'h': true, 'i': true, 'j': true,
+	'k': true, 'l': true, 'm': true, 'n': true, 'o': true,
+	'p': true, 'q': true, 'r': true, 's': true, 't': true,
+	'u': true, 'v': true, 'w': true, 'x': true, 'y': true,
+	'z': true,
+}
+
+var r1901ValidPathByte = [256]bool{
+	'-': true, '.': true, '/': true,
+	'0': true, '1': true, '2': true, '3': true, '4': true,
+	'5': true, '6': true, '7': true, '8': true, '9': true,
+	'_': true,
+	'a': true, 'b': true, 'c': true, 'd': true, 'e': true,
+	'f': true, 'g': true, 'h': true, 'i': true, 'j': true,
+	'k': true, 'l': true, 'm': true, 'n': true, 'o': true,
+	'p': true, 'q': true, 'r': true, 's': true, 't': true,
+	'u': true, 'v': true, 'w': true, 'x': true, 'y': true,
+	'z': true,
+}
+
 // ValidIdentifier 报告 value 是否符合原版 Identifier（资源位置）语法：
 // 省略命名空间时按 minecraft 处理；命名空间只允许 [a-z0-9._-]，
 // 路径只允许 [a-z0-9/._-] 且不能为空。Identifier.STREAM_CODEC 读取的
@@ -41,32 +67,62 @@ func ValidIdentifier(value string) bool {
 	if value == "" || len(value) > MaxIdentifierLength {
 		return false
 	}
-	namespace, path := "minecraft", value
-	if index := strings.IndexByte(value, ':'); index >= 0 {
-		namespace, path = value[:index], value[index+1:]
+	index := strings.IndexByte(value, ':')
+	if index < 0 {
+		for i := 0; i < len(value); i++ {
+			if !r1901ValidPathByte[value[i]] {
+				return false
+			}
+		}
+		return true
 	}
-	if namespace == "" || path == "" {
+	if index == 0 || index == len(value)-1 {
 		return false
 	}
-	for i := 0; i < len(namespace); i++ {
-		if !validIdentifierNamespaceByte(namespace[i]) {
+	for i := 0; i < index; i++ {
+		if !r1901ValidNamespaceByte[value[i]] {
 			return false
 		}
 	}
-	for i := 0; i < len(path); i++ {
-		if !validIdentifierPathByte(path[i]) {
+	for i := index + 1; i < len(value); i++ {
+		if !r1901ValidPathByte[value[i]] {
 			return false
 		}
 	}
 	return true
 }
 
-func validIdentifierNamespaceByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
-}
-
-func validIdentifierPathByte(c byte) bool {
-	return validIdentifierNamespaceByte(c) || c == '/'
+func r1901ValidIdentifierBytes(value []byte) bool {
+	if len(value) == 0 || len(value) > MaxIdentifierLength {
+		return false
+	}
+	index := -1
+	for i, c := range value {
+		if c == ':' {
+			index = i
+			break
+		}
+		if !r1901ValidPathByte[c] {
+			return false
+		}
+	}
+	if index < 0 {
+		return true
+	}
+	if index == 0 || index == len(value)-1 {
+		return false
+	}
+	for i := 0; i < index; i++ {
+		if !r1901ValidNamespaceByte[value[i]] {
+			return false
+		}
+	}
+	for i := index + 1; i < len(value); i++ {
+		if !r1901ValidPathByte[value[i]] {
+			return false
+		}
+	}
+	return true
 }
 
 // EncodeCookieRequest 编码 Play 阶段的 Cookie Request 包：
@@ -83,9 +139,10 @@ func EncodeConfigurationCookieRequest(key string) []byte {
 
 func encodeCookieRequest(packetID int32, key string) []byte {
 	size := varIntLen(packetID) + varIntLen(int32(len(key))) + len(key)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, packetID)
-	return AppendString(packet, key)
+	packet := make([]byte, size)
+	off := r1501PutVarInt(packet, 0, packetID)
+	r1501PutString(packet, off, key)
+	return packet
 }
 
 // CookieResponse 是 Cookie Response（serverbound）的解析结果。
@@ -108,12 +165,19 @@ func ParseCookieResponse(packet []byte) (CookieResponse, error) {
 		(packetID != ConfigServerboundPacketIDCookieResponse && packetID != PlayServerboundPacketIDCookieResponse) {
 		return response, fmt.Errorf("invalid cookie response packet")
 	}
-	if response.Key, offset, err = readStringAt(packet, offset); err != nil {
+	keyLen, keySize, err := decodeVarIntAt(packet, offset)
+	if err != nil {
 		return response, fmt.Errorf("cookie response key: %w", err)
 	}
-	if !ValidIdentifier(response.Key) {
-		return response, fmt.Errorf("invalid cookie key %q", response.Key)
+	if keyLen < 0 || int(keyLen) > len(packet)-keySize {
+		return response, fmt.Errorf("cookie response key: string length out of range")
 	}
+	keyBytes := packet[keySize : keySize+int(keyLen)]
+	if !r1901ValidIdentifierBytes(keyBytes) {
+		return response, fmt.Errorf("invalid cookie key %q", string(keyBytes))
+	}
+	response.Key = string(keyBytes)
+	offset = keySize + int(keyLen)
 	if offset >= len(packet) {
 		return response, fmt.Errorf("cookie response missing payload flag")
 	}

@@ -103,24 +103,41 @@ var customStatEntries = []struct {
 	{CustomStatRaidWin, "minecraft:raid_win"},
 }
 
+var (
+	r1901CustomStatIDByName = func() map[string]int32 {
+		m := make(map[string]int32, len(customStatEntries))
+		for _, entry := range customStatEntries {
+			m[entry.name] = entry.id
+		}
+		return m
+	}()
+	r1901CustomStatNameByID = func() [CustomStatRaidWin + 1]string {
+		var tbl [CustomStatRaidWin + 1]string
+		for _, entry := range customStatEntries {
+			if entry.id >= 0 && int(entry.id) < len(tbl) {
+				tbl[entry.id] = entry.name
+			}
+		}
+		return tbl
+	}()
+)
+
 // CustomStatID 返回自定义统计资源位置对应的 minecraft:custom_stat 注册表 ID。
 func CustomStatID(name string) (int32, bool) {
-	for _, entry := range customStatEntries {
-		if entry.name == name {
-			return entry.id, true
-		}
-	}
-	return 0, false
+	id, ok := r1901CustomStatIDByName[name]
+	return id, ok
 }
 
 // CustomStatName 返回 minecraft:custom_stat 注册表 ID 对应的资源位置。
 func CustomStatName(id int32) (string, bool) {
-	for _, entry := range customStatEntries {
-		if entry.id == id {
-			return entry.name, true
-		}
+	if uint32(id) >= uint32(len(r1901CustomStatNameByID)) {
+		return "", false
 	}
-	return "", false
+	name := r1901CustomStatNameByID[id]
+	if name == "" {
+		return "", false
+	}
+	return name, true
 }
 
 // StatisticEntry 是 Award Statistics 的一个条目。
@@ -136,17 +153,19 @@ type StatisticEntry struct {
 // EncodeAwardStatistics 编码 Award Statistics（0x03）包。entries 为空时
 // 写入 count=0 的空表（对客户端无副作用，仅作为请求的应答）。
 func EncodeAwardStatistics(entries []StatisticEntry) []byte {
-	size := varIntLen(PlayPacketIDAwardStatistics) + varIntLen(int32(len(entries)))
-	for _, entry := range entries {
+	size := 1 + varIntLen(int32(len(entries)))
+	for i := range entries {
+		entry := &entries[i]
 		size += varIntLen(entry.Category) + varIntLen(entry.Stat) + varIntLen(entry.Value)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, PlayPacketIDAwardStatistics)
-	packet = AppendVarInt(packet, int32(len(entries)))
-	for _, entry := range entries {
-		packet = AppendVarInt(packet, entry.Category)
-		packet = AppendVarInt(packet, entry.Stat)
-		packet = AppendVarInt(packet, entry.Value)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDAwardStatistics
+	off := r1501PutVarInt(packet, 1, int32(len(entries)))
+	for i := range entries {
+		entry := &entries[i]
+		off = r1501PutVarInt(packet, off, entry.Category)
+		off = r1501PutVarInt(packet, off, entry.Stat)
+		off = r1501PutVarInt(packet, off, entry.Value)
 	}
 	return packet
 }
