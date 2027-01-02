@@ -149,6 +149,27 @@ var (
 	slimeBlockStateMax    uint16
 	slimeBlockStateValid  bool
 	canGlideThroughTable  [65536]bool
+
+	r2204StalagmiteTipLUT = sync.OnceValue(func() *[65536]bool {
+		var lut [65536]bool
+		for st := 0; st < len(lut); st++ {
+			p, ok := pointedDripstonePropertiesOf(uint16(st))
+			if ok && !p.stalactite && p.thickness == pointedDripstoneThicknessTip {
+				lut[st] = true
+			}
+		}
+		return &lut
+	})
+
+	r2204SoulSpeedBlockLUT = sync.OnceValue(func() *[65536]bool {
+		var lut [65536]bool
+		for st := 0; st < len(lut); st++ {
+			if registry.BlockTagContains("minecraft:soul_speed_blocks", uint16(st)) {
+				lut[st] = true
+			}
+		}
+		return &lut
+	})
 )
 
 func initPhysicsBlockCache() {
@@ -268,8 +289,7 @@ const (
 // isStalagmiteTip 报告方块状态是否为会加成摔落伤害的石笋尖：
 // pointed_dripstone、vertical_direction=up、thickness=tip。
 func isStalagmiteTip(state uint16) bool {
-	p, ok := pointedDripstonePropertiesOf(state)
-	return ok && !p.stalactite && p.thickness == pointedDripstoneThicknessTip
+	return r2204StalagmiteTipLUT()[state]
 }
 
 // stalagmiteTipBelow 返回玩家脚底容差内的石笋尖顶面高度与方块状态。
@@ -331,7 +351,7 @@ func (s *session) soulSpeedLevelOn(w *world.World, x, y, z float64) int32 {
 	}
 	// 原版 getBlockStateOn：取脚底支撑面方块（脚底 0.1 格以内的碰撞面）。
 	_, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
-	if !ok || !registry.BlockTagContains("minecraft:soul_speed_blocks", surface) {
+	if !ok || !r2204SoulSpeedBlockLUT()[surface] {
 		return 0
 	}
 	return level
@@ -450,6 +470,8 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 		return false
 	}
 	box := playerBox(x, y, z)
+	minTop := box.MinY - entityLandingGap
+	maxTop := box.MinY + entityLandingGap
 	dim := s.dimensionID()
 	// 其他玩家的位置用 stateMu 保护，先在 entityMu 之外取好碰撞盒，避免
 	// 锁嵌套（entityMu 下再读玩家状态）。
@@ -461,6 +483,9 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()
+		if top := oy + 1.8; top < minTop || top > maxTop {
+			continue
+		}
 		if feetOnEntityTop(box, playerBox(ox, oy, oz)) {
 			return true
 		}
@@ -471,7 +496,11 @@ func (s *session) landedOnEntity(x, y, z float64) bool {
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
 		}
-		if feetOnEntityTop(box, mobBox(m.X, m.Y, m.Z)) {
+		if top := m.Y + 1.95; top < minTop || top > maxTop {
+			continue
+		}
+		if box.MinX < m.X+0.3 && box.MaxX > m.X-0.3 &&
+			box.MinZ < m.Z+0.3 && box.MaxZ > m.Z-0.3 {
 			return true
 		}
 	}
@@ -1096,8 +1125,8 @@ func (s *Server) frostWalkerFreezableAt(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	info, ok := fluidInfoOf(w.BlockAtNoLoad(x, y, z))
-	if !ok || info.name != waterBlockName || !info.source {
+	waterSrc, ok := waterSourceState()
+	if !ok || w.BlockAtNoLoad(x, y, z) != waterSrc {
 		return false
 	}
 	above := w.BlockAtNoLoad(x, y+1, z)
@@ -1121,11 +1150,18 @@ func (s *Server) freezeFrostWalkerWater(player *session, w *world.World, x, y, z
 	if !ok {
 		return 0
 	}
+	waterSrc, ok := waterSourceState()
+	if !ok {
+		return 0
+	}
 	radius := frostWalkerRadius(level)
 	if radius <= 0 {
 		return 0
 	}
 	iceY := int(math.Floor(y)) - 1
+	if _, ok := world.SectionIndex(iceY); !ok {
+		return 0
+	}
 	baseX, baseZ := int(math.Floor(x)), int(math.Floor(z))
 	limit := float64(radius) * float64(radius)
 	dy3 := float64(iceY) + 0.5 - y
@@ -1142,7 +1178,11 @@ func (s *Server) freezeFrostWalkerWater(player *session, w *world.World, x, y, z
 			if dx3Sq+dz3*dz3 >= limit {
 				continue
 			}
-			if !s.frostWalkerFreezableAt(w, cellX, iceY, cellZ) {
+			if w.BlockAtNoLoad(cellX, iceY, cellZ) != waterSrc {
+				continue
+			}
+			above := w.BlockAtNoLoad(cellX, iceY+1, cellZ)
+			if above != world.AirBlock || registry.IsWaterloggedState(above) {
 				continue
 			}
 			if !w.SetBlock(cellX, iceY, cellZ, ice) {

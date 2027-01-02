@@ -55,14 +55,23 @@ type Box struct {
 	MaxX, MaxY, MaxZ float64
 }
 
+// inv16 is 1/16, exact in IEEE 754 float64 because 16 is a power of 2.
+const inv16 = 1.0 / 16.0
+
+func isFullCube(shapes []registry.ShapeBox) bool {
+	return len(shapes) == 1 &&
+		shapes[0].X1 == 0 && shapes[0].Y1 == 0 && shapes[0].Z1 == 0 &&
+		shapes[0].X2 == 16 && shapes[0].Y2 == 16 && shapes[0].Z2 == 16
+}
+
 // shapeOverlaps 报告碰撞盒与方块 (bx, by, bz) 处的形状盒是否相交（相触不算）。
 func (b Box) shapeOverlaps(bx, by, bz int, s registry.ShapeBox) bool {
-	sx1 := float64(bx) + float64(s.X1)/16
-	sy1 := float64(by) + float64(s.Y1)/16
-	sz1 := float64(bz) + float64(s.Z1)/16
-	sx2 := float64(bx) + float64(s.X2)/16
-	sy2 := float64(by) + float64(s.Y2)/16
-	sz2 := float64(bz) + float64(s.Z2)/16
+	sx1 := float64(bx) + float64(s.X1)*inv16
+	sy1 := float64(by) + float64(s.Y1)*inv16
+	sz1 := float64(bz) + float64(s.Z1)*inv16
+	sx2 := float64(bx) + float64(s.X2)*inv16
+	sy2 := float64(by) + float64(s.Y2)*inv16
+	sz2 := float64(bz) + float64(s.Z2)*inv16
 	return b.MinX < sx2 && b.MaxX > sx1 &&
 		b.MinY < sy2 && b.MaxY > sy1 &&
 		b.MinZ < sz2 && b.MaxZ > sz1
@@ -169,6 +178,15 @@ func (w *World) Collides(b Box) bool {
 					if ly2 >= SectionSize {
 						ly2 = SectionSize - 1
 					}
+					if isFullCube(shapes) {
+						if b.MinX < float64(baseX+localX2+1) && b.MaxX > float64(baseX+localX1) &&
+							b.MinY < float64(secBaseY+ly2+1) && b.MaxY > float64(secBaseY+ly1) &&
+							b.MinZ < float64(baseZ+localZ2+1) && b.MaxZ > float64(baseZ+localZ1) {
+							chunk.mu.RUnlock()
+							return true
+						}
+						continue
+					}
 					for ly := ly1; ly <= ly2; ly++ {
 						by := secBaseY + ly
 						for lz := localZ1; lz <= localZ2; lz++ {
@@ -199,11 +217,14 @@ func (w *World) Collides(b Box) bool {
 				mask := uint64(1)<<uint(bits) - 1
 				lastState := AirBlock
 				var lastShapes []registry.ShapeBox
+				lastFull := false
 				for ly := ly1; ly <= ly2; ly++ {
 					by := secBaseY + ly
+					byFullHit := b.MinY < float64(by+1) && b.MaxY > float64(by)
 					yOff := ly << 8
 					for lz := localZ1; lz <= localZ2; lz++ {
 						bz := baseZ + lz
+						bzFullHit := byFullHit && b.MinZ < float64(bz+1) && b.MaxZ > float64(bz)
 						pos := (yOff | (lz << 4) | localX1) * bits
 						for lx := localX1; lx <= localX2; lx++ {
 							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
@@ -220,6 +241,14 @@ func (w *World) Collides(b Box) bool {
 							if state != lastState {
 								lastState = state
 								lastShapes = registry.BlockStateShape(state)
+								lastFull = isFullCube(lastShapes)
+							}
+							if lastFull {
+								if bzFullHit && b.MinX < float64(baseX+lx+1) && b.MaxX > float64(baseX+lx) {
+									chunk.mu.RUnlock()
+									return true
+								}
+								continue
 							}
 							for _, sh := range lastShapes {
 								if b.shapeOverlaps(baseX+lx, by, bz, sh) {
@@ -334,6 +363,85 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 					if ly2 >= SectionSize {
 						ly2 = SectionSize - 1
 					}
+					if isFullCube(shapes) {
+						bx1, bx2 := float64(baseX+localX1), float64(baseX+localX2+1)
+						by1, by2 := float64(secBaseY+ly1), float64(secBaseY+ly2+1)
+						bz1, bz2 := float64(baseZ+localZ1), float64(baseZ+localZ2+1)
+						switch axis {
+						case 0:
+							if delta > 0 && b.MaxX <= bx1 {
+								if b.MinY < by2 && b.MaxY > by1 && b.MinZ < bz2 && b.MaxZ > bz1 {
+									if limit := bx1 - b.MaxX; limit < delta && limit >= 0 {
+										delta = limit
+										if delta == 0 {
+											chunk.mu.RUnlock()
+											return 0
+										}
+									}
+								}
+								continue
+							} else if delta < 0 && b.MinX >= bx2 {
+								if b.MinY < by2 && b.MaxY > by1 && b.MinZ < bz2 && b.MaxZ > bz1 {
+									if limit := bx2 - b.MinX; limit > delta && limit <= 0 {
+										delta = limit
+										if delta == 0 {
+											chunk.mu.RUnlock()
+											return 0
+										}
+									}
+								}
+								continue
+							}
+						case 1:
+							if delta > 0 && b.MaxY <= by1 {
+								if b.MinX < bx2 && b.MaxX > bx1 && b.MinZ < bz2 && b.MaxZ > bz1 {
+									if limit := by1 - b.MaxY; limit < delta && limit >= 0 {
+										delta = limit
+										if delta == 0 {
+											chunk.mu.RUnlock()
+											return 0
+										}
+									}
+								}
+								continue
+							} else if delta < 0 && b.MinY >= by2 {
+								if b.MinX < bx2 && b.MaxX > bx1 && b.MinZ < bz2 && b.MaxZ > bz1 {
+									if limit := by2 - b.MinY; limit > delta && limit <= 0 {
+										delta = limit
+										if delta == 0 {
+											chunk.mu.RUnlock()
+											return 0
+										}
+									}
+								}
+								continue
+							}
+						case 2:
+							if delta > 0 && b.MaxZ <= bz1 {
+								if b.MinX < bx2 && b.MaxX > bx1 && b.MinY < by2 && b.MaxY > by1 {
+									if limit := bz1 - b.MaxZ; limit < delta && limit >= 0 {
+										delta = limit
+										if delta == 0 {
+											chunk.mu.RUnlock()
+											return 0
+										}
+									}
+								}
+								continue
+							} else if delta < 0 && b.MinZ >= bz2 {
+								if b.MinX < bx2 && b.MaxX > bx1 && b.MinY < by2 && b.MaxY > by1 {
+									if limit := bz2 - b.MinZ; limit > delta && limit <= 0 {
+										delta = limit
+										if delta == 0 {
+											chunk.mu.RUnlock()
+											return 0
+										}
+									}
+								}
+								continue
+							}
+						}
+					}
 					for ly := ly1; ly <= ly2; ly++ {
 						by := secBaseY + ly
 						for lz := localZ1; lz <= localZ2; lz++ {
@@ -365,11 +473,16 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 				mask := uint64(1)<<uint(bits) - 1
 				lastState := AirBlock
 				var lastShapes []registry.ShapeBox
+				lastFull := false
 				for ly := ly1; ly <= ly2; ly++ {
 					by := secBaseY + ly
+					fby := float64(by)
+					yFullHit := axis == 1 || (b.MinY < fby+1 && b.MaxY > fby)
 					yOff := ly << 8
 					for lz := localZ1; lz <= localZ2; lz++ {
 						bz := baseZ + lz
+						fbz := float64(bz)
+						yzFullHit := yFullHit && (axis == 2 || (b.MinZ < fbz+1 && b.MaxZ > fbz))
 						pos := (yOff | (lz << 4) | localX1) * bits
 						for lx := localX1; lx <= localX2; lx++ {
 							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
@@ -386,6 +499,50 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 							if state != lastState {
 								lastState = state
 								lastShapes = registry.BlockStateShape(state)
+								lastFull = isFullCube(lastShapes)
+							}
+							if lastFull {
+								if !yzFullHit {
+									continue
+								}
+								fbx := float64(baseX + lx)
+								switch axis {
+								case 0:
+									if delta > 0 {
+										if limit := fbx - b.MaxX; limit < delta && limit >= 0 {
+											delta = limit
+										}
+									} else if limit := fbx + 1 - b.MinX; limit > delta && limit <= 0 {
+										delta = limit
+									}
+								case 1:
+									if b.MinX >= fbx+1 || b.MaxX <= fbx {
+										continue
+									}
+									if delta > 0 {
+										if limit := fby - b.MaxY; limit < delta && limit >= 0 {
+											delta = limit
+										}
+									} else if limit := fby + 1 - b.MinY; limit > delta && limit <= 0 {
+										delta = limit
+									}
+								case 2:
+									if b.MinX >= fbx+1 || b.MaxX <= fbx {
+										continue
+									}
+									if delta > 0 {
+										if limit := fbz - b.MaxZ; limit < delta && limit >= 0 {
+											delta = limit
+										}
+									} else if limit := fbz + 1 - b.MinZ; limit > delta && limit <= 0 {
+										delta = limit
+									}
+								}
+								if delta == 0 {
+									chunk.mu.RUnlock()
+									return 0
+								}
+								continue
 							}
 							for _, sh := range lastShapes {
 								delta = clipAgainst(b, axis, delta, baseX+lx, by, bz, sh)
@@ -406,12 +563,12 @@ func (w *World) ClipMove(b Box, axis int, delta float64) float64 {
 
 // clipAgainst 用单个形状盒裁剪沿 axis 的位移。
 func clipAgainst(b Box, axis int, delta float64, bx, by, bz int, s registry.ShapeBox) float64 {
-	sx1 := float64(bx) + float64(s.X1)/16
-	sy1 := float64(by) + float64(s.Y1)/16
-	sz1 := float64(bz) + float64(s.Z1)/16
-	sx2 := float64(bx) + float64(s.X2)/16
-	sy2 := float64(by) + float64(s.Y2)/16
-	sz2 := float64(bz) + float64(s.Z2)/16
+	sx1 := float64(bx) + float64(s.X1)*inv16
+	sy1 := float64(by) + float64(s.Y1)*inv16
+	sz1 := float64(bz) + float64(s.Z1)*inv16
+	sx2 := float64(bx) + float64(s.X2)*inv16
+	sy2 := float64(by) + float64(s.Y2)*inv16
+	sz2 := float64(bz) + float64(s.Z2)*inv16
 	// 非移动轴必须严格相交（相触可沿面滑动）。
 	switch axis {
 	case 0:
@@ -483,35 +640,8 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 	best, bestState, found := 0.0, uint16(0), false
 	lastState := AirBlock
 	var lastShapes []registry.ShapeBox
-	check := func(bx, by, bz int, state uint16) {
-		if state == AirBlock {
-			return
-		}
-		if state != lastState {
-			lastState = state
-			lastShapes = registry.BlockStateShape(state)
-		}
-		for _, s := range lastShapes {
-			sx1 := float64(bx) + float64(s.X1)/16
-			sy1 := float64(by) + float64(s.Y1)/16
-			sz1 := float64(bz) + float64(s.Z1)/16
-			sx2 := float64(bx) + float64(s.X2)/16
-			top := float64(by) + float64(s.Y2)/16
-			sz2 := float64(bz) + float64(s.Z2)/16
-			if b.MinX > sx2 || b.MaxX < sx1 || b.MinZ > sz2 || b.MaxZ < sz1 {
-				continue
-			}
-			if top < low || top > b.MinY+touchEpsilon {
-				continue
-			}
-			if sy1 > b.MinY+touchEpsilon {
-				continue // 形状整体高于脚底（属于侧向形状）
-			}
-			if !found || top > best {
-				best, bestState, found = top, state, true
-			}
-		}
-	}
+	lastFull := false
+	maxFoot := b.MinY + touchEpsilon
 	cx1, cx2 := x1>>4, x2>>4
 	cz1, cz2 := z1>>4, z2>>4
 	s1, s2 := (y1-WorldMinY)>>4, (y2-WorldMinY)>>4
@@ -566,8 +696,25 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 					if state != lastState {
 						lastState = state
 						lastShapes = registry.BlockStateShape(state)
+						lastFull = isFullCube(lastShapes)
 					}
 					if len(lastShapes) == 0 {
+						continue
+					}
+					if lastFull {
+						if b.MinX <= float64(baseX+lx2+1) && b.MaxX >= float64(baseX+lx1) &&
+							b.MinZ <= float64(baseZ+lz2+1) && b.MaxZ >= float64(baseZ+lz1) {
+							for ly := ly2; ly >= ly1; ly-- {
+								by := secBaseY + ly
+								top := float64(by + 1)
+								if top >= low && top <= maxFoot && float64(by) <= maxFoot {
+									if !found || top > best {
+										best, bestState, found = top, state, true
+									}
+									break
+								}
+							}
+						}
 						continue
 					}
 					for ly := ly1; ly <= ly2; ly++ {
@@ -575,7 +722,24 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 						for lz := lz1; lz <= lz2; lz++ {
 							bz := baseZ + lz
 							for lx := lx1; lx <= lx2; lx++ {
-								check(baseX+lx, by, bz, state)
+								bx := baseX + lx
+								for _, s := range lastShapes {
+									sx1 := float64(bx) + float64(s.X1)*inv16
+									sy1 := float64(by) + float64(s.Y1)*inv16
+									sz1 := float64(bz) + float64(s.Z1)*inv16
+									sx2 := float64(bx) + float64(s.X2)*inv16
+									top := float64(by) + float64(s.Y2)*inv16
+									sz2 := float64(bz) + float64(s.Z2)*inv16
+									if b.MinX > sx2 || b.MaxX < sx1 || b.MinZ > sz2 || b.MaxZ < sz1 {
+										continue
+									}
+									if top < low || top > maxFoot || sy1 > maxFoot {
+										continue
+									}
+									if !found || top > best {
+										best, bestState, found = top, state, true
+									}
+								}
 							}
 						}
 					}
@@ -586,9 +750,14 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 				mask := uint64(1)<<uint(bits) - 1
 				for ly := ly1; ly <= ly2; ly++ {
 					by := secBaseY + ly
+					fby := float64(by)
+					topFull := fby + 1
+					lyFullOK := topFull >= low && topFull <= maxFoot && fby <= maxFoot && (!found || topFull > best)
 					yOff := ly << 8
 					for lz := lz1; lz <= lz2; lz++ {
 						bz := baseZ + lz
+						fbz := float64(bz)
+						lzFullOK := lyFullOK && b.MinZ <= fbz+1 && b.MaxZ >= fbz
 						pos := (yOff | (lz << 4) | lx1) * bits
 						for lx := lx1; lx <= lx2; lx++ {
 							raw := int((data[pos>>6] >> uint(pos&63)) & mask)
@@ -602,7 +771,44 @@ func (w *World) SurfaceBelow(b Box, gap float64) (float64, uint16, bool) {
 							if state == AirBlock {
 								continue
 							}
-							check(baseX+lx, by, bz, state)
+							if state != lastState {
+								lastState = state
+								lastShapes = registry.BlockStateShape(state)
+								lastFull = isFullCube(lastShapes)
+							}
+							if lastFull {
+								if lzFullOK {
+									fbx := float64(baseX + lx)
+									if b.MinX <= fbx+1 && b.MaxX >= fbx {
+										best, bestState, found = topFull, state, true
+										lyFullOK = false
+										lzFullOK = false
+									}
+								}
+								continue
+							}
+							bx := baseX + lx
+							for _, s := range lastShapes {
+								sx1 := float64(bx) + float64(s.X1)*inv16
+								sy1 := float64(by) + float64(s.Y1)*inv16
+								sz1 := float64(bz) + float64(s.Z1)*inv16
+								sx2 := float64(bx) + float64(s.X2)*inv16
+								top := float64(by) + float64(s.Y2)*inv16
+								sz2 := float64(bz) + float64(s.Z2)*inv16
+								if b.MinX > sx2 || b.MaxX < sx1 || b.MinZ > sz2 || b.MaxZ < sz1 {
+									continue
+								}
+								if top < low || top > maxFoot || sy1 > maxFoot {
+									continue
+								}
+								if !found || top > best {
+									best, bestState, found = top, state, true
+									if topFull <= best {
+										lyFullOK = false
+										lzFullOK = false
+									}
+								}
+							}
 						}
 					}
 				}

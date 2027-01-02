@@ -138,41 +138,17 @@ type portalInterior struct {
 // findPortalInterior 以点击的黑曜石为出发点，穷举包含它的矩形框架，
 // 返回第一个合法的内部区域（内部全为空气或已点亮的传送门方块，边框为黑曜石）。
 func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) (portalInterior, bool) {
+	initPortalStates()
 	block := func(h, y int) uint16 {
 		if alongX {
 			return w.BlockAtNoLoad(h, y, fixed)
 		}
 		return w.BlockAtNoLoad(fixed, y, h)
 	}
-	try := func(h1, y1, h2, y2 int) (portalInterior, bool) {
-		if h2-h1+1 < portalMinWidth || h2-h1+1 > portalMaxWidth {
-			return portalInterior{}, false
-		}
-		if y2-y1+1 < portalMinHeight || y2-y1+1 > portalMaxHeight {
-			return portalInterior{}, false
-		}
-		// 上下横梁（含四角）。
-		for h := h1 - 1; h <= h2+1; h++ {
-			if block(h, y1-1) != world.ObsidianBlock || block(h, y2+1) != world.ObsidianBlock {
-				return portalInterior{}, false
-			}
-		}
-		// 左右侧柱。
-		for y := y1; y <= y2; y++ {
-			if block(h1-1, y) != world.ObsidianBlock || block(h2+1, y) != world.ObsidianBlock {
-				return portalInterior{}, false
-			}
-		}
-		// 内部：空气或已有的传送门方块（允许重复点燃）。
-		for h := h1; h <= h2; h++ {
-			for y := y1; y <= y2; y++ {
-				state := block(h, y)
-				if state != world.AirBlock && !isNetherPortalState(state) {
-					return portalInterior{}, false
-				}
-			}
-		}
-		return portalInterior{alongX: alongX, h1: h1, h2: h2, y1: y1, y2: y2, fixedCoord: fixed}, true
+	isInterior := func(state uint16) bool {
+		return state == world.AirBlock ||
+			(hasNetherPortalX && state == netherPortalStateX) ||
+			(hasNetherPortalZ && state == netherPortalStateZ)
 	}
 	// Precompute contiguous obsidian spans around the clicked block to prune
 	// impossible frame candidates without repeating beam/pillar scans.
@@ -196,14 +172,44 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 		h1End := min(hClick+1, maxH-portalMinWidth)
 		for h1 := h1Start; h1 <= h1End; h1++ {
 			h2End := min(h1+portalMaxWidth-1, maxH-1)
+			y1 := yClick + 1
+			if block(h1-1, y1) != world.ObsidianBlock {
+				continue
+			}
 			for h2 := max(hClick, h1+portalMinWidth-1); h2 <= h2End; h2++ {
-				y1 := yClick + 1
-				if block(h1-1, y1) != world.ObsidianBlock || block(h2+1, y1) != world.ObsidianBlock {
+				if block(h2+1, y1) != world.ObsidianBlock {
 					continue
 				}
-				for height := portalMinHeight; height <= portalMaxHeight; height++ {
-					if interior, ok := try(h1, y1, h2, y1+height-1); ok {
-						return interior, true
+				// 底部横梁 h1-1..h2+1 已由 minH..maxH 保证为黑曜石；
+				// 逐行向上校验侧柱与内部，一旦中断即可提前终止更高候选。
+				for height := 1; height <= portalMaxHeight; height++ {
+					yy := y1 + height - 1
+					if height > 1 && (block(h1-1, yy) != world.ObsidianBlock || block(h2+1, yy) != world.ObsidianBlock) {
+						break
+					}
+					rowClear := true
+					for h := h1; h <= h2; h++ {
+						if !isInterior(block(h, yy)) {
+							rowClear = false
+							break
+						}
+					}
+					if !rowClear {
+						break
+					}
+					if height < portalMinHeight {
+						continue
+					}
+					topY := yy + 1
+					topOK := true
+					for h := h1 - 1; h <= h2+1; h++ {
+						if block(h, topY) != world.ObsidianBlock {
+							topOK = false
+							break
+						}
+					}
+					if topOK {
+						return portalInterior{alongX: alongX, h1: h1, h2: h2, y1: y1, y2: yy, fixedCoord: fixed}, true
 					}
 				}
 			}
@@ -215,14 +221,44 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 		h1End := min(hClick+1, maxH-portalMinWidth)
 		for h1 := h1Start; h1 <= h1End; h1++ {
 			h2End := min(h1+portalMaxWidth-1, maxH-1)
+			y2 := yClick - 1
+			if block(h1-1, y2) != world.ObsidianBlock {
+				continue
+			}
 			for h2 := max(hClick, h1+portalMinWidth-1); h2 <= h2End; h2++ {
-				y2 := yClick - 1
-				if block(h1-1, y2) != world.ObsidianBlock || block(h2+1, y2) != world.ObsidianBlock {
+				if block(h2+1, y2) != world.ObsidianBlock {
 					continue
 				}
-				for height := portalMinHeight; height <= portalMaxHeight; height++ {
-					if interior, ok := try(h1, y2-height+1, h2, y2); ok {
-						return interior, true
+				// 顶部横梁 h1-1..h2+1 已由 minH..maxH 保证为黑曜石；
+				// 逐行向下校验侧柱与内部。
+				for height := 1; height <= portalMaxHeight; height++ {
+					yy := y2 - height + 1
+					if height > 1 && (block(h1-1, yy) != world.ObsidianBlock || block(h2+1, yy) != world.ObsidianBlock) {
+						break
+					}
+					rowClear := true
+					for h := h1; h <= h2; h++ {
+						if !isInterior(block(h, yy)) {
+							rowClear = false
+							break
+						}
+					}
+					if !rowClear {
+						break
+					}
+					if height < portalMinHeight {
+						continue
+					}
+					botY := yy - 1
+					botOK := true
+					for h := h1 - 1; h <= h2+1; h++ {
+						if block(h, botY) != world.ObsidianBlock {
+							botOK = false
+							break
+						}
+					}
+					if botOK {
+						return portalInterior{alongX: alongX, h1: h1, h2: h2, y1: yy, y2: y2, fixedCoord: fixed}, true
 					}
 				}
 			}
@@ -248,14 +284,44 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 		y1End := min(yClick+1, maxY-portalMinHeight)
 		for y1 := y1Start; y1 <= y1End; y1++ {
 			y2End := min(y1+portalMaxHeight-1, maxY-1)
+			h1 := hClick + 1
+			if block(h1, y1-1) != world.ObsidianBlock {
+				continue
+			}
 			for y2 := max(yClick, y1+portalMinHeight-1); y2 <= y2End; y2++ {
-				h1 := hClick + 1
-				if block(h1, y1-1) != world.ObsidianBlock || block(h1, y2+1) != world.ObsidianBlock {
+				if block(h1, y2+1) != world.ObsidianBlock {
 					continue
 				}
-				for width := portalMinWidth; width <= portalMaxWidth; width++ {
-					if interior, ok := try(h1, y1, h1+width-1, y2); ok {
-						return interior, true
+				// 左侧柱 y1-1..y2+1 已由 minY..maxY 保证为黑曜石；
+				// 逐列向右校验上下横梁与内部。
+				for width := 1; width <= portalMaxWidth; width++ {
+					hh := h1 + width - 1
+					if width > 1 && (block(hh, y1-1) != world.ObsidianBlock || block(hh, y2+1) != world.ObsidianBlock) {
+						break
+					}
+					colClear := true
+					for y := y1; y <= y2; y++ {
+						if !isInterior(block(hh, y)) {
+							colClear = false
+							break
+						}
+					}
+					if !colClear {
+						break
+					}
+					if width < portalMinWidth {
+						continue
+					}
+					rightH := hh + 1
+					rightOK := true
+					for y := y1 - 1; y <= y2+1; y++ {
+						if block(rightH, y) != world.ObsidianBlock {
+							rightOK = false
+							break
+						}
+					}
+					if rightOK {
+						return portalInterior{alongX: alongX, h1: h1, h2: hh, y1: y1, y2: y2, fixedCoord: fixed}, true
 					}
 				}
 			}
@@ -267,14 +333,44 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 		y1End := min(yClick+1, maxY-portalMinHeight)
 		for y1 := y1Start; y1 <= y1End; y1++ {
 			y2End := min(y1+portalMaxHeight-1, maxY-1)
+			h2 := hClick - 1
+			if block(h2, y1-1) != world.ObsidianBlock {
+				continue
+			}
 			for y2 := max(yClick, y1+portalMinHeight-1); y2 <= y2End; y2++ {
-				h2 := hClick - 1
-				if block(h2, y1-1) != world.ObsidianBlock || block(h2, y2+1) != world.ObsidianBlock {
+				if block(h2, y2+1) != world.ObsidianBlock {
 					continue
 				}
-				for width := portalMinWidth; width <= portalMaxWidth; width++ {
-					if interior, ok := try(h2-width+1, y1, h2, y2); ok {
-						return interior, true
+				// 右侧柱 y1-1..y2+1 已由 minY..maxY 保证为黑曜石；
+				// 逐列向左校验上下横梁与内部。
+				for width := 1; width <= portalMaxWidth; width++ {
+					hh := h2 - width + 1
+					if width > 1 && (block(hh, y1-1) != world.ObsidianBlock || block(hh, y2+1) != world.ObsidianBlock) {
+						break
+					}
+					colClear := true
+					for y := y1; y <= y2; y++ {
+						if !isInterior(block(hh, y)) {
+							colClear = false
+							break
+						}
+					}
+					if !colClear {
+						break
+					}
+					if width < portalMinWidth {
+						continue
+					}
+					leftH := hh - 1
+					leftOK := true
+					for y := y1 - 1; y <= y2+1; y++ {
+						if block(leftH, y) != world.ObsidianBlock {
+							leftOK = false
+							break
+						}
+					}
+					if leftOK {
+						return portalInterior{alongX: alongX, h1: hh, h2: h2, y1: y1, y2: y2, fixedCoord: fixed}, true
 					}
 				}
 			}
@@ -516,18 +612,26 @@ func playerPortalKindAt(w *world.World, dim world.Dimension, x, y, z float64) in
 // 由 tickPortals 串行调用，保证站立不动时也会推进。
 func (s *Server) tickPlayerPortal(player *session) {
 	if !player.isJoined() || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
-		player.portalKind.Store(portalKindNone)
-		player.portalTicks.Store(0)
+		if player.portalKind.Load() != portalKindNone {
+			player.portalKind.Store(portalKindNone)
+		}
+		if player.portalTicks.Load() != 0 {
+			player.portalTicks.Store(0)
+		}
 		return
 	}
 	// 传送后冷却期间不累计进入进度；原版冷却只阻止传送判定。
 	if player.portalCooldown.Load() > 0 {
-		player.portalKind.Store(portalKindNone)
-		player.portalTicks.Store(0)
+		if player.portalKind.Load() != portalKindNone {
+			player.portalKind.Store(portalKindNone)
+		}
+		if player.portalTicks.Load() != 0 {
+			player.portalTicks.Store(0)
+		}
 		return
 	}
-	x, y, z, yaw, pitch := player.playerPosition()
-	dim := player.dimensionID()
+	pose := player.loadPose()
+	x, y, z, yaw, pitch, dim := pose.x, pose.y, pose.z, pose.yaw, pose.pitch, pose.dim
 	w := s.worldFor(dim)
 	kind := playerPortalKindAt(w, dim, x, y, z)
 	if kind == portalKindNone {

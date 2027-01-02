@@ -170,14 +170,29 @@ type enchantingState struct {
 func (st *enchantingState) inputStack(index int) item.Stack {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if index < 0 || index >= len(st.inputs) {
+		return item.Empty()
+	}
 	return st.inputs[index]
 }
 
 // setInput 设置容器槽位内容（线程安全）。
 func (st *enchantingState) setInput(index int, stack item.Stack) {
 	st.mu.Lock()
+	defer st.mu.Unlock()
+	if index < 0 || index >= len(st.inputs) {
+		return
+	}
 	st.inputs[index] = stack
-	st.mu.Unlock()
+}
+
+// takeInputs atomically returns and clears both container input slots.
+func (st *enchantingState) takeInputs() [2]item.Stack {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	inputs := st.inputs
+	st.inputs = [2]item.Stack{}
+	return inputs
 }
 
 // isEnchantingTableState 报告方块状态是否为附魔台。
@@ -189,6 +204,9 @@ func isEnchantingTableState(state uint16) bool {
 
 // openEnchanting 打开附魔台窗口（右键附魔台）。由会话 goroutine 调用。
 func (s *Server) openEnchanting(player *session, x, y, z int) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	s.closeAllWindows(player)
 	menuType, ok := registry.StaticEntryID("minecraft:menu", "minecraft:enchantment")
 	if !ok {
@@ -208,6 +226,7 @@ func (s *Server) openEnchanting(player *session, x, y, z int) {
 	player.windowState = 0
 	// 原版附魔台窗口的标题是「Enchant」（container.enchant）。
 	if err := player.writePacket(protocol.EncodeOpenScreen(player.windowID, menuType, "Enchant")); err != nil {
+		player.setEnchanting(nil)
 		return
 	}
 	// 打开时计算一次选项（输入槽为空时全部清零，与原版一致）。
@@ -265,8 +284,9 @@ func (s *Server) closeEnchanting(player *session, sendClose bool) {
 	player.setEnchanting(nil)
 	windowID := player.windowID
 	s.releaseCursor(player)
+	inputs := state.takeInputs()
 	for i := 0; i < 2; i++ {
-		stack := state.inputStack(i)
+		stack := inputs[i]
 		if stack.IsEmpty() {
 			continue
 		}
@@ -289,6 +309,9 @@ func (s *Server) closeEnchanting(player *session, sendClose bool) {
 // = ContainerLevelAccess 的有效距离检查）：方块仍是附魔台且在交互距离内
 // （交互距离属性 4.5 + 4.0 = 8.5，见 withinContainerReach）。
 func (s *Server) enchantingStillValid(player *session, state *enchantingState) bool {
+	if s == nil || player == nil || state == nil {
+		return false
+	}
 	state.mu.Lock()
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
@@ -299,7 +322,8 @@ func (s *Server) enchantingStillValid(player *session, state *enchantingState) b
 	if w == nil {
 		return false
 	}
-	if !isEnchantingTableState(w.BlockAt(pos[0], pos[1], pos[2])) {
+	blockState, loaded := w.BlockAtLoaded(pos[0], pos[1], pos[2])
+	if !loaded || !isEnchantingTableState(blockState) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -414,10 +438,12 @@ func (s *Server) countBookshelves(dim world.Dimension, pos [3]int) int32 {
 				continue
 			}
 			for dy := 0; dy <= 1; dy++ {
-				if lookupFlags(w.BlockAt(pos[0]+dx, pos[1]+dy, pos[2]+dz))&r1608FlagProvider == 0 {
+				shelfState, loaded := w.BlockAtLoaded(pos[0]+dx, pos[1]+dy, pos[2]+dz)
+				if !loaded || lookupFlags(shelfState)&r1608FlagProvider == 0 {
 					continue
 				}
-				if lookupFlags(w.BlockAt(pos[0]+dx/2, pos[1]+dy, pos[2]+dz/2))&r1608FlagTransmitter != 0 {
+				midState, loaded := w.BlockAtLoaded(pos[0]+dx/2, pos[1]+dy, pos[2]+dz/2)
+				if loaded && lookupFlags(midState)&r1608FlagTransmitter != 0 {
 					count++
 				}
 			}
@@ -629,7 +655,7 @@ func removeIncompatible(list []enchantmentInstance, inst enchantmentInstance) []
 // handleEnchantingButton 处理附魔台的选项按钮（原版 EnchantmentMenu#clickMenuButton）。
 // 由会话读循环调用。
 func (s *Server) handleEnchantingButton(player *session, buttonID int32) {
-	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	state := player.getEnchanting()
@@ -654,7 +680,7 @@ func (s *Server) handleEnchantingButton(player *session, buttonID int32) {
 	}
 	_, level, _ := player.experienceStatus()
 	// 原版：成本有效、输入非空、且（等级 ≥ costID 且等级 ≥ 成本）或创造模式。
-	if cost <= 0 || input.IsEmpty() {
+	if cost <= 0 || input.IsEmpty() || len(input.Enchantments) > 0 {
 		return
 	}
 	if !creative && (level < costID || level < cost) {
@@ -667,6 +693,10 @@ func (s *Server) handleEnchantingButton(player *session, buttonID int32) {
 // 重算附魔列表（空则完全不生效）、扣等级与重播种子、写附魔、消耗青金石。
 // 由会话读循环调用。
 func (s *Server) applyEnchantment(player *session, state *enchantingState, slot, costID int32) {
+	if s == nil || player == nil || state == nil || slot < 0 || slot >= enchantingOptionCount || costID <= 0 {
+		return
+	}
+	creative := player.gameModeID() == uint8(config.GameModeCreative)
 	state.mu.Lock()
 	input := state.inputs[enchantingInputSlot]
 	lapis := state.inputs[enchantingLapisSlot]
@@ -674,42 +704,60 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	seed := state.seed
 	state.mu.Unlock()
 
+	if cost <= 0 || input.IsEmpty() || input.Count != 1 || len(input.Enchantments) > 0 {
+		return
+	}
+	if !enchantingCanPayLapis(lapis, costID, creative) {
+		return
+	}
+	_, level, _ := player.experienceStatus()
+	if !creative && (level < costID || level < cost) {
+		return
+	}
+
 	var rng javaRandom
 	list := enchantingResults(&rng, int64(seed), input, slot, cost)
 	if len(list) == 0 {
 		return
 	}
-	if input.IsEmpty() || input.Count != 1 {
-		return
-	}
-
-	// 扣 costID 级并把玩家种子重播（原版 Player#onEnchantmentPerformed）。
-	// 保留既有创造模式豁免（见 docs/README.md 的附魔台说明）。
-	if player.gameModeID() != uint8(config.GameModeCreative) {
-		bar, level, total := player.giveExperienceLevels(-costID)
-		player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
-	}
-	player.setEnchantmentSeed(s.newEnchantmentSeed())
 
 	// 普通书变成附魔书（原版 ItemStack.transmuteCopy：保留组件补丁）。
-	if input.ItemID == enchantingBookItemID() {
-		input = enchantingTransmuteBook(input)
+	enchanted := input
+	if enchanted.ItemID == enchantingBookItemID() {
+		enchanted = enchantingTransmuteBook(enchanted)
 	}
 	for _, inst := range list {
-		input = input.WithEnchantment(inst.id, inst.level)
+		enchanted = enchanted.WithEnchantment(inst.id, inst.level)
 	}
+	newLapis := enchantingConsumeLapis(lapis, costID, creative)
+	newSeed := s.newEnchantmentSeed()
 
-	// 消耗青金石（原版 ItemStack.a(int, Player)：创造模式不消耗，耗尽则清空）。
-	lapis = enchantingConsumeLapis(lapis, costID, player.gameModeID() == uint8(config.GameModeCreative))
-
+	// CAS commit: verify inputs/cost/seed did not change while computing results.
 	state.mu.Lock()
-	state.inputs[enchantingInputSlot] = input
-	state.inputs[enchantingLapisSlot] = lapis
-	state.seed = player.getEnchantmentSeed()
+	if !state.inputs[enchantingInputSlot].Equal(input) ||
+		!state.inputs[enchantingLapisSlot].Equal(lapis) ||
+		state.costs[slot] != cost ||
+		state.seed != seed {
+		state.mu.Unlock()
+		return
+	}
+	if !creative {
+		_, curLevel, _ := player.experienceStatus()
+		if curLevel < costID || curLevel < cost {
+			state.mu.Unlock()
+			return
+		}
+		bar, lvl, total := player.giveExperienceLevels(-costID)
+		player.tryWrite(protocol.EncodeSetExperience(bar, lvl, total))
+	}
+	player.setEnchantmentSeed(newSeed)
+	state.inputs[enchantingInputSlot] = enchanted
+	state.inputs[enchantingLapisSlot] = newLapis
+	state.seed = newSeed
 	state.mu.Unlock()
 
-	s.sendEnchantingSlot(player, enchantingInputSlot, input)
-	s.sendEnchantingSlot(player, enchantingLapisSlot, lapis)
+	s.sendEnchantingSlot(player, enchantingInputSlot, enchanted)
+	s.sendEnchantingSlot(player, enchantingLapisSlot, newLapis)
 	// 用新种子重算选项（原版：setChanged 后显式再调 slotsChanged）。
 	s.refreshEnchantingOptions(state)
 	s.sendEnchantingProperties(player, state)
@@ -719,7 +767,7 @@ func (s *Server) applyEnchantment(player *session, state *enchantingState, slot,
 	// 原版 CriteriaTriggers.ENCHANTED_ITEM：在取走附魔结果时以附魔后物品和
 	// 本次等级成本触发；同时累加 custom_stat `minecraft:enchant_item`。
 	player.awardCustomStat(protocol.CustomStatEnchantItem, 1)
-	advancementTriggerEnchantItem(s, player, input, cost)
+	advancementTriggerEnchantItem(s, player, enchanted, cost)
 }
 
 // newEnchantmentSeed 生成玩家附魔种子的新值（原版 = player.random.nextInt()。

@@ -116,8 +116,8 @@ func (s *Server) registerBrewing(dim world.Dimension, x, y, z int) *brewingState
 	state := &brewingState{
 		dim:      dim,
 		pos:      [3]int{x, y, z},
-		brewTime: entity.BrewTime,
-		fuel:     entity.BrewFuel,
+		brewTime: max(entity.BrewTime, 0),
+		fuel:     max(entity.BrewFuel, 0),
 		dirty:    true,
 	}
 	for i := range state.slots {
@@ -241,7 +241,7 @@ func (s *Server) tickBrewing(state *brewingState) bool {
 
 	// 燃料耗尽时用烈焰粉补充（1 个 = 20 次）。
 	fuelStack := &state.slots[4]
-	if state.fuel <= 0 && !fuelStack.IsEmpty() && fuelStack.ItemID == blazePowderItemID {
+	if state.fuel <= 0 && !fuelStack.IsEmpty() && blazePowderItemID != 0 && fuelStack.ItemID == blazePowderItemID {
 		state.fuel = brewingFuelUses
 		fuelStack.Count--
 		if fuelStack.Count <= 0 {
@@ -253,12 +253,13 @@ func (s *Server) tickBrewing(state *brewingState) bool {
 	ingredientStack := &state.slots[3]
 	if state.brewTime > 0 {
 		brewable := brewingBrewable(&state.slots)
-		// 酿造中：推进进度；完成且有配方时产出，否则（材料被换走）取消。
+		ingredientMatches := !ingredientStack.IsEmpty() && ingredientStack.ItemID == state.ingredient
+		// 酿造中：推进进度；完成且配方与开始时材料一致才产出，否则取消。
 		state.brewTime--
 		changed = true
-		if state.brewTime == 0 && brewable {
+		if state.brewTime == 0 && brewable && ingredientMatches {
 			s.doBrew(state)
-		} else if !brewable || ingredientStack.IsEmpty() || ingredientStack.ItemID != state.ingredient {
+		} else if !brewable || !ingredientMatches {
 			state.brewTime = 0
 		}
 	} else if state.fuel > 0 && brewingBrewable(&state.slots) {
@@ -422,7 +423,7 @@ func (s *Server) flushBrewing(state *brewingState) {
 	state.mu.Unlock()
 
 	w := s.worldFor(state.dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(state.pos[0], state.pos[2]) {
 		return
 	}
 	if err := w.SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
@@ -527,7 +528,7 @@ func (s *Server) setBrewingBottleState(dim world.Dimension, pos [3]int, bottles 
 	if !ok || next == current {
 		return
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -647,6 +648,9 @@ func (b brewingSlotBacking) afterSharedCommit(committed []int, working []item.St
 
 // Get 返回槽位内容。
 func (b brewingSlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= b.SlotCount() {
+		return item.Empty()
+	}
 	if index < brewingSlots {
 		b.state.mu.Lock()
 		defer b.state.mu.Unlock()
@@ -657,6 +661,9 @@ func (b brewingSlotBacking) Get(index int) item.Stack {
 
 // Set 设置槽位内容；酿造槽立即写回方块实体并同步窗口观察者。
 func (b brewingSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= b.SlotCount() {
+		return
+	}
 	if index < brewingSlots {
 		b.state.mu.Lock()
 		changed := !b.state.slots[index].Equal(stack)
@@ -677,6 +684,9 @@ func (b brewingSlotBacking) Supported(int) bool { return true }
 // CanPlace 报告槽位是否可放入该物品（对照原版 BrewingStandMenu 各槽 mayPlace）：
 // 瓶子槽只接受药水类或玻璃瓶且必须为空；材料槽只接受酿造材料；燃料槽只接受烈焰粉。
 func (b brewingSlotBacking) CanPlace(slot int, stack item.Stack) bool {
+	if slot < 0 || slot >= b.SlotCount() {
+		return false
+	}
 	switch {
 	case slot >= 0 && slot <= 2:
 		if !registry.BrewingIsContainerItem(stack.ItemID) && stack.ItemID != glassBottleItemID {

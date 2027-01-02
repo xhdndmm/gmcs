@@ -184,7 +184,7 @@ func (s *Server) spawnContainerDrop(dim world.Dimension, stack item.Stack, x, y,
 // dropItemFromPlayer 处理 Q 键丢弃：dropStack 为 true 时丢出整组（Ctrl+Q），
 // 否则只丢 1 个；掉落实体沿视线方向抛出。
 func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {
-	if player.isDead() {
+	if s == nil || player == nil || player.isDead() {
 		return
 	}
 	player.cancelUseItem()
@@ -192,25 +192,46 @@ func (s *Server) dropItemFromPlayer(player *session, dropStack bool) {
 		return
 	}
 	slot := player.selectedHotbarSlot()
-	stack := player.inventory.Get(slot)
-	if stack.IsEmpty() {
+	var (
+		dropped   item.Stack
+		remaining item.Stack
+		ok        bool
+	)
+	player.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+		if slot < 0 || slot >= item.InventorySlots {
+			return
+		}
+		cur := slots[slot]
+		if cur.IsEmpty() {
+			return
+		}
+		dropped = cur
+		if !dropStack {
+			dropped.Count = 1
+		}
+		cur.Count -= dropped.Count
+		if cur.Count <= 0 {
+			cur = item.Empty()
+		}
+		slots[slot] = cur
+		remaining = cur
+		ok = true
+	})
+	if !ok {
 		return
-	}
-	dropped := stack
-	if !dropStack {
-		dropped.Count = 1
 	}
 	if name, ok := registry.ItemName(dropped.ItemID); ok {
 		s.awardPlayerStat(player, statCategoryDropped, name, dropped.Count)
 	}
 	player.awardCustomStat(protocol.CustomStatDrop, dropped.Count)
-	stack.Count -= dropped.Count
-	player.inventory.Set(slot, stack)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remaining.AppendSlot(nil)))
 
 	// 沿视线方向抛出（wiki：单位向量 x = -cos(pitch)·sin(yaw)，y = -sin(pitch)，
 	// z = cos(pitch)·cos(yaw)）。
 	x, y, z, yaw, pitch := player.playerPosition()
+	if !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -328,11 +349,15 @@ var r2104FireResistantItems = sync.OnceValue(func() []bool {
 // itemBlockFriction 返回掉落物脚下方块的摩擦系数（原版 BlockBehaviour 的
 // slipperiness：冰/浮冰/霜冰 0.98、蓝冰 0.989、粘液块 0.8，其余默认 0.6）。
 func itemBlockFriction(s *Server, w *world.World, e *itemEntity) float64 {
+	return itemBlockFrictionWithFlags(r2104ItemBlockFlags(), w, e)
+}
+
+func itemBlockFrictionWithFlags(flags *[65536]uint8, w *world.World, e *itemEntity) float64 {
 	state := w.BlockAtNoLoad(int(math.Floor(e.X)), int(math.Floor(e.Y))-1, int(math.Floor(e.Z)))
 	if state == world.AirBlock {
 		return itemGroundFriction
 	}
-	switch r2104ItemBlockFlags()[state] {
+	switch flags[state] {
 	case r2104ItemBlockIce:
 		return 0.98
 	case r2104ItemBlockBlueIce:
@@ -368,10 +393,14 @@ func (s *Server) itemHazardState(state uint16) bool {
 // itemDestroyedByHazard 报告掉落物在当前方块状态中是否会被销毁：
 // 防火物品免疫岩浆/火/灵魂火，但仍会被仙人掌销毁。
 func (s *Server) itemDestroyedByHazard(state uint16, stack item.Stack) bool {
+	return itemDestroyedByHazardWithFlags(r2104ItemBlockFlags(), state, stack)
+}
+
+func itemDestroyedByHazardWithFlags(flags *[65536]uint8, state uint16, stack item.Stack) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	switch r2104ItemBlockFlags()[state] {
+	switch flags[state] {
 	case r2104ItemBlockCactus:
 		return true
 	case r2104ItemBlockFireHazard:
@@ -418,27 +447,38 @@ func (s *Server) rebuildItemMergeIndex() {
 // updates/removals（通常指向 tickItems 的复用缓冲，避免每次合并的切片分配）。
 // 调用方必须持有 entityMu。
 func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) ([][]byte, []int32) {
-	limit := e.Stack.MaxStack()
-	if e.Stack.Count >= limit {
+	if e == nil {
 		return updates, removals
 	}
-	// 世界只解析一次：候选循环里不再逐次调用 worldFor。
-	mergeWorld := s.worldFor(e.Dim)
+	limit := e.Stack.MaxStack()
+	if limit <= 0 || e.Stack.Count <= 0 || e.Stack.Count >= limit {
+		return updates, removals
+	}
+	var mergeWorld *world.World
 	index := s.tickScratch.itemBuckets
 	changed := false
-	baseX, baseZ := entityBucketCoord(e.X), entityBucketCoord(e.Z)
+	dim := e.Dim
+	itemID := e.Stack.ItemID
+	ex, ey, ez := e.X, e.Y, e.Z
+	baseX, baseZ := entityBucketCoord(ex), entityBucketCoord(ez)
+	dimBits := uint64(dim & 0x3)
 	for dcx := -1; dcx <= 1 && e.Stack.Count < limit; dcx++ {
+		cxBits := uint64(uint32(int32(baseX+dcx))) << 32
 		for dcz := -1; dcz <= 1 && e.Stack.Count < limit; dcz++ {
-			key := entityBucketKey(e.Dim, baseX+dcx, baseZ+dcz)
-			for _, other := range index[key] {
-				if other == e || other.Stack.ItemID != e.Stack.ItemID || other.Dim != e.Dim {
+			key := cxBits | (uint64(uint32(int32(baseZ+dcz)))&0x3FFFFFFF)<<2 | dimBits
+			bucket := index[key]
+			if len(bucket) == 0 {
+				continue
+			}
+			for _, other := range bucket {
+				if other == e || other.Stack.ItemID != itemID || other.Dim != dim {
 					continue
 				}
 				if other.Stack.Count <= 0 || other.Stack.Count >= limit {
 					continue
 				}
-				if math.Abs(other.X-e.X) > itemMergeRange || math.Abs(other.Y-e.Y) > itemMergeRange ||
-					math.Abs(other.Z-e.Z) > itemMergeRange {
+				if math.Abs(other.X-ex) > itemMergeRange || math.Abs(other.Y-ey) > itemMergeRange ||
+					math.Abs(other.Z-ez) > itemMergeRange {
 					continue
 				}
 				if !other.Stack.SameKind(e.Stack) {
@@ -448,7 +488,10 @@ func (s *Server) mergeItems(e *itemEntity, updates [][]byte, removals []int32) (
 				if current, ok := s.items[other.ID]; !ok || current != other {
 					continue
 				}
-				if !attackPathClear(mergeWorld, e.X, e.Y+0.1, e.Z, other.X, other.Y+0.1, other.Z) {
+				if mergeWorld == nil {
+					mergeWorld = s.worldFor(dim)
+				}
+				if !attackPathClear(mergeWorld, ex, ey+0.1, ez, other.X, other.Y+0.1, other.Z) {
 					continue // 隔墙不合并（与原版 Paper 的修复一致）
 				}
 				total := int64(e.Stack.Count) + int64(other.Stack.Count)
@@ -523,6 +566,9 @@ func (s *Server) tickItems(players []*session) {
 		scratch.itemInsides = insides
 	}()
 	mergeIndexBuilt := false
+	hasPickable := false
+	itemFlags := r2104ItemBlockFlags()
+	bubbleRanges := r1704BubbleRanges()
 	// 传送门：锁内只累计进入时间并排队，解锁后再解析/构建目标门并移动
 	// 实体；无掉落物进入传送门的帧不分配切片。
 	var portalMoves []pendingEntityPortal
@@ -534,6 +580,10 @@ func (s *Server) tickItems(players []*session) {
 	)
 	s.entityMu.Lock()
 	for id, e := range s.items {
+		if e == nil {
+			delete(s.items, id)
+			continue
+		}
 		e.AgeTicks++
 		if e.AgeTicks >= itemDespawnTicks {
 			delete(s.items, id)
@@ -542,6 +592,9 @@ func (s *Server) tickItems(players []*session) {
 		}
 		if e.PickupDelayTicks > 0 {
 			e.PickupDelayTicks--
+		}
+		if e.PickupDelayTicks == 0 {
+			hasPickable = true
 		}
 		// 区块未加载时冻结：不推进物理，也不强制重新加载区块。
 		var w *world.World
@@ -593,7 +646,7 @@ func (s *Server) tickItems(players []*session) {
 		} else {
 			e.PortalTicks = 0
 		}
-		if state != world.AirBlock && s.itemDestroyedByHazard(state, e.Stack) {
+		if state != world.AirBlock && itemDestroyedByHazardWithFlags(itemFlags, state, e.Stack) {
 			delete(s.items, id)
 			removals = append(removals, id)
 			continue
@@ -603,7 +656,7 @@ func (s *Server) tickItems(players []*session) {
 		// 柱向上、岩浆柱向下，竖直速度按柱体加速并限制上限。气泡柱分支优先于
 		// 普通水中浮力，避免两个竖直修正互相抵消。
 		var inColumn, upward bool
-		if state != world.AirBlock && r1704IsBubbleColumnState(r1704BubbleRanges(), state) {
+		if state != world.AirBlock && r1704IsBubbleColumnState(bubbleRanges, state) {
 			inColumn, upward = bubbleColumnAt(w, e.X, e.Y, e.Z)
 		}
 		// 是否浸在水中按原版 Entity.updateFluidHeightAndDoFluidPushing 的流体
@@ -644,12 +697,16 @@ func (s *Server) tickItems(players []*session) {
 		// （原版 Entity.move 之后 deltaMovement 即为裁剪结果）。
 		clippedY := w.ClipMove(box, 1, e.VelY)
 		e.Y += clippedY
+		box.MinY += clippedY
+		box.MaxY += clippedY
 		landed := e.VelY < 0 && clippedY != e.VelY
 		e.VelY = clippedY
 		if math.Abs(e.VelX) > itemMinVelocity {
 			if s.insideBorder(e.X+e.VelX, e.Z) {
-				clipped := w.ClipMove(itemBoxAt(e.X, e.Y, e.Z), 0, e.VelX)
+				clipped := w.ClipMove(box, 0, e.VelX)
 				e.X += clipped
+				box.MinX += clipped
+				box.MaxX += clipped
 				e.VelX = clipped
 			} else {
 				e.VelX = 0
@@ -657,8 +714,10 @@ func (s *Server) tickItems(players []*session) {
 		}
 		if math.Abs(e.VelZ) > itemMinVelocity {
 			if s.insideBorder(e.X, e.Z+e.VelZ) {
-				clipped := w.ClipMove(itemBoxAt(e.X, e.Y, e.Z), 2, e.VelZ)
+				clipped := w.ClipMove(box, 2, e.VelZ)
 				e.Z += clipped
+				box.MinZ += clipped
+				box.MaxZ += clipped
 				e.VelZ = clipped
 			} else {
 				e.VelZ = 0
@@ -669,7 +728,7 @@ func (s *Server) tickItems(players []*session) {
 		if e.VelX != 0 || e.VelZ != 0 {
 			friction := itemAirDrag
 			if landed {
-				friction = itemBlockFriction(s, w, e) * itemAirDrag
+				friction = itemBlockFrictionWithFlags(itemFlags, w, e) * itemAirDrag
 			}
 			e.VelX *= friction
 			e.VelZ *= friction
@@ -687,12 +746,15 @@ func (s *Server) tickItems(players []*session) {
 		// 周期合并（原版：跨方块边界移动时每 2 tick 检查、静止时每 40 tick）：
 		// 本帧首次合并前惰性重建空间索引。
 		mergeInterval := itemMergeIntervalStationary
-		if int(math.Floor(startX)) != int(math.Floor(e.X)) ||
-			int(math.Floor(startY)) != int(math.Floor(e.Y)) ||
-			int(math.Floor(startZ)) != int(math.Floor(e.Z)) {
-			mergeInterval = itemMergeIntervalMoving
+		moved := e.X != startX || e.Y != startY || e.Z != startZ
+		if moved {
+			if int(math.Floor(startX)) != int(math.Floor(e.X)) ||
+				int(math.Floor(startY)) != int(math.Floor(e.Y)) ||
+				int(math.Floor(startZ)) != int(math.Floor(e.Z)) {
+				mergeInterval = itemMergeIntervalMoving
+			}
 		}
-		if e.AgeTicks%mergeInterval == 0 {
+		if e.AgeTicks%mergeInterval == 0 && len(s.items) > 1 {
 			if !mergeIndexBuilt {
 				s.rebuildItemMergeIndex()
 				mergeIndexBuilt = true
@@ -704,26 +766,26 @@ func (s *Server) tickItems(players []*session) {
 			removals = append(removals, id)
 			continue
 		}
-		if e.X != startX || e.Y != startY || e.Z != startZ {
+		if moved {
 			moves = append(moves, r1406ItemMove{
 				id: e.ID, dim: e.Dim,
 				x: e.X, y: e.Y, z: e.Z,
 				vx: e.VelX, vy: e.VelY, vz: e.VelZ,
 			})
 			// 移动到新位置：通知实体进入方块（压力板）。
-			insides = append(insides, insideCheck{dim: e.Dim, box: itemBoxAt(e.X, e.Y, e.Z), w: w})
+			insides = append(insides, insideCheck{dim: e.Dim, box: box, w: w})
 		}
 	}
 	// 拾取检查：每个存活玩家一帧内可拾取多个掉落物（仅同维度）。
 	// 复用 2×2 空间分桶索引，把 O(players × items) 降至 O(players × local_items)。
-	if len(s.items) > 0 && len(players) > 0 {
+	if hasPickable && len(s.items) > 0 && len(players) > 0 {
 		if !mergeIndexBuilt {
 			s.rebuildItemMergeIndex()
 			mergeIndexBuilt = true
 		}
 		itemBuckets := s.tickScratch.itemBuckets
 		for _, player := range players {
-			if !player.isJoined() || player.isDead() {
+			if player == nil || !player.isJoined() || player.isDead() {
 				continue
 			}
 			switch player.gameModeID() {
@@ -733,12 +795,15 @@ func (s *Server) tickItems(players []*session) {
 			}
 			playerDim := player.dimensionID()
 			px, py, pz, _, _ := player.playerPosition()
+			if !finiteFloat(px) || !finiteFloat(py) || !finiteFloat(pz) {
+				continue
+			}
 			bcx, bcz := entityBucketCoord(px), entityBucketCoord(pz)
 			for dx := -1; dx <= 1; dx++ {
 				for dz := -1; dz <= 1; dz++ {
 					bucket := itemBuckets[entityBucketKey(playerDim, bcx+dx, bcz+dz)]
 					for _, e := range bucket {
-						if e.PickupDelayTicks > 0 || e.Dim != playerDim {
+						if e == nil || e.Stack.IsEmpty() || e.PickupDelayTicks > 0 || e.Dim != playerDim {
 							continue
 						}
 						if math.Abs(e.X-px) > itemPickupRange || math.Abs(e.Z-pz) > itemPickupRange {

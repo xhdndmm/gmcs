@@ -195,6 +195,42 @@ func commandDataLookup(data commandData, path string) (string, bool) {
 	return commandDataLookupDepth(data, path, 0)
 }
 
+func lookupSimpleSNBTKey(raw, key string) (string, bool, error) {
+	raw = r1101TrimSpaceASCII(raw)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return "", false, fmt.Errorf("NBT 必须是复合值")
+	}
+	body := r1101TrimSpaceASCII(raw[1 : len(raw)-1])
+	if body == "" {
+		return "", false, nil
+	}
+	var foldValue string
+	var foldFound bool
+	for pos := 0; pos <= len(body); {
+		field, next := r1410NextTopLevel(body, ',', pos)
+		colon := snbtKeyValueColon(field)
+		if colon < 0 {
+			return "", false, fmt.Errorf("NBT 字段无效：%s", field)
+		}
+		fKey := r1101TrimQuotesASCII(field[:colon])
+		if fKey == key {
+			return r1101TrimSpaceASCII(field[colon+1:]), true, nil
+		}
+		if !foldFound && strings.EqualFold(fKey, key) {
+			foldValue = r1101TrimSpaceASCII(field[colon+1:])
+			foldFound = true
+		}
+		if next < 0 {
+			break
+		}
+		pos = next
+	}
+	if foldFound {
+		return foldValue, true, nil
+	}
+	return "", false, nil
+}
+
 func commandDataLookupDepth(data commandData, path string, depth int) (string, bool) {
 	if depth > maxCommandDataLookupDepth {
 		return "", false
@@ -210,11 +246,27 @@ func commandDataLookupDepth(data commandData, path string, depth int) (string, b
 	if !ok {
 		return "", false
 	}
-	fields, err := parseSimpleSNBT(raw)
-	if err != nil {
-		return "", false
+	for depth < maxCommandDataLookupDepth {
+		depth++
+		nextKey, rest, hasRest := strings.Cut(child, ".")
+		val, found, err := lookupSimpleSNBTKey(raw, child)
+		if err != nil {
+			return "", false
+		}
+		if found {
+			return val, true
+		}
+		if !hasRest {
+			return "", false
+		}
+		val, found, err = lookupSimpleSNBTKey(raw, nextKey)
+		if err != nil || !found {
+			return "", false
+		}
+		raw = val
+		child = rest
 	}
-	return commandDataLookupDepth(commandData{fields: commandDataMapFields(fields)}, child, depth+1)
+	return "", false
 }
 
 // commandDataLookupPath 支持复合值逐级点访问和任意层级的数组下标，
@@ -245,14 +297,37 @@ func commandDataLookupPathDepth(data commandData, path string, depth int) (strin
 		}
 		value = part
 	}
-	if rest == "" {
-		return value, true, nil
+	for rest != "" {
+		depth++
+		if depth > maxCommandDataLookupDepth {
+			return "", false, fmt.Errorf("路径嵌套过深（最大 %d 层）", maxCommandDataLookupDepth)
+		}
+		fullVal, fullFound, err := lookupSimpleSNBTKey(value, rest)
+		if err != nil {
+			return "", false, nil
+		}
+		if fullFound {
+			return fullVal, true, nil
+		}
+		segKey, segIndex, segRest, err := parseDataPathSegment(rest)
+		if err != nil {
+			return "", false, err
+		}
+		nextVal, found, err := lookupSimpleSNBTKey(value, segKey)
+		if err != nil || !found {
+			return "", false, nil
+		}
+		if segIndex >= 0 {
+			part, ok := dataArrayElement(nextVal, segIndex)
+			if !ok {
+				return "", false, fmt.Errorf("路径下标超出范围：%s", rest)
+			}
+			nextVal = part
+		}
+		value = nextVal
+		rest = segRest
 	}
-	fields, err := parseSimpleSNBT(value)
-	if err != nil {
-		return "", false, nil
-	}
-	return commandDataLookupPathDepth(commandData{fields: commandDataMapFields(fields)}, rest, depth+1)
+	return value, true, nil
 }
 
 func parseDataPathSegment(path string) (key string, index int, rest string, err error) {
@@ -305,6 +380,9 @@ func commandDataMapFields(fields map[string]string) []commandDataField {
 
 // dataArrayElement 从简化的 [a,b] 或 [{...},{...}] 文本中取一个元素。
 func dataArrayElement(value string, index int) (string, bool) {
+	if index < 0 {
+		return "", false
+	}
 	value = r1510TrimSpace(value)
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return "", false
@@ -313,11 +391,19 @@ func dataArrayElement(value string, index int) (string, bool) {
 	if body == "" {
 		return "", false
 	}
-	parts := splitDataArray(body)
-	if index < 0 || index >= len(parts) {
-		return "", false
+	cur := 0
+	for pos := 0; pos <= len(body); {
+		part, next := r1410NextTopLevel(body, ',', pos)
+		if cur == index {
+			return part, true
+		}
+		if next < 0 {
+			break
+		}
+		cur++
+		pos = next
 	}
-	return parts[index], true
+	return "", false
 }
 
 func splitDataArray(body string) []string {

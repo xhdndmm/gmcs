@@ -2141,16 +2141,28 @@ func bigDripleafTiltDelay(tilt int) int {
 // 默认状态 27662 = 北/无倾斜/不含水）。该方块不在 registry.BlockPropertyStates
 // 中，没有属性匹配表可用，因此只能按“状态 − 区间起点”派生；前提不成立时返回
 // false，调用方按不支持处理（不猜测布局）。
-func bigDripleafRangeOf(state uint16) (registry.BlockStateRange, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
+var r2405BigDripleafRange = sync.OnceValue(func() stateRange {
+	base, ok := registry.BlockStateIDs[bigDripleafBlockName]
+	if !ok {
+		return stateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
 	if !ok || r.Name != bigDripleafBlockName || int(r.End-r.Start) != bigDripleafStateCount-1 {
+		return stateRange{}
+	}
+	paired, ok := registry.BlockStateWaterloggedPair(base)
+	if !ok || (paired != base+1 && paired != base-1) {
+		return stateRange{}
+	}
+	return stateRange{min: r.Start, max: r.End, valid: true}
+})
+
+func bigDripleafRangeOf(state uint16) (registry.BlockStateRange, bool) {
+	sr := r2405BigDripleafRange()
+	if !sr.valid || state < sr.min || state > sr.max {
 		return registry.BlockStateRange{}, false
 	}
-	paired, ok := registry.BlockStateWaterloggedPair(state)
-	if !ok || (paired != state+1 && paired != state-1) {
-		return registry.BlockStateRange{}, false
-	}
-	return r, true
+	return registry.BlockStateRange{Name: bigDripleafBlockName, Start: sr.min, End: sr.max}, true
 }
 
 // bigDripleafTiltOf 返回大滴水叶状态的倾斜阶段（0 = 无倾斜 … 3 = 完全倾斜）。
@@ -2262,12 +2274,12 @@ func (s *Server) triggerBigDripleafTilt(dim world.Dimension, cell [3]int) {
 	if w == nil {
 		return
 	}
-	if s.bestNeighborSignal(w, cell) > 0 {
-		return
-	}
 	state := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
 	tilt, ok := bigDripleafTiltOf(state)
 	if !ok || tilt != bigDripleafTiltNone {
+		return
+	}
+	if s.bestNeighborSignal(w, cell) > 0 {
 		return
 	}
 	s.setBigDripleafTilt(w, dim, cell, state, bigDripleafTiltUnstable, false)
@@ -2291,7 +2303,8 @@ func (s *Server) tickBigDripleaf(players []*session) {
 		dim  world.Dimension
 		cell [3]int
 	}
-	var cells []mobCell
+	var cellsBuf [32]mobCell
+	cells := cellsBuf[:0]
 	s.entityMu.Lock()
 	for _, m := range s.mobs {
 		if m.Dead {

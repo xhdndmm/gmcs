@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,13 +175,13 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 	if value, ok := nbtBool(data["thundering"]); ok {
 		s.weather.thundering = value
 	}
-	if value, ok := nbtInt32Value(data["rainTime"]); ok {
+	if value, ok := nbtInt32Value(data["rainTime"]); ok && value >= 0 {
 		s.weather.rainTicks = value
 	}
-	if value, ok := nbtInt32Value(data["thunderTime"]); ok {
+	if value, ok := nbtInt32Value(data["thunderTime"]); ok && value >= 0 {
 		s.weather.thunderTicks = value
 	}
-	if value, ok := nbtInt32Value(data["clearWeatherTime"]); ok {
+	if value, ok := nbtInt32Value(data["clearWeatherTime"]); ok && value >= 0 {
 		s.weather.clearTicks = value
 	}
 	s.weather.rainLevel = boolLevel(s.weather.raining)
@@ -202,7 +203,7 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 		}
 	}
 	if rules, ok := nbtCompound(data["GameRules"]); ok && len(rules) > 0 {
-		values := make(map[string]json.RawMessage, len(rules))
+		values := make(map[string]json.RawMessage, min(len(rules), len(gameRuleSpecs)))
 		for name, raw := range rules {
 			text, ok := nbtString(raw)
 			if !ok {
@@ -223,19 +224,19 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 	}
 	if border, ok := nbtCompound(data["WorldBorder"]); ok {
 		s.borderMu.Lock()
-		if value, ok := nbtFloat64Value(border["CenterX"]); ok && finiteFloat(value) {
+		if value, ok := nbtFloat64Value(border["CenterX"]); ok && finiteFloat(value) && math.Abs(value) <= maxStoredHorizontal {
 			s.borderCenterX = value
 		}
-		if value, ok := nbtFloat64Value(border["CenterZ"]); ok && finiteFloat(value) {
+		if value, ok := nbtFloat64Value(border["CenterZ"]); ok && finiteFloat(value) && math.Abs(value) <= maxStoredHorizontal {
 			s.borderCenterZ = value
 		}
-		if value, ok := nbtFloat64Value(border["Size"]); ok && finiteFloat(value) && value >= 0 {
+		if value, ok := nbtFloat64Value(border["Size"]); ok && finiteFloat(value) && value >= 0 && value <= 100_000_000 {
 			s.borderHalfSize = value / 2
 		}
-		if value, ok := nbtFloat64Value(border["DamagePerBlock"]); ok && finiteFloat(value) && value >= 0 {
+		if value, ok := nbtFloat64Value(border["DamagePerBlock"]); ok && finiteFloat(value) && value >= 0 && value <= 1000 {
 			s.borderDamageAmount = value
 		}
-		if value, ok := nbtFloat64Value(border["SafeZone"]); ok && finiteFloat(value) && value >= 0 {
+		if value, ok := nbtFloat64Value(border["SafeZone"]); ok && finiteFloat(value) && value >= 0 && value <= maxStoredHorizontal {
 			s.borderDamageBuffer = value
 		}
 		if value, ok := nbtInt32Value(border["WarningBlocks"]); ok && value >= 0 {
@@ -255,6 +256,9 @@ func (s *Server) applyVanillaLevelDat(data mcnbt.Compound) error {
 			s.dragonPreviouslyKilled = prevKilled
 		}
 		if gateways, ok := nbtIntSlice(dragonFight["Gateways"]); ok {
+			if len(gateways) > 256 {
+				gateways = gateways[:256]
+			}
 			s.dragonGateways = gateways
 		}
 		s.dragonFightMu.Unlock()
@@ -792,8 +796,17 @@ func (s *Server) loadVanillaScoreboardDat() error {
 	if s.scoreboardDisplay == nil {
 		s.scoreboardDisplay = make(map[string]string)
 	}
+	const (
+		maxVanillaScoreboardObjectives  = 4096
+		maxVanillaScoreboardScores      = 65536
+		maxVanillaScoreboardTeams       = 4096
+		maxVanillaScoreboardTeamMembers = 4096
+	)
 	if list, ok := nbtList(data["Objectives"]); ok {
 		for _, entry := range list {
+			if len(s.objectives) >= maxVanillaScoreboardObjectives {
+				break
+			}
 			compound, ok := nbtCompound(entry)
 			if !ok {
 				continue
@@ -825,7 +838,11 @@ func (s *Server) loadVanillaScoreboardDat() error {
 		}
 	}
 	if list, ok := nbtList(data["Players"]); ok {
+		loadedScores := 0
 		for _, entry := range list {
+			if loadedScores >= maxVanillaScoreboardScores {
+				break
+			}
 			compound, ok := nbtCompound(entry)
 			if !ok {
 				continue
@@ -843,10 +860,14 @@ func (s *Server) loadVanillaScoreboardDat() error {
 				s.scores[objective] = make(map[string]int32)
 			}
 			s.scores[objective][owner] = score
+			loadedScores++
 		}
 	}
 	if list, ok := nbtList(data["Teams"]); ok {
 		for _, entry := range list {
+			if len(s.teams) >= maxVanillaScoreboardTeams {
+				break
+			}
 			compound, ok := nbtCompound(entry)
 			if !ok {
 				continue
@@ -890,8 +911,12 @@ func (s *Server) loadVanillaScoreboardDat() error {
 					team.collisionRule = id
 				}
 			}
-			if members, ok := nbtList(compound["Players"]); ok {
+			if members, ok := nbtList(compound["Players"]); ok && len(members) > 0 {
+				team.members = make(map[string]struct{}, len(members))
 				for _, member := range members {
+					if len(team.members) >= maxVanillaScoreboardTeamMembers {
+						break
+					}
 					if name, ok := member.(string); ok && name != "" {
 						team.members[name] = struct{}{}
 					}
@@ -905,7 +930,7 @@ func (s *Server) loadVanillaScoreboardDat() error {
 			if !strings.HasPrefix(key, "slot_") {
 				continue
 			}
-			id, err := strconv.ParseInt(strings.TrimPrefix(key, "slot_"), 10, 32)
+			id, err := strconv.ParseInt(key[5:], 10, 32)
 			if err != nil || id < 0 || id > protocol.ScoreboardSlotTeamWhite {
 				continue
 			}
@@ -1053,6 +1078,13 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 	}
 	slices.Sort(ids)
 
+	const (
+		maxVanillaCustomBossBars    = 256
+		maxVanillaCustomBossPlayers = 4096
+	)
+	if len(ids) > maxVanillaCustomBossBars {
+		ids = ids[:maxVanillaCustomBossBars]
+	}
 	s.customBossMu.Lock()
 	defer s.customBossMu.Unlock()
 	if s.customBossBars == nil {
@@ -1062,6 +1094,9 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 		id := normalizeBossBarID(rawID)
 		if id == "" {
 			continue
+		}
+		if _, exists := s.customBossBars[id]; !exists && len(s.customBossBars) >= maxVanillaCustomBossBars {
+			break
 		}
 		entry, ok := nbtCompound(events[rawID])
 		if !ok {
@@ -1077,7 +1112,7 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 		}
 		value := int32(0)
 		if v, ok := nbtInt32Value(entry["Value"]); ok && v >= 0 {
-			value = v
+			value = min(v, maxValue)
 		}
 		color := int32(protocol.BossBarColorWhite)
 		if colorName, ok := nbtString(entry["Color"]); ok {
@@ -1097,8 +1132,15 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 		}
 		var players map[[16]byte]string
 		if rawPlayers, ok := nbtList(entry["Players"]); ok {
-			players = make(map[[16]byte]string, len(rawPlayers))
+			playersCap := len(rawPlayers)
+			if playersCap > maxVanillaCustomBossPlayers {
+				playersCap = maxVanillaCustomBossPlayers
+			}
+			players = make(map[[16]byte]string, playersCap)
 			for _, item := range rawPlayers {
+				if len(players) >= maxVanillaCustomBossPlayers {
+					break
+				}
 				switch v := item.(type) {
 				case []int32:
 					if u, ok := int32ArrayToUUID(v); ok {

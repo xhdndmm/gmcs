@@ -190,16 +190,20 @@ func findFireworkRocketSlot(player *session) int {
 
 // consumeArrow 从指定槽位消耗 1 支箭并同步客户端。
 func consumeArrow(player *session, slot int) {
-	stack := player.inventory.Get(slot)
-	if stack.IsEmpty() {
-		return
+	_ = consumeArrowMatching(player, slot, 0)
+}
+
+// consumeArrowMatching 原子地校验并从指定槽位消耗 1 支指定物品 ID 的箭。
+func consumeArrowMatching(player *session, slot int, expectedItemID int32) bool {
+	if player == nil {
+		return false
 	}
-	stack.Count--
-	if stack.Count <= 0 {
-		stack = item.Empty()
+	after, ok := player.inventory.ConsumeMatching(slot, expectedItemID, 1)
+	if !ok {
+		return false
 	}
-	player.inventory.Set(slot, stack)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
+	return true
 }
 
 // firePlayerBow 在释放使用键时按蓄力发射一支玩家箭矢。
@@ -243,6 +247,10 @@ func (s *Server) firePlayerBow(player *session) {
 	}
 	x, y, z, _, _ := player.playerPosition()
 	yaw, pitch := player.useDirection()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+		!isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -276,7 +284,7 @@ func (s *Server) firePlayerBow(player *session) {
 		return
 	}
 	if !creative && !infinity {
-		consumeArrow(player, arrowSlot)
+		consumeArrowMatching(player, arrowSlot, arrowItemID)
 	}
 	s.entityMu.Lock()
 	arrow.OwnerName = player.name
@@ -287,7 +295,9 @@ func (s *Server) firePlayerBow(player *session) {
 
 	// 弓耐久：创造模式不损耗；不灭附魔按原版概率免除。
 	if !creative && !unbreakingSavesDurability(s, bow, false) {
-		player.damageInventoryItem(slot, 1)
+		player.damageInventoryItemMatching(slot, 1, func(st item.Stack) bool {
+			return st.ItemID == bow.ItemID
+		})
 	}
 }
 
@@ -316,6 +326,10 @@ func (s *Server) firePlayerTrident(player *session) {
 		}
 		x, y, z, _, _ := player.playerPosition()
 		yaw, pitch := player.useDirection()
+		if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+			!isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
+			return
+		}
 		w := s.worldFor(player.dimensionID())
 		wet := feetInWater(w, x, y, z) || s.entityInRain(player.dimensionID(), x, y, z, y+1.8)
 		if wet {
@@ -348,7 +362,9 @@ func (s *Server) firePlayerTrident(player *session) {
 			// （每个实体每次弹射只结算一次，见 combat_riptide.go）。
 			s.applyRiptideCollision(player, riptide, dirX, dirY, dirZ)
 			if player.gameModeID() != uint8(config.GameModeCreative) {
-				player.damageInventoryItem(slot, 1)
+				player.damageInventoryItemMatching(slot, 1, func(st item.Stack) bool {
+					return st.ItemID == trident.ItemID
+				})
 			}
 			return
 		}
@@ -358,6 +374,10 @@ func (s *Server) firePlayerTrident(player *session) {
 	}
 	x, y, z, _, _ := player.playerPosition()
 	yaw, pitch := player.useDirection()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+		!isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
@@ -391,7 +411,7 @@ func (s *Server) firePlayerTrident(player *session) {
 			s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
 		}
 	}
-	s.consumeItemAt(player, slot)
+	s.consumeItemMatching(player, slot, trident.ItemID)
 	if s.soundTridentThrow != 0 {
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(s.soundTridentThrow, protocol.SoundCategoryPlayer,
 			x, y, z, 0.5, 1, 0), player.dimensionID(), x, z, nil)
@@ -487,7 +507,9 @@ func (s *Server) loadPlayerCrossbow(player *session) {
 	}
 	projectile.Count = 1
 	if !creative && consumeSlot >= 0 {
-		consumeArrow(player, consumeSlot)
+		if !consumeArrowMatching(player, consumeSlot, projectile.ItemID) {
+			return
+		}
 	}
 	charged := []item.Stack{projectile}
 	if enchantLevel(crossbow, enchants().multishot) > 0 {
@@ -534,9 +556,14 @@ func (s *Server) firePlayerCrossbow(player *session, slot int) {
 
 	if projectileName == "minecraft:firework_rocket" {
 		rocket, _ := projectile.Fireworks()
-		life := 10*(int(rocket.Flight)+1) + s.nextInt(6) + s.nextInt(7)
+		flight := min(max(int(rocket.Flight), 0), 127)
+		life := 10*(flight+1) + s.nextInt(6) + s.nextInt(7)
 		x, y, z, _, _ := player.playerPosition()
 		yaw, pitch := player.useDirection()
+		if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+			!isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
+			return
+		}
 		yawRad := float64(yaw) * math.Pi / 180
 		pitchRad := float64(pitch) * math.Pi / 180
 		spawned := s.spawnFireworkProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
@@ -555,6 +582,10 @@ func (s *Server) firePlayerCrossbow(player *session, slot int) {
 	spectral := projectileName == "minecraft:spectral_arrow"
 	x, y, z, _, _ := player.playerPosition()
 	yaw, pitch := player.useDirection()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+		!isFiniteFloat32(yaw) || !isFiniteFloat32(pitch) {
+		return
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	pitchRad := float64(pitch) * math.Pi / 180
 	dirY := -math.Sin(pitchRad)
@@ -612,7 +643,9 @@ func (s *Server) completeCrossbowShot(player *session, slot int, crossbow, shotC
 		x, z, s.playerSnapshot())
 	advancementTriggerShotCrossbow(s, player, shotCrossbow)
 	if !creative && !unbreakingSavesDurability(s, crossbow, false) {
-		player.damageInventoryItem(slot, 1)
+		player.damageInventoryItemMatching(slot, 1, func(st item.Stack) bool {
+			return st.ItemID == crossbow.ItemID
+		})
 	}
 }
 
@@ -629,6 +662,9 @@ func isAxeItemName(name string) bool {
 
 // disableShield 由斧头命中盾牌时调用：5 秒内不能格挡。
 func (s *session) disableShield() {
+	if s == nil {
+		return
+	}
 	s.blocking.Store(false)
 	// 格挡被斧头禁用后清除 living flags 的使用中位。
 	if s.server != nil {
@@ -684,6 +720,9 @@ func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosit
 	// 的箭矢（pierce_level > 0）在原版同样无视盾牌，由 arrows.go 的
 	// applyArrowPlayerHit 以 nil 来源调用 damagePlayer 实现。
 	px, _, pz, yaw, _ := s.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(pz) || !isFiniteFloat32(yaw) {
+		return false
+	}
 	yawRad := float64(yaw) * math.Pi / 180
 	lookX := -math.Sin(yawRad)
 	lookZ := math.Cos(yawRad)
@@ -698,16 +737,25 @@ func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosit
 // tryBlockDamage 在玩家格挡且伤害来源位于视线 90° 锥形内时完全格挡本次伤害，
 // 损耗盾牌耐久并播放格挡音效。返回是否已格挡。
 func (s *session) tryBlockDamage(server *Server, amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
-	if !s.canBlockDamage(amount, damageTypeID, sourcePosition) {
+	if server == nil || !s.canBlockDamage(amount, damageTypeID, sourcePosition) {
 		return false
 	}
 	slot := int(s.blockSlot.Load())
 	stack := s.inventory.Get(slot)
 
-	// 盾牌耐久：原版 1 + floor(伤害)。
-	damage := int32(1 + math.Floor(float64(amount)))
+	// 盾牌耐久：原版 1 + floor(伤害)，钳制防止超大 float32 溢出为负 int32。
+	rawDamage := 1 + math.Floor(float64(amount))
+	if rawDamage > math.MaxInt32 {
+		rawDamage = math.MaxInt32
+	}
+	damage := int32(rawDamage)
+	if damage < 1 {
+		damage = 1
+	}
 	if !unbreakingSavesDurability(server, stack, false) {
-		s.damageInventoryItem(slot, damage)
+		s.damageInventoryItemMatching(slot, damage, func(st item.Stack) bool {
+			return st.ItemID == stack.ItemID
+		})
 	}
 	if s.inventory.Get(slot).IsEmpty() {
 		s.blocking.Store(false) // 盾牌损坏
@@ -895,9 +943,12 @@ func (s *session) applyWindBurst() {
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()
+		if !isFiniteFloat64(ox) || !isFiniteFloat64(oy) || !isFiniteFloat64(oz) {
+			continue
+		}
 		dx, dy, dz := ox-x, oy+other.eyeHeight()-y, oz-z
 		distSqr := dx*dx + dy*dy + dz*dz
-		if distSqr > windBurstRange*windBurstRange || distSqr < 1e-12 {
+		if !isFiniteFloat64(distSqr) || distSqr > windBurstRange*windBurstRange || distSqr < 1e-12 {
 			continue
 		}
 		distance := math.Sqrt(distSqr)
@@ -915,9 +966,12 @@ func (s *session) applyWindBurst() {
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
 		}
+		if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+			continue
+		}
 		dx, dy, dz := m.X-x, m.Y+mobEyeHeight-y, m.Z-z
 		distSqr := dx*dx + dy*dy + dz*dz
-		if distSqr > windBurstRange*windBurstRange || distSqr < 1e-12 {
+		if !isFiniteFloat64(distSqr) || distSqr > windBurstRange*windBurstRange || distSqr < 1e-12 {
 			continue
 		}
 		distance := math.Sqrt(distSqr)
@@ -956,17 +1010,21 @@ func (s *session) applyWindBurst() {
 // （腾空期间只在更高处更新），这里用同一口径近似。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) playerFallDistance(y float64) float64 {
-	if !s.airborne.Load() {
+	if s == nil || !isFiniteFloat64(y) || !s.airborne.Load() {
 		return 0
 	}
-	return s.loadFallStartY() - y
+	fall := s.loadFallStartY() - y
+	if !isFiniteFloat64(fall) {
+		return 0
+	}
+	return fall
 }
 
 // maceSmashFallDistance 返回本次攻击可用于下落攻击的下落距离，0 表示这次
 // 攻击不构成下落攻击（未持重锤、下落不多于 1.5 格或正在鞘翅滑翔）。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
-	if s.elytraGliding.Load() {
+	if s == nil || s.elytraGliding.Load() {
 		return 0 // 原版鞘翅滑翔中不触发下落攻击
 	}
 	if maceID := r1508CombatIDs().mace; maceID == 0 || held.ItemID != maceID {
@@ -1026,7 +1084,13 @@ func maceSmashParticlePacket(x, y, z, fall float64) []byte {
 // playMaceSmashEffects 在攻击者位置广播下落攻击的命中音效与粒子。
 // 由 resetFallForSmash 在命中后调用（此时 fallStartY 已指向攻击高度）。
 func (s *Server) playMaceSmashEffects(player *session, fall float64) {
+	if s == nil || player == nil || !isFiniteFloat64(fall) {
+		return
+	}
 	x, y, z, _, _ := player.playerPosition()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	if packet := maceSmashParticlePacket(x, y+0.5, z, fall); packet != nil {
 		s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
 	}
@@ -1046,11 +1110,18 @@ func (s *Server) playMaceSmashEffects(player *session, fall float64) {
 // 一并施加击退；中心坐标由调用方在推开目标之前取好。
 // 调用方必须持有 entityMu。
 func (s *Server) maceSmashKnockbackNearby(target *mob, centerX, centerZ, fall float64) [][]byte {
+	if s == nil || target == nil || !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) ||
+		!isFiniteFloat64(fall) || !isFiniteFloat64(target.Y) {
+		return nil
+	}
 	distance := maceSmashKnockbackDistance(fall)
 	const radiusSqr = maceSmashRadius * maceSmashRadius
 	var packets [][]byte
 	for _, other := range s.mobs {
-		if other == target || other.Dead || other.Dim != target.Dim {
+		if other == nil || other == target || other.Dead || other.Dim != target.Dim {
+			continue
+		}
+		if !isFiniteFloat64(other.X) || !isFiniteFloat64(other.Y) || !isFiniteFloat64(other.Z) {
 			continue
 		}
 		if math.Abs(other.Y-target.Y) > maceSmashRadius {
@@ -1058,7 +1129,7 @@ func (s *Server) maceSmashKnockbackNearby(target *mob, centerX, centerZ, fall fl
 		}
 		dx := other.X - centerX
 		dz := other.Z - centerZ
-		if dx*dx+dz*dz > radiusSqr {
+		if distSq := dx*dx + dz*dz; !isFiniteFloat64(distSq) || distSq > radiusSqr {
 			continue
 		}
 		if packet := s.knockbackMob(other, centerX, centerZ, distance); packet != nil {

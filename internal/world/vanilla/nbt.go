@@ -344,6 +344,14 @@ func (d *nbtDecoder) compound(depth int) (nbtCompound, error) {
 	}
 }
 
+var nbtSmallInt32 = func() [256]any {
+	var t [256]any
+	for i := range t {
+		t[i] = int32(i)
+	}
+	return t
+}()
+
 func (d *nbtDecoder) list(depth int) ([]any, error) {
 	tag, err := d.byte()
 	if err != nil {
@@ -380,6 +388,73 @@ func (d *nbtDecoder) list(depth int) ([]any, error) {
 		initCap = 1024
 	}
 	values := make([]any, 0, initCap)
+	switch tag {
+	case nbtTagCompound:
+		nextDepth := depth + 1
+		if nextDepth > nbtMaxDepth {
+			return nil, fmt.Errorf("NBT 嵌套过深")
+		}
+		for i := int32(0); i < length; i++ {
+			value, err := d.compound(nextDepth)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, value)
+		}
+		return values, nil
+	case nbtTagInt:
+		if depth+1 > nbtMaxDepth {
+			return nil, fmt.Errorf("NBT 嵌套过深")
+		}
+		for i := int32(0); i < length; i++ {
+			v, err := d.int32()
+			if err != nil {
+				return nil, err
+			}
+			if uint32(v) < 256 {
+				values = append(values, nbtSmallInt32[v])
+			} else {
+				values = append(values, v)
+			}
+		}
+		return values, nil
+	case nbtTagString:
+		if depth+1 > nbtMaxDepth {
+			return nil, fmt.Errorf("NBT 嵌套过深")
+		}
+		for i := int32(0); i < length; i++ {
+			v, err := d.string()
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, v)
+		}
+		return values, nil
+	case nbtTagDouble:
+		if depth+1 > nbtMaxDepth {
+			return nil, fmt.Errorf("NBT 嵌套过深")
+		}
+		for i := int32(0); i < length; i++ {
+			v, err := d.float64()
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, v)
+		}
+		return values, nil
+	case nbtTagFloat:
+		if depth+1 > nbtMaxDepth {
+			return nil, fmt.Errorf("NBT 嵌套过深")
+		}
+		for i := int32(0); i < length; i++ {
+			v, err := d.float32()
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, v)
+		}
+		return values, nil
+	}
 	for i := int32(0); i < length; i++ {
 		value, err := d.value(tag, depth+1)
 		if err != nil {
@@ -406,7 +481,11 @@ func (d *nbtDecoder) value(tag byte, depth int) (any, error) {
 		d.offset += 2
 		return v, nil
 	case nbtTagInt:
-		return d.int32()
+		v, err := d.int32()
+		if err == nil && uint32(v) < 256 {
+			return nbtSmallInt32[v], nil
+		}
+		return v, err
 	case nbtTagLong:
 		return d.int64()
 	case nbtTagFloat:

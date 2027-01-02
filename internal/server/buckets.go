@@ -43,6 +43,7 @@ type r1607BucketData struct {
 	snowCauldronFull  uint16
 	snowCauldronOK    bool
 	cauldronMeta      []uint8
+	isWater           []bool
 
 	soundFillWater      int32
 	soundFillLava       int32
@@ -131,6 +132,18 @@ var r1607BucketTables = sync.OnceValue(func() *r1607BucketData {
 	if maxID > 0 {
 		data.cauldronMeta = make([]uint8, maxID+1)
 		copy(data.cauldronMeta, tmp[:maxID+1])
+	}
+	var waterTmp [65536]bool
+	waterMax := 0
+	for st := uint32(1); st < 65536; st++ {
+		if info, ok := fluidInfoOf(uint16(st)); ok && info.name == waterBlockName {
+			waterTmp[st] = true
+			waterMax = int(st)
+		}
+	}
+	if waterMax > 0 {
+		data.isWater = make([]bool, waterMax+1)
+		copy(data.isWater, waterTmp[:waterMax+1])
 	}
 	return data
 })
@@ -479,8 +492,8 @@ func (s *Server) releaseAxolotlBucket(player *session, w *world.World, use proto
 
 // isWaterBlockState 报告状态是否为水（含流动水；含水方块不算水面）。
 func isWaterBlockState(state uint16) bool {
-	info, ok := fluidInfoOf(state)
-	return ok && info.name == waterBlockName
+	tbl := r1607BucketTables().isWater
+	return int(state) < len(tbl) && tbl[state]
 }
 
 // applyAxolotlBucketState 把桶里保存的变体/年龄写回新生成的生物。
@@ -610,17 +623,18 @@ func (s *Server) replaceHeldItemWithRemainder(player *session, expectedItemID, r
 	if !ok {
 		return
 	}
+	var slotBuf [64]byte
 	if stack.IsEmpty() {
 		replacement := item.Stack{ItemID: resultItemID, Count: 1}
 		player.inventory.Set(slot, replacement)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), replacement.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), replacement.AppendSlot(slotBuf[:0])))
 		return
 	}
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(slotBuf[:0])))
 	remainder := item.Stack{ItemID: resultItemID, Count: 1}
 	remaining, changed := player.inventory.Add(remainder)
 	for _, changedSlot := range changed {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(slotBuf[:0])))
 	}
 	if remaining > 0 {
 		remainder.Count = remaining
@@ -890,10 +904,11 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 		return true
 	}
 	bottle := item.Stack{ItemID: tbl.potionID, Count: 1, PotionID: tbl.waterPotionID + 1}
+	var slotBuf [64]byte
 	if player.gameModeID() == uint8(config.GameModeCreative) {
 		remaining, changed := player.inventory.Add(bottle)
 		for _, changedSlot := range changed {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(slotBuf[:0])))
 		}
 		if remaining > 0 {
 			bottle.Count = remaining
@@ -908,12 +923,12 @@ func (s *Server) tryUseCauldronBottle(player *session, w *world.World, use proto
 	}
 	if remainingStack.IsEmpty() {
 		player.inventory.Set(slot, bottle)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bottle.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bottle.AppendSlot(slotBuf[:0])))
 	} else {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remainingStack.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remainingStack.AppendSlot(slotBuf[:0])))
 		remaining, changed := player.inventory.Add(bottle)
 		for _, changedSlot := range changed {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(nil)))
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(changedSlot), player.inventory.Get(changedSlot).AppendSlot(slotBuf[:0])))
 		}
 		if remaining > 0 {
 			bottle.Count = remaining

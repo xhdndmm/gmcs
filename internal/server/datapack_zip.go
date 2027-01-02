@@ -22,8 +22,10 @@ const (
 	maxZipDatapackEntryBytes = 8 << 20  // 单个压缩条目上限 8 MiB，防 zip 炸弹
 	maxZipDatapackTotalBytes = 32 << 20 // 单个数据包累计解压总上限 32 MiB
 	maxZipDatapackMaxFiles   = 4096     // 单个数据包最大文件条目数
+	maxZipDatapackMaxEntries = 8192     // 单个数据包最大总条目数（含目录，防目录洪泛）
 	maxZipCompressionRatio   = 100      // 单个较大条目的最大解压/压缩比
 	minZipRatioCheckBytes    = 64 << 10 // 小于 64 KiB 的条目跳过压缩比拦截以防误报
+	maxZipEntryPathLen       = 1024     // 单个 zip 条目路径最大字节数
 )
 
 const r1809MaxPooledZipBufCap = 256 << 10
@@ -66,14 +68,20 @@ func r1809HasDotDotSegment(s string) bool {
 }
 
 func isSafeZipEntryPath(rawName string) (string, bool) {
-	if rawName == "" || strings.IndexByte(rawName, 0) >= 0 {
+	if rawName == "" || len(rawName) > maxZipEntryPathLen {
+		return "", false
+	}
+	for i := 0; i < len(rawName); i++ {
+		c := rawName[i]
+		if c < 0x20 || c == 0x7f {
+			return "", false
+		}
+	}
+	if strings.IndexByte(rawName, '\\') >= 0 {
 		return "", false
 	}
 	normalized := rawName
-	if strings.IndexByte(rawName, '\\') >= 0 {
-		normalized = strings.ReplaceAll(rawName, "\\", "/")
-	}
-	if strings.HasPrefix(normalized, "/") || (len(normalized) >= 2 && normalized[1] == ':') {
+	if strings.HasPrefix(normalized, "/") || strings.HasSuffix(normalized, "/") || (len(normalized) >= 2 && normalized[1] == ':') {
 		return "", false
 	}
 	if r1809HasDotDotSegment(normalized) {
@@ -100,11 +108,25 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("拒绝读取非常规 zip 文件或符号链接：%s", zipPath)
 	}
-	reader, err := zip.OpenReader(zipPath)
+	f, err := os.Open(zipPath)
 	if err != nil {
 		return fmt.Errorf("打开 zip 数据包 %s：%w", zipPath, err)
 	}
-	defer reader.Close()
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("检查 zip 数据包 %s：%w", zipPath, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("拒绝读取非常规 zip 文件或符号链接：%s", zipPath)
+	}
+	reader, err := zip.NewReader(f, fi.Size())
+	if err != nil {
+		return fmt.Errorf("打开 zip 数据包 %s：%w", zipPath, err)
+	}
+	if len(reader.File) > maxZipDatapackMaxEntries {
+		return fmt.Errorf("zip 数据包 %s 条目数超过 %d 上限", zipPath, maxZipDatapackMaxEntries)
+	}
 
 	files := append([]*zip.File(nil), reader.File...)
 	slices.SortFunc(files, func(a, b *zip.File) int {
@@ -121,53 +143,69 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 
 	var totalFiles int
 	var totalBytes int64
-	for _, f := range files {
-		if f == nil {
+	for _, entry := range files {
+		if entry == nil {
 			continue
 		}
-		mode := f.Mode()
+		mode := entry.Mode()
 		if mode&os.ModeSymlink != 0 || (mode.Type() != 0 && !mode.IsDir() && !mode.IsRegular()) {
-			return fmt.Errorf("zip 数据包 %s 包含符号链接或非常规条目 %s", zipPath, f.Name)
+			return fmt.Errorf("zip 数据包 %s 包含符号链接或非常规条目 %s", zipPath, entry.Name)
 		}
-		if f.FileInfo().IsDir() {
+		if entry.FileInfo().IsDir() {
 			continue
 		}
 		totalFiles++
 		if totalFiles > maxZipDatapackMaxFiles {
 			return fmt.Errorf("zip 数据包 %s 文件数超过 %d 上限", zipPath, maxZipDatapackMaxFiles)
 		}
-		cleaned, ok := isSafeZipEntryPath(f.Name)
+		cleaned, ok := isSafeZipEntryPath(entry.Name)
 		if !ok {
-			return fmt.Errorf("zip 数据包 %s 包含非法路径 %s", zipPath, f.Name)
+			return fmt.Errorf("zip 数据包 %s 包含非法路径 %s", zipPath, entry.Name)
 		}
-		if f.UncompressedSize64 > maxZipDatapackEntryBytes {
-			return fmt.Errorf("zip 条目 %s 声明体积超过 %d 字节上限", f.Name, maxZipDatapackEntryBytes)
+		if entry.UncompressedSize64 > maxZipDatapackEntryBytes {
+			return fmt.Errorf("zip 条目 %s 声明体积超过 %d 字节上限", entry.Name, maxZipDatapackEntryBytes)
 		}
-		if f.UncompressedSize64 > minZipRatioCheckBytes && f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > maxZipCompressionRatio {
-			return fmt.Errorf("zip 条目 %s 压缩比超过 %d 上限", f.Name, maxZipCompressionRatio)
+		if entry.UncompressedSize64 > minZipRatioCheckBytes {
+			compressed := entry.CompressedSize64
+			if compressed == 0 {
+				compressed = 1
+			}
+			if entry.UncompressedSize64/compressed > maxZipCompressionRatio {
+				return fmt.Errorf("zip 条目 %s 压缩比超过 %d 上限", entry.Name, maxZipCompressionRatio)
+			}
 		}
-		rc, err := f.Open()
+		rc, err := entry.Open()
 		if err != nil {
-			return fmt.Errorf("读取 zip 条目 %s：%w", f.Name, err)
+			return fmt.Errorf("读取 zip 条目 %s：%w", entry.Name, err)
 		}
 		buf.Reset()
-		if f.UncompressedSize64 > 0 && f.UncompressedSize64 <= maxZipDatapackEntryBytes {
-			buf.Grow(int(f.UncompressedSize64))
+		if entry.UncompressedSize64 > 0 {
+			growHint := entry.UncompressedSize64
+			if growHint > r1809MaxPooledZipBufCap {
+				growHint = r1809MaxPooledZipBufCap
+			}
+			buf.Grow(int(growHint))
 		}
 		_, readErr := buf.ReadFrom(io.LimitReader(rc, maxZipDatapackEntryBytes+1))
 		closeErr := rc.Close()
 		if readErr != nil {
-			return fmt.Errorf("读取 zip 条目 %s：%w", f.Name, readErr)
+			return fmt.Errorf("读取 zip 条目 %s：%w", entry.Name, readErr)
 		}
 		if closeErr != nil {
 			return closeErr
 		}
 		data := buf.Bytes()
 		if len(data) > maxZipDatapackEntryBytes {
-			return fmt.Errorf("zip 条目 %s 超过 %d 字节上限", f.Name, maxZipDatapackEntryBytes)
+			return fmt.Errorf("zip 条目 %s 超过 %d 字节上限", entry.Name, maxZipDatapackEntryBytes)
 		}
-		if len(data) > minZipRatioCheckBytes && f.CompressedSize64 > 0 && uint64(len(data))/f.CompressedSize64 > maxZipCompressionRatio {
-			return fmt.Errorf("zip 条目 %s 实际压缩比超过 %d 上限", f.Name, maxZipCompressionRatio)
+		if len(data) > minZipRatioCheckBytes {
+			compressed := entry.CompressedSize64
+			if compressed == 0 {
+				compressed = 1
+			}
+			if uint64(len(data))/compressed > maxZipCompressionRatio {
+				return fmt.Errorf("zip 条目 %s 实际压缩比超过 %d 上限", entry.Name, maxZipCompressionRatio)
+			}
 		}
 		totalBytes += int64(len(data))
 		if totalBytes > maxZipDatapackTotalBytes {
@@ -201,7 +239,10 @@ func splitDatapackResourcePath(slashPath string) (namespace, kind, rest string, 
 	if ns == "" || kind == "" || rest == "" {
 		return "", "", "", false
 	}
-	if ns == ".." || kind == ".." || strings.Contains(rest, "..") {
+	if strings.IndexByte(ns, ':') >= 0 || strings.IndexByte(kind, ':') >= 0 {
+		return "", "", "", false
+	}
+	if ns == "." || kind == "." || r1809HasDotDotSegment(ns) || r1809HasDotDotSegment(kind) || r1809HasDotDotSegment(rest) {
 		return "", "", "", false
 	}
 	return ns, kind, rest, true
@@ -213,6 +254,9 @@ func readAdvancementZipPack(zipPath string, advancements map[string]*advancement
 		ns, kind, rest, ok := splitDatapackResourcePath(slashPath)
 		if !ok || (kind != "advancement" && kind != "advancements") || !strings.HasSuffix(rest, ".json") {
 			return nil
+		}
+		if len(advancements) >= maxAdvancements {
+			return fmt.Errorf("进度数量超过上限 %d", maxAdvancements)
 		}
 		id := normalizeAdvancementID(ns + ":" + strings.TrimSuffix(rest, ".json"))
 		adv, err := parseAdvancement(id, data)

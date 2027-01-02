@@ -182,9 +182,12 @@ const (
 )
 
 func (s *Server) tickDragon(players []*session) {
+	if s == nil {
+		return
+	}
 	var inEnd bool
 	for _, player := range players {
-		if player.isJoined() && player.dimensionID() == world.DimensionEnd {
+		if player != nil && player.isJoined() && player.dimensionID() == world.DimensionEnd {
 			inEnd = true
 			break
 		}
@@ -198,10 +201,17 @@ func (s *Server) tickDragon(players []*session) {
 			s.entityMu.Unlock()
 			return
 		}
+		s.entityMu.Unlock()
+		perchY := dragonPerchY(s.worldFor(world.DimensionEnd))
+		s.entityMu.Lock()
+		if s.dragon != nil {
+			s.entityMu.Unlock()
+			return
+		}
 		dragon := &dragonEntity{
 			ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: world.DimensionEnd,
 			X: 0, Y: dragonOrbitBaseY, Z: 0, Health: dragonMaxHealth,
-			PerchY: dragonPerchY(s.worldFor(world.DimensionEnd)),
+			PerchY: perchY,
 			Brain:  dragonBrainState{Activity: dragonActivityOrbit, Clockwise: true},
 		}
 		s.dragon = dragon
@@ -301,12 +311,16 @@ func (s *Server) tickDragon(players []*session) {
 // 龙息 AreaEffectCloud；tickDragonBreath 根据火球跟踪项与箭矢消失时刻
 // 生成云（见 dragon_breath.go）。
 func (s *Server) spawnDragonFireball(ownerID int32, x, y, z, targetX, targetY, targetZ float64) *arrowEntity {
-	if s.dragonFireballTypeID == 0 {
+	if s == nil || s.dragonFireballTypeID == 0 {
+		return nil
+	}
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) ||
+		!isFiniteFloat64(targetX) || !isFiniteFloat64(targetY) || !isFiniteFloat64(targetZ) {
 		return nil
 	}
 	dx, dy, dz := targetX-x, targetY-y, targetZ-z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-	if distance < 1e-3 {
+	if !isFiniteFloat64(distance) || distance < 1e-3 {
 		return nil
 	}
 	speed := dragonFireballSpeed / distance
@@ -459,8 +473,14 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 		return
 	}
 	const healRangeSq = dragonCrystalHealRange * dragonCrystalHealRange
+	if !isFiniteFloat64(dragon.X) || !isFiniteFloat64(dragon.Y) || !isFiniteFloat64(dragon.Z) {
+		return
+	}
 	for _, crystal := range s.dragonCrystals {
 		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		if !isFiniteFloat64(crystal.X) || !isFiniteFloat64(crystal.Y) || !isFiniteFloat64(crystal.Z) {
 			continue
 		}
 		dy := crystal.Y - dragon.Y
@@ -468,7 +488,8 @@ func (s *Server) tickDragonHealLocked(dragon *dragonEntity) {
 			continue
 		}
 		dx, dz := crystal.X-dragon.X, crystal.Z-dragon.Z
-		if dx*dx+dz*dz > healRangeSq {
+		distSq := dx*dx + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > healRangeSq {
 			continue
 		}
 		dragon.Health = min(dragonMaxHealth, dragon.Health+1)
@@ -520,10 +541,10 @@ func (s *Server) spawnDragonCrystalsLocked() []*endCrystal {
 // 末地世界该列最高固体方块，水晶放在其上方一格。读取不到区块时退回
 // dragonCrystalHeight（旧近似值），保证没有世界数据的单元测试仍可运行。
 func dragonCrystalY(w *world.World, x, z float64) float64 {
-	if w == nil {
+	if w == nil || !isFiniteFloat64(x) || !isFiniteFloat64(z) {
 		return dragonCrystalHeight
 	}
-	column, ok := w.ColumnAt(int(math.Floor(x)), int(math.Floor(z)))
+	column, ok := w.ColumnAtLoaded(int(math.Floor(x)), int(math.Floor(z)))
 	if !ok || !column.HasSolid {
 		return dragonCrystalHeight
 	}
@@ -580,6 +601,9 @@ func dragonPerchAltitude(dragon *dragonEntity) float64 {
 // 方块；原版客户端从水晶向 BeamTarget 方块中心绘制光束。眼睛高度是近似值，
 // 只影响客户端渲染，不参与任何伤害判定。
 func dragonBeamTarget(x, y, z float64) [3]int {
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return [3]int{}
+	}
 	// 原版 BlockPos.containing(dragon.getX(), dragon.getEyeY(), dragon.getZ())，
 	// 其中 getEyeY = getY() + getEyeHeight()。
 	eyeY := float64(float32(y) + float32(dragonEyeHeight))
@@ -601,8 +625,14 @@ type dragonCrystalBeamTarget struct {
 func r1707DragonCrystalBeamTargetsNearBuf(crystals []*endCrystal, x, y, z float64, dst []dragonCrystalBeamTarget) []dragonCrystalBeamTarget {
 	const healRangeSq = dragonCrystalHealRange * dragonCrystalHealRange
 	targets := dst[:0]
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return targets
+	}
 	for _, crystal := range crystals {
 		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		if !isFiniteFloat64(crystal.X) || !isFiniteFloat64(crystal.Y) || !isFiniteFloat64(crystal.Z) {
 			continue
 		}
 		dy := crystal.Y - y
@@ -610,7 +640,8 @@ func r1707DragonCrystalBeamTargetsNearBuf(crystals []*endCrystal, x, y, z float6
 			continue
 		}
 		dx, dz := crystal.X-x, crystal.Z-z
-		if dx*dx+dz*dz > healRangeSq {
+		distSq := dx*dx + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > healRangeSq {
 			continue
 		}
 		targets = append(targets, dragonCrystalBeamTarget{
@@ -625,9 +656,15 @@ func r1707DragonCrystalBeamTargetsNearBuf(crystals []*endCrystal, x, y, z float6
 // 调用方必须持有 entityMu。
 func dragonCrystalBeamTargetsNear(crystals []*endCrystal, x, y, z float64) []dragonCrystalBeamTarget {
 	const healRangeSq = dragonCrystalHealRange * dragonCrystalHealRange
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return nil
+	}
 	var targets []dragonCrystalBeamTarget
 	for _, crystal := range crystals {
 		if crystal == nil || crystal.Dead || crystal.Dim != world.DimensionEnd {
+			continue
+		}
+		if !isFiniteFloat64(crystal.X) || !isFiniteFloat64(crystal.Y) || !isFiniteFloat64(crystal.Z) {
 			continue
 		}
 		dy := crystal.Y - y
@@ -635,7 +672,8 @@ func dragonCrystalBeamTargetsNear(crystals []*endCrystal, x, y, z float64) []dra
 			continue
 		}
 		dx, dz := crystal.X-x, crystal.Z-z
-		if dx*dx+dz*dz > healRangeSq {
+		distSq := dx*dx + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > healRangeSq {
 			continue
 		}
 		if targets == nil {
@@ -691,18 +729,25 @@ func dragonCrystalBeamBroadcasts(targets []dragonCrystalBeamTarget, target *[3]i
 
 // dragonBreath 对栖息龙周围 12 格内的玩家造成一次龙息伤害。
 func (s *Server) dragonBreath(id int32, x, y, z float64, players []*session) {
+	if s == nil || !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	position := [3]float64{x, y, z}
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dy := py - y
 		if dy > 12 || dy < -12 {
 			continue
 		}
 		dx, dz := px-x, pz-z
-		if dx*dx+dz*dz > 144 {
+		distSq := dx*dx + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > 144 {
 			continue
 		}
 		s.damagePlayer(player, dragonBreathDamage, "dragon breath", id, s.magicDamageTypeID, &position)
@@ -717,7 +762,7 @@ func (s *Server) destroyDragonCrystal(crystal *endCrystal) {
 // destroyDragonCrystalBy 销毁一颗末地水晶，并按原版 EnderDragon.onCrystalDestroyed
 // 触发正在受该水晶治疗的末影龙 10 点伤害及 HOLDING_PATTERN -> STRAFE_PLAYER 切换。
 func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) {
-	if crystal == nil {
+	if s == nil || crystal == nil {
 		return
 	}
 	s.entityMu.Lock()
@@ -739,7 +784,7 @@ func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) 
 	var hurtDragon *dragonEntity
 	if attacker != nil && s.dragon != nil && !s.dragon.Dead && s.dragon.Dim == world.DimensionEnd {
 		dx, dy, dz := s.dragon.X-x, s.dragon.Y-y, s.dragon.Z-z
-		if dx*dx+dy*dy+dz*dz <= dragonCrystalHealRange*dragonCrystalHealRange {
+		if distSq := dx*dx + dy*dy + dz*dz; isFiniteFloat64(distSq) && distSq <= dragonCrystalHealRange*dragonCrystalHealRange {
 			hurtDragon = s.dragon
 		}
 		if s.dragon.Phase == dragonPhaseHoldingPattern &&
@@ -755,18 +800,24 @@ func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) 
 		s.damageDragon(attacker, hurtDragon, 10)
 	}
 
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	players := s.playerSnapshot()
 	var destroyID [1]int32
 	destroyID[0] = id
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeEntityDestroy(destroyID[:]), x, z, players)
 	s.broadcastToNearby(world.DimensionEnd, protocol.EncodeExplosion(x, y, z, 6, 0, protocol.ParticleExplosionEmitter), x, z, players)
 	for _, player := range players {
-		if !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
+		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			continue
+		}
 		distance := math.Hypot(px-x, pz-z)
-		if distance > 6 || math.Abs(py-y) > 6 {
+		if !isFiniteFloat64(distance) || distance > 6 || math.Abs(py-y) > 6 {
 			continue
 		}
 		damage := float32(6 * (1 - distance/8))
@@ -780,7 +831,7 @@ func (s *Server) destroyDragonCrystalBy(crystal *endCrystal, attacker *session) 
 
 // tryAttackDragonCrystal 处理玩家攻击末地水晶；命中并销毁返回 true。
 func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
-	if player == nil || player.isDead() ||
+	if s == nil || player == nil || player.isDead() ||
 		player.gameModeID() == uint8(config.GameModeSpectator) ||
 		player.gameModeID() == uint8(config.GameModeAdventure) {
 		return false
@@ -788,7 +839,7 @@ func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
 	s.entityMu.Lock()
 	var crystal *endCrystal
 	for _, c := range s.dragonCrystals {
-		if c.ID == targetID && !c.Dead {
+		if c != nil && c.ID == targetID && !c.Dead {
 			crystal = c
 			break
 		}
@@ -798,6 +849,11 @@ func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
 		return false
 	}
 	px, py, pz, _, _ := player.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) ||
+		!isFiniteFloat64(crystal.X) || !isFiniteFloat64(crystal.Y) || !isFiniteFloat64(crystal.Z) {
+		s.entityMu.Unlock()
+		return true
+	}
 	if crystal.Dim != player.dimensionID() ||
 		math.Hypot(px-crystal.X, pz-crystal.Z) > playerEntityInteractionRange(player) || math.Abs(py-crystal.Y) > 4 {
 		s.entityMu.Unlock()
@@ -810,7 +866,7 @@ func (s *Server) tryAttackDragonCrystal(player *session, targetID int32) bool {
 
 // damageDragon 结算玩家对末影龙的近战伤害。
 func (s *Server) damageDragon(player *session, dragon *dragonEntity, damage float32) {
-	if !finiteFloat(float64(damage)) || damage <= 0 {
+	if s == nil || !finiteFloat(float64(damage)) || damage <= 0 {
 		return
 	}
 	s.entityMu.Lock()

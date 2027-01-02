@@ -107,7 +107,7 @@ func (s *Server) fluidFlowVector(w *world.World, pos [3]int) (float64, float64, 
 			colIdx := ((dir.dx+1)*3 + (dir.dz + 1)) * 2
 			if (nyValid && s.fluidSolidFaceState(box[colIdx+1], dir.dir)) || (byValid && s.fluidSolidFaceState(box[colIdx], dir.dir)) {
 				// 原版先归一化水平分量，再叠加 -6 的垂直分量。
-				if length := math.Hypot(sumX, sumZ); length > 0 && !math.IsNaN(length) && !math.IsInf(length, 0) {
+				if length := math.Sqrt(sumX*sumX + sumZ*sumZ); length > 0 && !math.IsNaN(length) && !math.IsInf(length, 0) {
 					sumX /= length
 					sumZ /= length
 				}
@@ -131,6 +131,9 @@ func fluidBlocksMotion(state uint16) bool {
 
 // fluidSolidFaceState 报告已读取方块状态在 dir 方向的表面是否完整。
 func (s *Server) fluidSolidFaceState(state uint16, dir string) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	if _, ok := fluidInfoForFlow(state); ok {
 		return false
 	}

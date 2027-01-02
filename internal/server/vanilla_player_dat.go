@@ -5,6 +5,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -14,7 +15,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -267,6 +268,9 @@ func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
 		}
 		for _, key := range r1609EnchantKeys {
 			if enchants, ok := nbtCompound(components[key]); ok {
+				if out.Enchantments == nil && len(enchants) > 0 {
+					out.Enchantments = make([]storedEnchantment, 0, len(enchants))
+				}
 				for enchantName, rawLevel := range enchants {
 					level, ok := nbtInt32Value(rawLevel)
 					if !ok {
@@ -292,7 +296,8 @@ func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
 		if v, ok := nbtString(private["trim_material"]); ok {
 			out.TrimMaterial = v
 		}
-		if raw, ok := private["components"].([]any); ok {
+		if raw, ok := private["components"].([]any); ok && len(raw) > 0 {
+			out.Components = make([]storedComponent, 0, min(len(raw), maxStoredComponentCount))
 			for _, entry := range raw {
 				if len(out.Components) >= maxStoredComponentCount {
 					break
@@ -309,7 +314,9 @@ func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
 			}
 		}
 	}
-	sort.Slice(out.Enchantments, func(i, j int) bool { return out.Enchantments[i].ID < out.Enchantments[j].ID })
+	if len(out.Enchantments) > 1 {
+		slices.SortFunc(out.Enchantments, func(a, b storedEnchantment) int { return cmp.Compare(a.ID, b.ID) })
+	}
 	return out, true
 }
 
@@ -637,7 +644,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 		record.Absorption = &value
 	}
 	if rawAttributes, ok := data["Attributes"].([]any); ok {
-		record.Attributes = make([]storedAttribute, 0, len(rawAttributes))
+		record.Attributes = make([]storedAttribute, 0, min(len(rawAttributes), maxVanillaPlayerDatAttributes))
 		for _, entry := range rawAttributes {
 			if len(record.Attributes) >= maxVanillaPlayerDatAttributes {
 				break
@@ -654,7 +661,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 			}
 			attribute := storedAttribute{ID: name, Base: base}
 			if rawModifiers, ok := attrCompound["Modifiers"].([]any); ok {
-				attribute.Modifiers = make([]storedAttributeModifier, 0, len(rawModifiers))
+				attribute.Modifiers = make([]storedAttributeModifier, 0, min(len(rawModifiers), maxAttributeModifiersPerAttr))
 				for _, rawModifier := range rawModifiers {
 					if len(attribute.Modifiers) >= maxAttributeModifiersPerAttr {
 						break
@@ -721,7 +728,7 @@ func readVanillaPlayerDat(worldDir string, uuid [16]byte) (playerRecord, error) 
 	record.Inventory = vanillaPlayerDatItemsFromNBT(data, "Inventory")
 	record.EnderItems = vanillaPlayerDatItemsFromNBT(data, "EnderItems")
 	if raw, ok := data["ActiveEffects"].([]any); ok {
-		record.Effects = make([]effectRecord, 0, len(raw))
+		record.Effects = make([]effectRecord, 0, min(len(raw), maxVanillaPlayerDatEffects))
 		for _, entry := range raw {
 			if len(record.Effects) >= maxVanillaPlayerDatEffects {
 				break
@@ -784,7 +791,7 @@ func readAllVanillaPlayerData(worldDir string) ([]playerRecord, error) {
 		}
 		records = append(records, record)
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].UUID < records[j].UUID })
+	slices.SortFunc(records, func(a, b playerRecord) int { return cmp.Compare(a.UUID, b.UUID) })
 	return records, nil
 }
 

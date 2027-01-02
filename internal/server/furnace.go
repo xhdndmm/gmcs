@@ -105,10 +105,10 @@ func (s *Server) registerFurnace(dim world.Dimension, x, y, z int) *furnaceState
 		pos:           [3]int{x, y, z},
 		typeID:        typeID,
 		kind:          s.cookKindOf(typeID),
-		burnRemaining: entity.BurnRemaining,
-		burnTotal:     entity.BurnTotal,
-		cookProgress:  entity.CookProgress,
-		cookTotal:     entity.CookTotal,
+		burnRemaining: max(entity.BurnRemaining, 0),
+		burnTotal:     max(entity.BurnTotal, 0),
+		cookProgress:  max(entity.CookProgress, 0),
+		cookTotal:     max(entity.CookTotal, 0),
 		lit:           furnaceLitOf(blockState),
 		dirty:         true,
 	}
@@ -240,7 +240,7 @@ func (s *Server) applyFurnaceLit(state *furnaceState) {
 	if !ok || next == current {
 		return
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
 	}
 }
@@ -252,8 +252,9 @@ type r1409FurnaceLitEntry struct {
 	valid      bool
 }
 
-var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry {
-	table := make(map[uint16]r1409FurnaceLitEntry, 24)
+var r1409FurnaceLitTable = sync.OnceValue(func() []r1409FurnaceLitEntry {
+	var tmp [65536]r1409FurnaceLitEntry
+	maxID := 0
 	for _, blockName := range [3]string{"minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker"} {
 		base, ok := registry.BlockStateIDs[blockName]
 		if !ok {
@@ -276,11 +277,14 @@ var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry
 				nextProps["lit"] = "false"
 				unlitSt, ok2 := registry.BlockStateWithProps(name, nextProps)
 				if ok1 && ok2 {
-					table[st] = r1409FurnaceLitEntry{
+					tmp[st] = r1409FurnaceLitEntry{
 						lit:        lit,
 						litState:   litSt,
 						unlitState: unlitSt,
 						valid:      true,
+					}
+					if int(st) > maxID {
+						maxID = int(st)
 					}
 				}
 			}
@@ -289,13 +293,20 @@ var r1409FurnaceLitTable = sync.OnceValue(func() map[uint16]r1409FurnaceLitEntry
 			}
 		}
 	}
+	if maxID == 0 {
+		return nil
+	}
+	table := make([]r1409FurnaceLitEntry, maxID+1)
+	copy(table, tmp[:maxID+1])
 	return table
 })
 
 // furnaceLitOf 报告熔炉方块状态是否为 lit=true。
 func furnaceLitOf(state uint16) bool {
-	if entry, ok := r1409FurnaceLitTable()[state]; ok && entry.valid {
-		return entry.lit
+	if tbl := r1409FurnaceLitTable(); int(state) < len(tbl) {
+		if entry := tbl[state]; entry.valid {
+			return entry.lit
+		}
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || !strings.HasPrefix(name, "minecraft:") {
@@ -306,11 +317,13 @@ func furnaceLitOf(state uint16) bool {
 
 // furnaceStateWithLit 返回熔炉方块状态把 lit 设为指定值后的状态。
 func furnaceStateWithLit(state uint16, lit bool) (uint16, bool) {
-	if entry, ok := r1409FurnaceLitTable()[state]; ok && entry.valid {
-		if lit {
-			return entry.litState, true
+	if tbl := r1409FurnaceLitTable(); int(state) < len(tbl) {
+		if entry := tbl[state]; entry.valid {
+			if lit {
+				return entry.litState, true
+			}
+			return entry.unlitState, true
 		}
-		return entry.unlitState, true
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
@@ -506,8 +519,13 @@ func (s *Server) broadcastFurnaceUpdate(container *containerState) {
 	container.mu.Unlock()
 	state.mu.Lock()
 	slots := state.slots
+	properties := [4]int16{
+		int16(clampI32(state.burnRemaining, 32767)),
+		int16(clampI32(state.burnTotal, 32767)),
+		int16(clampI32(state.cookProgress, 32767)),
+		int16(clampI32(state.cookTotal, 32767)),
+	}
 	state.mu.Unlock()
-	properties := furnaceWindowProperties(state)
 
 	var slotBuf [64]byte
 	for _, viewer := range viewers {
@@ -575,7 +593,7 @@ func (s *Server) flushFurnace(state *furnaceState) {
 	state.mu.Unlock()
 
 	w := s.worldFor(state.dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(state.pos[0], state.pos[2]) {
 		return
 	}
 	if err := w.SetBlockEntity(state.pos[0], state.pos[1], state.pos[2], entity); err != nil {
@@ -602,12 +620,15 @@ func (s *Server) awardFurnaceXP(player *session, state *furnaceState) {
 	total := state.cookXP
 	state.cookXP = 0
 	state.mu.Unlock()
-	if total <= 0 {
+	if math.IsNaN(total) || total <= 0 {
 		return
+	}
+	if math.IsInf(total, 1) || total > math.MaxInt32 {
+		total = math.MaxInt32
 	}
 	// 整数部分固定发放，小数部分按概率发放（原版算法）。
 	points := int32(math.Floor(total))
-	if frac := total - float64(points); frac > 0 && s.nextRandom()%1000 < uint64(frac*1000) {
+	if frac := total - float64(points); frac > 0 && points < math.MaxInt32 && s.nextRandom()%1000 < uint64(frac*1000) {
 		points++
 	}
 	if points > 0 {
@@ -669,16 +690,24 @@ func (b furnaceSlotBacking) commitShared(before, working []item.Stack) ([]int, b
 			return nil, false
 		}
 	}
-	var committed []int
+	changed := false
 	for i := 0; i < len(b.state.slots) && i < len(working); i++ {
 		if !working[i].Equal(before[i]) {
 			b.state.slots[i] = working[i]
 			b.state.dirty = true
-			committed = append(committed, i)
+			changed = true
 		}
 	}
-	return committed, true
+	if !changed {
+		return nil, true
+	}
+	return r2206FurnaceCommitted, true
 }
+
+// r2206FurnaceCommitted is a read-only sentinel returned by
+// furnaceSlotBacking.commitShared to signal that at least one slot changed
+// without allocating a per-click slice (afterSharedCommit checks len only).
+var r2206FurnaceCommitted = []int{0}
 
 func (b furnaceSlotBacking) afterSharedCommit(committed []int, working []item.Stack) {
 	if len(committed) > 0 && b.server != nil {
@@ -688,6 +717,9 @@ func (b furnaceSlotBacking) afterSharedCommit(committed []int, working []item.St
 
 // Get 返回槽位内容。
 func (b furnaceSlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= b.SlotCount() {
+		return item.Empty()
+	}
 	if index < 3 {
 		b.state.mu.Lock()
 		defer b.state.mu.Unlock()
@@ -696,8 +728,20 @@ func (b furnaceSlotBacking) Get(index int) item.Stack {
 	return b.player.inventory.Get(furnaceInvSlot(index))
 }
 
+func (b furnaceSlotBacking) snapshotInto(dst []item.Stack) {
+	b.state.mu.Lock()
+	copy(dst, b.state.slots[:])
+	b.state.mu.Unlock()
+	for i := 3; i < len(dst); i++ {
+		dst[i] = b.player.inventory.Get(furnaceInvSlot(i))
+	}
+}
+
 // Set 设置槽位内容。
 func (b furnaceSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= b.SlotCount() {
+		return
+	}
 	if index < 3 {
 		b.state.mu.Lock()
 		b.state.slots[index] = stack
@@ -744,7 +788,7 @@ func (s *Server) furnaceResultClick(player *session, b furnaceSlotBacking, worki
 		case cursor.IsEmpty():
 			working[2] = item.Empty()
 			return result, true, item.Empty()
-		case cursor.SameKind(result) && cursor.Count+result.Count <= cursor.MaxStack():
+		case cursor.SameKind(result) && int64(cursor.Count)+int64(result.Count) <= int64(cursor.MaxStack()):
 			working[2] = item.Empty()
 			cursor.Count += result.Count
 			return cursor, true, item.Empty()

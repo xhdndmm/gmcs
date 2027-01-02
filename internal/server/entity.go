@@ -4851,16 +4851,11 @@ func (s *Server) tickMobs(players []*session) {
 // 压缩帧惰性构造：范围内有多名玩家时才编码一次并共享同一份只读字节；
 // 无目标时不产生任何压缩与分配（无玩家场景的 tick 常见路径）。
 func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z float64, players []*session) {
-	if s == nil || len(packet) == 0 || !isFiniteFloat64(x) || !isFiniteFloat64(z) {
+	if s == nil || len(packet) == 0 || len(players) == 0 || !isFiniteFloat64(x) || !isFiniteFloat64(z) {
 		return
 	}
 	const limitSquared = mobMoveBroadcastRange * mobMoveBroadcastRange
 	var pf *protocol.PooledFrame
-	defer func() {
-		if pf != nil {
-			pf.Release()
-		}
-	}()
 	for _, player := range players {
 		if player == nil || player.dimensionID() != dim {
 			continue
@@ -4884,6 +4879,9 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 		if err := player.writePooledFrameCoalesced(pf.Retain()); err != nil && player.conn != nil {
 			_ = player.conn.Close()
 		}
+	}
+	if pf != nil {
+		pf.Release()
 	}
 }
 

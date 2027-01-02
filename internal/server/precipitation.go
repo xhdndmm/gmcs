@@ -238,12 +238,64 @@ func precipitationSamplesForTick(playerCount, radius int) int {
 	return total
 }
 
+const (
+	r2308PrecipMotionBlocking uint8 = 1 << iota
+	r2308PrecipCanDripThrough
+)
+
+var r2308PrecipStateLUT = sync.OnceValue(func() []uint8 {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]uint8, int(maxState)+1)
+	table[world.AirBlock] = r2308PrecipCanDripThrough
+	for st := 0; st <= int(maxState); st++ {
+		state := uint16(st)
+		if state == world.AirBlock {
+			continue
+		}
+		var flags uint8
+		_, isFluid := fluidInfoOf(state)
+		_, isSnow := snowLayerCount(state)
+		if registry.BlockStateCollides(state) || isFluid || isSnow || registry.IsWaterloggedState(state) {
+			flags |= r2308PrecipMotionBlocking
+		}
+		canDrip := true
+		if fullCubeState(state) {
+			canDrip = false
+		} else if _, hasFlow := fluidInfoForFlow(state); hasFlow {
+			canDrip = false
+		} else {
+			// REQUIRED_SPACE_TO_DRIP_THROUGH_NON_SOLID_BLOCK = (6,0,6)-(10,16,10)。
+			for _, box := range registry.BlockStateShape(state) {
+				if box.X1 < 10 && box.X2 > 6 && box.Z1 < 10 && box.Z2 > 6 &&
+					box.Y1 < 16 && box.Y2 > 0 {
+					canDrip = false
+					break
+				}
+			}
+		}
+		if canDrip {
+			flags |= r2308PrecipCanDripThrough
+		}
+		table[st] = flags
+	}
+	return table
+})
+
 // isMotionBlockingPrecipitationBlock 等价原版 Heightmap.Types.MOTION_BLOCKING：
 // 具有碰撞体积的方块、流体（含含水方块）以及已有雪层（layers=1 无碰撞但仍承接积雪）
 // 视为降水命中表面；花草、火把、告示牌等非阻挡方块不遮挡雨雪。
 func isMotionBlockingPrecipitationBlock(state uint16) bool {
 	if state == world.AirBlock {
 		return false
+	}
+	table := r2308PrecipStateLUT()
+	if int(state) < len(table) {
+		return table[state]&r2308PrecipMotionBlocking != 0
 	}
 	if registry.BlockStateCollides(state) {
 		return true
@@ -793,6 +845,10 @@ func waterSourceAt(w *world.World, x, y, z int) bool {
 func canDripThroughState(state uint16) bool {
 	if state == world.AirBlock {
 		return true
+	}
+	table := r2308PrecipStateLUT()
+	if int(state) < len(table) {
+		return table[state]&r2308PrecipCanDripThrough != 0
 	}
 	if fullCubeState(state) {
 		return false

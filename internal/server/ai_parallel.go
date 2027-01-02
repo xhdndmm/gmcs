@@ -42,15 +42,26 @@ const (
 
 const aiStateFlagOpenableMask = aiStateFlagDoor | aiStateFlagFenceGate | aiStateFlagTrapdoor
 
+const (
+	aiOpenableFlagDoorOpen uint8 = 1 << iota
+	aiOpenableFlagDoorIron
+	aiOpenableFlagDoorUpper
+	aiOpenableFlagFenceGateOpen
+	aiOpenableFlagTrapdoorOpen
+	aiOpenableFlagTrapdoorClosedBottom
+)
+
 var (
 	aiStateFlagsOnce sync.Once
 	aiStateFlags     []uint8
+	aiOpenableFlags  []uint8
 )
 
 func getAIStateFlags() []uint8 {
 	aiStateFlagsOnce.Do(func() {
 		const maxStates = 1 << 16
 		var tmp [maxStates]uint8
+		var openTmp [maxStates]uint8
 		maxIdx := 0
 		for st := 1; st < maxStates; st++ {
 			name, ok := registry.BlockNameByState(uint16(st))
@@ -58,14 +69,76 @@ func getAIStateFlags() []uint8 {
 				continue
 			}
 			var f uint8
+			var of uint8
 			if _, ok := registry.PlacementDoors[name]; ok {
 				f |= aiStateFlagDoor
+				if isIronDoorName(name) {
+					of |= aiOpenableFlagDoorIron
+				}
+				if entry, ok := r1607LookupDoor(uint16(st)); ok && entry.name == name && entry.variant <= 2 {
+					if entry.half == 1 {
+						of |= aiOpenableFlagDoorUpper
+					}
+					if entry.variant == 2 {
+						of |= aiOpenableFlagDoorOpen
+					}
+				}
 			}
 			if _, ok := registry.PlacementFenceGates[name]; ok {
 				f |= aiStateFlagFenceGate
+				state := uint16(st)
+				if openTable, ok := registry.PlacementFenceGatesOpen[name]; ok {
+					for inWall := 0; inWall < 2; inWall++ {
+						for facing := 0; facing < 4; facing++ {
+							if openTable[inWall][facing] == state {
+								of |= aiOpenableFlagFenceGateOpen
+							}
+						}
+					}
+				}
+				if powTable, ok := registry.PlacementFenceGatesPowered[name]; ok {
+					for inWall := 0; inWall < 2; inWall++ {
+						for facing := 0; facing < 4; facing++ {
+							if powTable[inWall][facing] == state {
+								of |= aiOpenableFlagFenceGateOpen
+							}
+						}
+					}
+				}
 			}
-			if _, ok := registry.PlacementTrapdoors[name]; ok {
+			if trapTable, ok := registry.PlacementTrapdoors[name]; ok {
 				f |= aiStateFlagTrapdoor
+				state := uint16(st)
+				for facing := 0; facing < 4; facing++ {
+					if trapTable[0][facing] == state {
+						of |= aiOpenableFlagTrapdoorClosedBottom
+					}
+				}
+				if cpTable, ok := registry.PlacementTrapdoorsClosedPowered[name]; ok {
+					for facing := 0; facing < 4; facing++ {
+						if cpTable[0][facing] == state {
+							of |= aiOpenableFlagTrapdoorClosedBottom
+						}
+					}
+				}
+				if openTable, ok := registry.PlacementTrapdoorsOpen[name]; ok {
+					for half := 0; half < 2; half++ {
+						for facing := 0; facing < 4; facing++ {
+							if openTable[half][facing] == state {
+								of |= aiOpenableFlagTrapdoorOpen
+							}
+						}
+					}
+				}
+				if powTable, ok := registry.PlacementTrapdoorsPowered[name]; ok {
+					for half := 0; half < 2; half++ {
+						for facing := 0; facing < 4; facing++ {
+							if powTable[half][facing] == state {
+								of |= aiOpenableFlagTrapdoorOpen
+							}
+						}
+					}
+				}
 			}
 			switch name {
 			case "minecraft:lava_cauldron":
@@ -84,15 +157,23 @@ func getAIStateFlags() []uint8 {
 			}
 			if f != 0 {
 				tmp[st] = f
+				openTmp[st] = of
 				maxIdx = st
 			}
 		}
 		if maxIdx > 0 {
 			aiStateFlags = make([]uint8, maxIdx+1)
 			copy(aiStateFlags, tmp[:maxIdx+1])
+			aiOpenableFlags = make([]uint8, maxIdx+1)
+			copy(aiOpenableFlags, openTmp[:maxIdx+1])
 		}
 	})
 	return aiStateFlags
+}
+
+func getAIOpenableFlags() []uint8 {
+	_ = getAIStateFlags()
+	return aiOpenableFlags
 }
 
 func aiStateFlagOf(state uint16) uint8 {
@@ -103,19 +184,28 @@ func aiStateFlagOf(state uint16) uint8 {
 	return flags[state]
 }
 
+func aiOpenableFlagOf(state uint16) uint8 {
+	flags := getAIOpenableFlags()
+	if int(state) >= len(flags) {
+		return 0
+	}
+	return flags[state]
+}
+
 // aiPathScratch holds worker-local reusable pathfinding state and closures so
 // per-mob A* calls avoid allocating new closures for every mob each tick.
 type aiPathScratch struct {
-	s          *Server
-	reader     aiChunkReader
-	m          *mob
-	amphibious bool
-	openDoors  bool
-	height     int
-	feetBlock  int
-	rangeY0    int
-	rangeLen   int
-	flags      []uint8
+	s             *Server
+	reader        aiChunkReader
+	m             *mob
+	amphibious    bool
+	openDoors     bool
+	height        int
+	feetBlock     int
+	rangeY0       int
+	rangeLen      int
+	flags         []uint8
+	openableFlags []uint8
 
 	gridFn     world.PathGrid
 	openableFn world.PathOpenable
@@ -127,6 +217,7 @@ func (ps *aiPathScratch) ensureClosures() {
 		return
 	}
 	ps.flags = getAIStateFlags()
+	ps.openableFlags = getAIOpenableFlags()
 	ps.gridFn = func(x, z int) (int, bool) {
 		c := ps.reader.chunkAt(x>>4, z>>4)
 		if c == nil {
@@ -147,7 +238,8 @@ func (ps *aiPathScratch) ensureClosures() {
 			}
 		}
 		if hasOpenable&aiStateFlagOpenableMask != 0 {
-			s := ps.s
+			openFlags := ps.openableFlags
+			openLen := len(openFlags)
 			feetBlock := ps.feetBlock
 			openDoors := ps.openDoors
 			if hasOpenable&aiStateFlagDoor != 0 {
@@ -157,21 +249,24 @@ func (ps *aiPathScratch) ensureClosures() {
 					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 						continue
 					}
-					name, ok := s.blockNameOf(state)
-					if !ok {
-						continue
+					var of uint8
+					if int(state) < openLen {
+						of = openFlags[state]
 					}
-					half, _ := doorHalfOf(name, state)
 					dy := y
-					if half == 1 {
+					if of&aiOpenableFlagDoorUpper != 0 {
 						dy--
 						state = probeOrChunkBlock(c, localX, dy, localZ, ps.rangeY0, probeRange)
-						name, ok = s.blockNameOf(state)
-						if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+						if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 							break
 						}
+						if int(state) < openLen {
+							of = openFlags[state]
+						} else {
+							of = 0
+						}
 					}
-					if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
+					if of&aiOpenableFlagDoorOpen != 0 || (openDoors && of&aiOpenableFlagDoorIron == 0) {
 						return dy, true
 					}
 					return 0, false
@@ -184,11 +279,7 @@ func (ps *aiPathScratch) ensureClosures() {
 					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 						continue
 					}
-					name, ok := s.blockNameOf(state)
-					if !ok {
-						continue
-					}
-					if fenceGateIsOpenState(name, state) || openDoors {
+					if (int(state) < openLen && openFlags[state]&aiOpenableFlagFenceGateOpen != 0) || openDoors {
 						return y, true
 					}
 					return 0, false
@@ -200,11 +291,11 @@ func (ps *aiPathScratch) ensureClosures() {
 					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagTrapdoor == 0 {
 						continue
 					}
-					name, ok := s.blockNameOf(state)
-					if !ok {
-						continue
+					var of uint8
+					if int(state) < openLen {
+						of = openFlags[state]
 					}
-					if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
+					if of&aiOpenableFlagTrapdoorOpen == 0 && of&aiOpenableFlagTrapdoorClosedBottom != 0 {
 						top := float64(y) + trapdoorSlabHeight
 						if top <= float64(feetBlock)+mobStepHeight {
 							return y, true
@@ -235,10 +326,11 @@ func (ps *aiPathScratch) ensureClosures() {
 		return feet, true
 	}
 	ps.openableFn = func(x, z int) bool {
-		s := ps.s
 		feetBlock := ps.feetBlock
 		flags := ps.flags
 		flagsLen := len(flags)
+		openFlags := ps.openableFlags
+		openLen := len(openFlags)
 		lowY := feetBlock - 3
 		highY := feetBlock + 2
 		var colBuf [6]uint16
@@ -256,23 +348,26 @@ func (ps *aiPathScratch) ensureClosures() {
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
+			var of uint8
+			if int(state) < openLen {
+				of = openFlags[state]
 			}
-			half, _ := doorHalfOf(name, state)
-			if half == 1 {
+			if of&aiOpenableFlagDoorUpper != 0 {
 				bidx := y - 1 - lowY
 				if bidx < 0 || bidx >= n {
 					break
 				}
 				state = colBuf[bidx]
-				name, ok = s.blockNameOf(state)
-				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+				if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
 				}
+				if int(state) < openLen {
+					of = openFlags[state]
+				} else {
+					of = 0
+				}
 			}
-			return !isIronDoorName(name) && !doorIsOpenState(name, state)
+			return of&(aiOpenableFlagDoorIron|aiOpenableFlagDoorOpen) == 0
 		}
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
@@ -284,11 +379,7 @@ func (ps *aiPathScratch) ensureClosures() {
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
-			}
-			return !fenceGateIsOpenState(name, state)
+			return int(state) >= openLen || openFlags[state]&aiOpenableFlagFenceGateOpen == 0
 		}
 		return false
 	}
@@ -365,16 +456,16 @@ type aiPrecomputed struct {
 	pathComputed bool
 }
 
-// aiChunkReader 是单个工作协程在单帧分区内使用的 4 槽直接映射区块句柄缓存：
-// 同一区块内的连续方块/列读取只需获取一次 World.mu.RLock，大幅减少多核下
-// 世界表读锁与 map 哈希的缓存行竞争；每次方块读写仍通过 Chunk.GetBlockState /
-// Chunk.CopyColumn 的区块读锁保护，保证与并发方块写入完全无竞争。
+// aiChunkReader 是单个工作协程在单帧分区内使用的 16 槽直接映射区块句柄缓存：
+// 同一 4×4 区块邻域内的连续方块/列读取无哈希冲突，只需获取一次 World.mu.RLock，
+// 大幅减少多核下世界表读锁与 map 哈希的缓存行竞争；每次方块读写仍通过
+// Chunk.GetBlockState / Chunk.CopyColumn 的区块读锁保护，保证与并发方块写入完全无竞争。
 type aiChunkReader struct {
 	w      *world.World
-	cx     [4]int
-	cz     [4]int
-	chunks [4]*world.Chunk
-	valid  [4]bool
+	cx     [16]int
+	cz     [16]int
+	chunks [16]*world.Chunk
+	valid  [16]bool
 }
 
 func (r *aiChunkReader) reset(w *world.World) {
@@ -382,14 +473,14 @@ func (r *aiChunkReader) reset(w *world.World) {
 		return
 	}
 	r.w = w
-	r.valid = [4]bool{}
+	r.valid = [16]bool{}
 }
 
 func (r *aiChunkReader) chunkAt(cx, cz int) *world.Chunk {
 	if r.w == nil {
 		return nil
 	}
-	slot := (cx*31 + cz) & 3
+	slot := ((cx & 3) << 2) | (cz & 3)
 	if r.valid[slot] && r.cx[slot] == cx && r.cz[slot] == cz {
 		return r.chunks[slot]
 	}
@@ -526,12 +617,9 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 		firstEnd = n
 	}
 
-	dispatched := 0
-	for part := 1; part < numParts; part++ {
-		if part*chunkSize >= n {
-			break
-		}
-		dispatched++
+	dispatched := (n - 1) / chunkSize
+	if dispatched > numParts-1 {
+		dispatched = numParts - 1
 	}
 	if dispatched > 0 {
 		p.wg.Add(dispatched)
@@ -1084,6 +1172,8 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 	rangeLen := maxY - rangeY0 + 1
 	flags := getAIStateFlags()
 	flagsLen := len(flags)
+	openFlags := getAIOpenableFlags()
+	openLen := len(openFlags)
 	return func(x, z int) (int, bool) {
 		c := r.chunkAt(x>>4, z>>4)
 		if c == nil {
@@ -1109,21 +1199,24 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 						continue
 					}
-					name, ok := s.blockNameOf(state)
-					if !ok {
-						continue
+					var of uint8
+					if int(state) < openLen {
+						of = openFlags[state]
 					}
-					half, _ := doorHalfOf(name, state)
 					dy := y
-					if half == 1 {
+					if of&aiOpenableFlagDoorUpper != 0 {
 						dy--
 						state = probeOrChunkBlock(c, localX, dy, localZ, rangeY0, probeRange)
-						name, ok = s.blockNameOf(state)
-						if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+						if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 							break
 						}
+						if int(state) < openLen {
+							of = openFlags[state]
+						} else {
+							of = 0
+						}
 					}
-					if doorIsOpenState(name, state) || (openDoors && !isIronDoorName(name)) {
+					if of&aiOpenableFlagDoorOpen != 0 || (openDoors && of&aiOpenableFlagDoorIron == 0) {
 						return dy, true
 					}
 					return 0, false
@@ -1137,11 +1230,7 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 						continue
 					}
-					name, ok := s.blockNameOf(state)
-					if !ok {
-						continue
-					}
-					if fenceGateIsOpenState(name, state) || openDoors {
+					if (int(state) < openLen && openFlags[state]&aiOpenableFlagFenceGateOpen != 0) || openDoors {
 						return y, true
 					}
 					return 0, false
@@ -1154,11 +1243,11 @@ func (s *Server) aiPathGrid(r *aiChunkReader, m *mob) world.PathGrid {
 					if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagTrapdoor == 0 {
 						continue
 					}
-					name, ok := s.blockNameOf(state)
-					if !ok {
-						continue
+					var of uint8
+					if int(state) < openLen {
+						of = openFlags[state]
 					}
-					if !trapdoorIsOpenState(name, state) && trapdoorClosedBottom(name, state) {
+					if of&aiOpenableFlagTrapdoorOpen == 0 && of&aiOpenableFlagTrapdoorClosedBottom != 0 {
 						top := float64(y) + trapdoorSlabHeight
 						if top <= float64(feetBlock)+mobStepHeight {
 							return y, true
@@ -1197,6 +1286,8 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 	feetBlock := int(math.Floor(m.Y))
 	flags := getAIStateFlags()
 	flagsLen := len(flags)
+	openFlags := getAIOpenableFlags()
+	openLen := len(openFlags)
 	return func(x, z int) bool {
 		lowY := feetBlock - 3
 		highY := feetBlock + 2
@@ -1215,23 +1306,26 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
+			var of uint8
+			if int(state) < openLen {
+				of = openFlags[state]
 			}
-			half, _ := doorHalfOf(name, state)
-			if half == 1 {
+			if of&aiOpenableFlagDoorUpper != 0 {
 				bidx := y - 1 - lowY
 				if bidx < 0 || bidx >= n {
 					break
 				}
 				state = colBuf[bidx]
-				name, ok = s.blockNameOf(state)
-				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
+				if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
 				}
+				if int(state) < openLen {
+					of = openFlags[state]
+				} else {
+					of = 0
+				}
 			}
-			return !isIronDoorName(name) && !doorIsOpenState(name, state)
+			return of&(aiOpenableFlagDoorIron|aiOpenableFlagDoorOpen) == 0
 		}
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
@@ -1243,11 +1337,7 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}
-			name, ok := s.blockNameOf(state)
-			if !ok {
-				continue
-			}
-			return !fenceGateIsOpenState(name, state)
+			return int(state) >= openLen || openFlags[state]&aiOpenableFlagFenceGateOpen == 0
 		}
 		return false
 	}

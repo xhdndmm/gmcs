@@ -273,7 +273,7 @@ func (s *Server) spreadingDirtTick(w *world.World, dim world.Dimension, x, y, z 
 		tx := x + s.nextInt(3) - 1
 		ty := y + s.nextInt(5) - 3
 		tz := z + s.nextInt(3) - 1
-		s.spreadDirtTarget(w, dim, name, tx, ty, tz)
+		s.spreadDirtTargetWithTable(w, dim, t, name, tx, ty, tz)
 	}
 }
 
@@ -283,10 +283,13 @@ func (s *Server) spreadDirtTarget(w *world.World, dim world.Dimension, name stri
 	if s == nil || w == nil {
 		return false
 	}
-	if _, ok := world.SectionIndex(y); !ok || !w.ChunkLoaded(x, z) {
+	return s.spreadDirtTargetWithTable(w, dim, r1807BlockSpreadTable(), name, x, y, z)
+}
+
+func (s *Server) spreadDirtTargetWithTable(w *world.World, dim world.Dimension, t *r1807BlockSpreadTableData, name string, x, y, z int) bool {
+	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	t := r1807BlockSpreadTable()
 	if r1807SpreadFlagsOf(t, w.BlockAtNoLoad(x, y, z))&r1807SpreadFlagDirt == 0 {
 		return false
 	}

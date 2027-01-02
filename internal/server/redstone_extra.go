@@ -72,7 +72,17 @@ func clockwiseDir(dir string) string {
 }
 
 func counterClockwiseDir(dir string) string {
-	return clockwiseDir(clockwiseDir(clockwiseDir(dir)))
+	switch dir {
+	case "north":
+		return "west"
+	case "west":
+		return "south"
+	case "south":
+		return "east"
+	case "east":
+		return "north"
+	}
+	return dir
 }
 
 // yawToFacing 把玩家朝向（yaw）转换为水平朝向名（0=南、90=西、180=北、270=东）。
@@ -265,6 +275,12 @@ func r2106ComparatorInfo(state uint16) (r2106ComparatorStateInfo, bool) {
 // checkDiodeUpdate 在方块更新后重算中继器/比较器：
 // 中继器补充 locked 状态与延迟切换调度；比较器调度输出刷新。
 func (s *Server) checkDiodeUpdate(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106RepeaterInfo(state); ok {
 		locked := s.repeaterLocked(w, pos, info.facing)
 		if locked != info.locked {
@@ -354,11 +370,14 @@ func (s *Server) diodeShouldPrioritize(w *world.World, pos [3]int, props map[str
 		return false
 	}
 	outputDir := oppositeDir(facing)
-	name, frontProps, ok := registry.StateProps(s.blockIfLoaded(w, offsetDir(pos, outputDir)))
-	if !ok || (name != repeaterName && name != comparatorName) {
-		return false
+	frontState := s.blockIfLoaded(w, offsetDir(pos, outputDir))
+	if info, ok := r2106RepeaterInfo(frontState); ok {
+		return info.facing != outputDir
 	}
-	return frontProps["facing"] != outputDir
+	if info, ok := r2106ComparatorInfo(frontState); ok {
+		return info.facing != outputDir
+	}
+	return false
 }
 
 // repeaterDelay 解析中继器的 delay 属性（1–4，缺省 1）。
@@ -379,6 +398,12 @@ func repeaterDelay(props map[string]string) int {
 
 // tickRepeater 处理中继器计划刻（原版 DiodeBlock.tick）。
 func (s *Server) tickRepeater(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106RepeaterInfo(state); ok {
 		if info.locked {
 			return
@@ -551,6 +576,12 @@ func (s *Server) daylightDetectorPower(w *world.World, pos [3]int) int {
 // 原版 DaylightDetectorBlock.updateSignal 只在有天空光的维度生效
 // （dimensionType().hasSkyLight()），下界/末地保持当前状态。
 func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	power, inverted, ok := daylightDetectorStateOf(state)
 	if !ok {
 		return
@@ -574,7 +605,10 @@ func (s *Server) tickDaylightDetector(w *world.World, dim world.Dimension, pos [
 // daylight_detector 不在 BlockPropertyStates 中，不能复用 setRedstoneBlock
 // （后者按属性名查询状态）。
 func (s *Server) setDaylightDetectorState(w *world.World, pos [3]int, state uint16) bool {
-	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
+	if s == nil || w == nil {
+		return false
+	}
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], state) {
 		return false
 	}
 	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(state))
@@ -599,6 +633,9 @@ func (s *Server) comparatorInputSignal(w *world.World, pos [3]int, state uint16)
 }
 
 func (s *Server) comparatorInputSignalFacing(w *world.World, pos [3]int, facing string) int {
+	if s == nil || w == nil {
+		return 0
+	}
 	back := offsetDir(pos, facing)
 	backState := s.blockIfLoaded(w, back)
 	signal := s.emittedSignal(w, back, facing)
@@ -636,39 +673,65 @@ func (s *Server) comparatorInputSignalFacing(w *world.World, pos [3]int, facing 
 }
 
 var r2106CauldronAnalogTable = sync.OnceValue(func() struct {
-	emptyState uint16
-	emptyOK    bool
-	lavaState  uint16
-	lavaOK     bool
-	waterMin   uint16
-	waterMax   uint16
-	waterOK    bool
-	snowMin    uint16
-	snowMax    uint16
-	snowOK     bool
+	emptyState  uint16
+	emptyOK     bool
+	lavaState   uint16
+	lavaOK      bool
+	waterMin    uint16
+	waterMax    uint16
+	waterOK     bool
+	waterLevels []int8
+	snowMin     uint16
+	snowMax     uint16
+	snowOK      bool
+	snowLevels  []int8
 } {
 	var t struct {
-		emptyState uint16
-		emptyOK    bool
-		lavaState  uint16
-		lavaOK     bool
-		waterMin   uint16
-		waterMax   uint16
-		waterOK    bool
-		snowMin    uint16
-		snowMax    uint16
-		snowOK     bool
+		emptyState  uint16
+		emptyOK     bool
+		lavaState   uint16
+		lavaOK      bool
+		waterMin    uint16
+		waterMax    uint16
+		waterOK     bool
+		waterLevels []int8
+		snowMin     uint16
+		snowMax     uint16
+		snowOK      bool
+		snowLevels  []int8
 	}
 	t.emptyState, t.emptyOK = registry.BlockStateIDs["minecraft:cauldron"]
 	t.lavaState, t.lavaOK = registry.BlockStateIDs["minecraft:lava_cauldron"]
 	if def, ok := registry.BlockStateIDs["minecraft:water_cauldron"]; ok {
 		if r, ok := registry.BlockStateRangeOf(def); ok && r.End >= r.Start {
 			t.waterMin, t.waterMax, t.waterOK = r.Start, r.End, true
+			t.waterLevels = make([]int8, int(r.End-r.Start)+1)
+			for st := r.Start; ; st++ {
+				if level, ok := cauldronLevel(st); ok {
+					t.waterLevels[st-r.Start] = int8(level)
+				} else {
+					t.waterLevels[st-r.Start] = -1
+				}
+				if st == r.End {
+					break
+				}
+			}
 		}
 	}
 	if def, ok := registry.BlockStateIDs["minecraft:powder_snow_cauldron"]; ok {
 		if r, ok := registry.BlockStateRangeOf(def); ok && r.End >= r.Start {
 			t.snowMin, t.snowMax, t.snowOK = r.Start, r.End, true
+			t.snowLevels = make([]int8, int(r.End-r.Start)+1)
+			for st := r.Start; ; st++ {
+				if level, ok := powderSnowCauldronLevel(st); ok {
+					t.snowLevels[st-r.Start] = int8(level)
+				} else {
+					t.snowLevels[st-r.Start] = -1
+				}
+				if st == r.End {
+					break
+				}
+			}
 		}
 	}
 	return t
@@ -686,18 +749,18 @@ func cauldronAnalogSignal(state uint16) (int, bool) {
 		return 3, true
 	}
 	if tab.waterOK && state >= tab.waterMin && state <= tab.waterMax {
-		level, ok := cauldronLevel(state)
-		if !ok {
+		level := tab.waterLevels[state-tab.waterMin]
+		if level < 0 {
 			return 0, false
 		}
-		return level, true
+		return int(level), true
 	}
 	if tab.snowOK && state >= tab.snowMin && state <= tab.snowMax {
-		level, ok := powderSnowCauldronLevel(state)
-		if !ok {
+		level := tab.snowLevels[state-tab.snowMin]
+		if level < 0 {
 			return 0, false
 		}
-		return level, true
+		return int(level), true
 	}
 	if tab.emptyOK && tab.lavaOK && tab.waterOK && tab.snowOK {
 		return 0, false
@@ -734,11 +797,57 @@ const (
 	beeNestBlockName = "minecraft:bee_nest"
 )
 
+type r2309BeehiveRange struct {
+	min    uint16
+	max    uint16
+	valid  bool
+	levels []int8
+}
+
+var r2309BeehiveAnalogTable = sync.OnceValue(func() [2]r2309BeehiveRange {
+	build := func(blockName string) r2309BeehiveRange {
+		def, ok := registry.BlockStateIDs[blockName]
+		if !ok {
+			return r2309BeehiveRange{}
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			return r2309BeehiveRange{}
+		}
+		levels := make([]int8, int(r.End-r.Start)+1)
+		for st := r.Start; ; st++ {
+			levels[st-r.Start] = -1
+			if name, props, ok := registry.StateProps(st); ok && name == blockName {
+				if level, err := strconv.Atoi(props["honey_level"]); err == nil && level >= 0 && level <= 5 {
+					levels[st-r.Start] = int8(level)
+				}
+			}
+			if st == r.End {
+				break
+			}
+		}
+		return r2309BeehiveRange{min: r.Start, max: r.End, valid: true, levels: levels}
+	}
+	return [2]r2309BeehiveRange{build(beehiveBlockName), build(beeNestBlockName)}
+})
+
 // beehiveAnalogSignal 返回蜂箱/蜂巢的比较器模拟输出（原版 1.21.11
 // BeehiveBlock.getAnalogOutputSignal，即 BeehiveBlockEntity.getAnalogOutput）：
 // 直接取 honey_level 方块状态值 0–5，与蜜蜂数量、蜂蜜存量无关。非蜂箱/蜂巢
 // 或状态缺少合法 honey_level 时 ok=false。
 func beehiveAnalogSignal(state uint16) (int, bool) {
+	tbl := r2309BeehiveAnalogTable()
+	if tbl[0].valid && state >= tbl[0].min && state <= tbl[0].max {
+		level := tbl[0].levels[state-tbl[0].min]
+		return int(level), level >= 0
+	}
+	if tbl[1].valid && state >= tbl[1].min && state <= tbl[1].max {
+		level := tbl[1].levels[state-tbl[1].min]
+		return int(level), level >= 0
+	}
+	if tbl[0].valid && tbl[1].valid {
+		return 0, false
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return 0, false
@@ -833,6 +942,12 @@ func (s *Server) comparatorShouldTurnOn(w *world.World, pos [3]int, state uint16
 
 // tickComparator 处理比较器计划刻（原版 DiodeBlock.tick）。
 func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106ComparatorInfo(state); ok {
 		want := s.comparatorShouldTurnOn(w, pos, state)
 		switch {
@@ -892,6 +1007,12 @@ func (s *Server) tickComparator(w *world.World, dim world.Dimension, pos [3]int,
 // refreshComparatorOutput 立即刷新比较器的 powered 状态
 // （原版 ComparatorBlock.refreshOutputState，用于右键切换模式后）。
 func (s *Server) refreshComparatorOutput(w *world.World, pos [3]int) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	state := s.blockIfLoaded(w, pos)
 	if info, ok := r2106ComparatorInfo(state); ok {
 		want := s.comparatorShouldTurnOn(w, pos, state)
@@ -977,6 +1098,12 @@ func accumulateAnalogFill(stack item.Stack, fill *float64, nonEmpty *int) {
 }
 
 func (s *Server) containerAnalogSignalWithState(w *world.World, pos [3]int, state uint16, name string) int {
+	if s == nil || w == nil {
+		return 0
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return 0
+	}
 	if name == "minecraft:lectern" {
 		if signal, ok := s.lecternAnalogSignal(w, pos); ok {
 			return signal
@@ -1042,6 +1169,9 @@ func (s *Server) containerAnalogSignalWithState(w *world.World, pos [3]int, stat
 		}
 		opened.mu.Unlock()
 	default:
+		if !w.ChunkLoaded(pos[0], pos[2]) {
+			return 0
+		}
 		entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
 		if err != nil {
 			return 0
@@ -1103,6 +1233,12 @@ func (s *Server) checkTorchUpdate(w *world.World, dim world.Dimension, pos [3]in
 
 // tickTorch 处理火把计划刻（原版 RedstoneTorchBlock.tick，含熔断）。
 func (s *Server) tickTorch(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok || (name != redstoneTorchName && name != redstoneWallTorchName) {
 		return
@@ -1158,6 +1294,9 @@ func (s *Server) pruneTorchTogglesLocked() {
 // torchToggledTooFrequently 统计火把在窗口内的切换次数；add=true 时把本次
 // 切换计入（原版 isToggledTooFrequently）。
 func (s *Server) torchToggledTooFrequently(dim world.Dimension, pos [3]int, add bool) bool {
+	if s == nil {
+		return false
+	}
 	// 坐标已被换成非火把方块时，旧火把的熔断历史不再适用；否则新放下的
 	// 火把会继承同坐标上一只火把的切换次数而提前熔断。
 	if w := s.worldFor(dim); w == nil || !isTorchState(w.BlockAtNoLoad(pos[0], pos[1], pos[2])) {
@@ -1291,6 +1430,12 @@ func (s *Server) notifyObservers(dim world.Dimension, x, y, z int) {
 // tickObserver 处理侦测器计划刻（原版 ObserverBlock.tick）：
 // 未通电→通电并再排一次（构成 2 tick 脉冲）；已通电→断电。
 func (s *Server) tickObserver(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
 	if info, ok := r2106ObserverInfo(state); ok {
 		if info.powered {
 			if next, ok := r1408ObserverTogglePowered(state); ok {

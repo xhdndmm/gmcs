@@ -63,6 +63,10 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		}
 		nbt = strings.Join(fields[1:], " ")
 	}
+	if !isFiniteSummonCoord(x, y, z) || math.Abs(x) > maxSummonCoord || math.Abs(z) > maxSummonCoord {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效或超出世界边界。"))
+		return commandFailure()
+	}
 	if handled, ok := s.summonSimpleEntity(player, source.dim, wanted, x, y, z, nbt); ok {
 		if !handled {
 			return commandFailure()
@@ -70,7 +74,7 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		return commandSuccess(1)
 	}
 	if display, ok := displayKindFromName(wanted); ok {
-		if _, ok := world.SectionIndex(int(y)); !ok {
+		if _, ok := world.SectionIndex(int(math.Floor(y))); !ok {
 			player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
 			return
 		}
@@ -99,7 +103,7 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		player.tryWrite(protocol.EncodeSystemChat("不支持的实体：" + fields[0]))
 		return
 	}
-	if _, ok := world.SectionIndex(int(y)); !ok {
+	if _, ok := world.SectionIndex(int(math.Floor(y))); !ok {
 		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
 		return
 	}
@@ -181,7 +185,16 @@ const (
 	maxSummonParticleMagnitude    = 64.0
 	maxSummonFireworkLife         = 1200
 	maxSummonTNTFuse              = 1200
+	maxSummonCoord                = 30000000.0
+	maxSummonXPOrbValue           = 32767
+	maxSummonNBTNestingDepth      = 32
 )
+
+func isFiniteSummonCoord(x, y, z float64) bool {
+	return !math.IsNaN(x) && !math.IsInf(x, 0) &&
+		!math.IsNaN(y) && !math.IsInf(y, 0) &&
+		!math.IsNaN(z) && !math.IsInf(z, 0)
+}
 
 // summonAreaEffectCloud 处理 /summon minecraft:area_effect_cloud：解析
 // Radius/Duration/WaitTime/ReapplicationDelay/RadiusPerTick 并创建无药水
@@ -431,7 +444,11 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		!isVehicle && !isProjectile {
 		return false, false
 	}
-	if _, inRange := world.SectionIndex(int(y)); !inRange {
+	if !isFiniteSummonCoord(x, y, z) || math.Abs(x) > maxSummonCoord || math.Abs(z) > maxSummonCoord {
+		player.tryWrite(protocol.EncodeSystemChat("坐标无效或超出世界边界。"))
+		return false, true
+	}
+	if _, inRange := world.SectionIndex(int(math.Floor(y))); !inRange {
 		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出世界范围。"))
 		return false, true
 	}
@@ -806,7 +823,7 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		value := int32(1)
 		if raw, exists := values["Value"]; exists {
 			parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
-			if err != nil || parsed <= 0 {
+			if err != nil || parsed <= 0 || parsed > maxSummonXPOrbValue {
 				player.tryWrite(protocol.EncodeSystemChat("Value 无效。"))
 				return false, true
 			}
@@ -1069,6 +1086,9 @@ func splitSummonFields(line string) ([]string, error) {
 			}
 		case '{', '[':
 			depth++
+			if depth > maxSummonNBTNestingDepth {
+				return nil, errTooDeepSummonNBT
+			}
 			if start < 0 {
 				start = i
 			}
@@ -1101,6 +1121,7 @@ func splitSummonFields(line string) ([]string, error) {
 
 var (
 	errUnclosedSummonQuote = &summonParseError{"未闭合的引号"}
+	errTooDeepSummonNBT    = &summonParseError{"NBT 嵌套深度超过上限"}
 	errUnbalancedSummonNBT = &summonParseError{"NBT 括号不平衡"}
 )
 

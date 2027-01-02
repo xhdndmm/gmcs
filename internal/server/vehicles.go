@@ -2646,9 +2646,10 @@ func (s *Server) tickVehicles(players []*session) {
 					v.OutOfControlTicks = 0
 					v.VelY = 0
 				}
+				vBox := vehicleBox(v)
 				// 水流推动（原版 updateInWaterStateAndDoFluidPushing）：即使无玩家
 				// 划桨，船也会随流动水漂移。
-				if fx, _, fz := s.itemWaterFlowPush(w, vehicleBox(v), v.VelX, v.VelZ); fx != 0 || fz != 0 {
+				if fx, _, fz := s.itemWaterFlowPush(w, vBox, v.VelX, v.VelZ); fx != 0 || fz != 0 {
 					v.VelX += fx
 					v.VelZ += fz
 				}
@@ -2666,19 +2667,23 @@ func (s *Server) tickVehicles(players []*session) {
 					v.VelZ *= scale
 				}
 				if v.VelY != 0 {
-					dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+					dy := w.ClipMove(vBox, 1, v.VelY)
 					v.Y += dy
+					vBox.MinY += dy
+					vBox.MaxY += dy
 					if dy != v.VelY {
 						v.VelY = 0
 					}
 				}
 				// 水/冰面均做逐轴碰撞，避免船穿过岸边方块。
-				dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+				dx := w.ClipMove(vBox, 0, v.VelX)
 				v.X += dx
+				vBox.MinX += dx
+				vBox.MaxX += dx
 				if dx != v.VelX {
 					v.VelX = 0
 				}
-				dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+				dz := w.ClipMove(vBox, 2, v.VelZ)
 				v.Z += dz
 				if dz != v.VelZ {
 					v.VelZ = 0
@@ -2861,17 +2866,22 @@ func (s *Server) tickVehicles(players []*session) {
 				// 否则脱轨矿车会直接穿过墙体。
 				v.Pitch = 0
 				v.VelY -= vehicleGravity
-				dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+				vBox := vehicleBox(v)
+				dx := w.ClipMove(vBox, 0, v.VelX)
 				v.X += dx
+				vBox.MinX += dx
+				vBox.MaxX += dx
 				if dx != v.VelX {
 					v.VelX = 0
 				}
-				dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+				dz := w.ClipMove(vBox, 2, v.VelZ)
 				v.Z += dz
+				vBox.MinZ += dz
+				vBox.MaxZ += dz
 				if dz != v.VelZ {
 					v.VelZ = 0
 				}
-				dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+				dy := w.ClipMove(vBox, 1, v.VelY)
 				v.Y += dy
 				if dy != v.VelY {
 					v.VelY = 0
@@ -2909,17 +2919,22 @@ func (s *Server) tickVehicles(players []*session) {
 			v.VelY -= vehicleGravity
 			v.VelX *= friction
 			v.VelZ *= friction
-			dx := w.ClipMove(vehicleBox(v), 0, v.VelX)
+			vBox := vehicleBox(v)
+			dx := w.ClipMove(vBox, 0, v.VelX)
 			v.X += dx
+			vBox.MinX += dx
+			vBox.MaxX += dx
 			if dx != v.VelX {
 				v.VelX = 0
 			}
-			dz := w.ClipMove(vehicleBox(v), 2, v.VelZ)
+			dz := w.ClipMove(vBox, 2, v.VelZ)
 			v.Z += dz
+			vBox.MinZ += dz
+			vBox.MaxZ += dz
 			if dz != v.VelZ {
 				v.VelZ = 0
 			}
-			dy := w.ClipMove(vehicleBox(v), 1, v.VelY)
+			dy := w.ClipMove(vBox, 1, v.VelY)
 			v.Y += dy
 			if dy != v.VelY {
 				v.VelY = 0

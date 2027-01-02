@@ -437,10 +437,13 @@ func (s *Server) fireCheckBurnOut(w *world.World, dim world.Dimension, pos [3]in
 // fireCheckBurnOutWithTarget 与 fireCheckBurnOut 相同，但复用调用方已读取的 target；
 // 返回 true 表示修改了目标方块（调用方据此失效 spreadBox）。
 func (s *Server) fireCheckBurnOutWithTarget(w *world.World, dim world.Dimension, pos [3]int, target uint16, chance, age int) bool {
+	return s.r2405FireCheckBurnOutWithTarget(w, dim, pos, target, chance, age, r1607FireTables())
+}
+
+func (s *Server) r2405FireCheckBurnOutWithTarget(w *world.World, dim world.Dimension, pos [3]int, target uint16, chance, age int, tbl *r1607FireData) bool {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return false
 	}
-	tbl := r1607FireTables()
 	flammability := int(tbl.flammable[target].flammability)
 	// 原版无论可燃度是否为 0 都会消耗一次随机数，这里保持一致。
 	if s.nextInt(chance) >= flammability {
@@ -597,7 +600,6 @@ func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [
 			s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(updated))
 		}
 	}
-	increasedBurnout := s.fireIncreasedBurnout(w, pos)
 	if !infiniburn {
 		if !nearFuel {
 			// 原版：下方顶面不再完整，或顶面完整但 age 已超过 3 → 熄灭；
@@ -612,6 +614,7 @@ func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [
 			return
 		}
 	}
+	increasedBurnout := s.fireIncreasedBurnout(w, pos)
 	// 燃烧判定：原版顺序为 EAST、WEST、下方、上方、NORTH、SOUTH，
 	// 基数为 300/300/250/250/300/300（群系属性开启时整体 -50）。
 	chance := 300
@@ -625,7 +628,7 @@ func (s *Server) r1607FireTickBodyAge(w *world.World, dim world.Dimension, pos [
 		} else {
 			target = w.BlockAtNoLoad(npos[0], npos[1], npos[2])
 		}
-		if s.fireCheckBurnOutWithTarget(w, dim, npos, target, c, age) {
+		if s.r2405FireCheckBurnOutWithTarget(w, dim, npos, target, c, age, tbl) {
 			boxValid = false
 		}
 	}

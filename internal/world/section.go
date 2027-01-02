@@ -281,6 +281,9 @@ func (st *sectionStorage) grow() {
 					usedCount++
 				}
 			}
+			if usedCount == 256 {
+				break
+			}
 		}
 		if usedCount < 256 {
 			var remap [256]uint8
@@ -292,11 +295,14 @@ func (st *sectionStorage) grow() {
 				}
 			}
 			for w, word := range st.data {
-				var out uint64
-				for shift := uint(0); shift < 64; shift += 8 {
-					out |= uint64(remap[byte(word>>shift)]) << shift
-				}
-				st.data[w] = out
+				st.data[w] = uint64(remap[byte(word)]) |
+					uint64(remap[byte(word>>8)])<<8 |
+					uint64(remap[byte(word>>16)])<<16 |
+					uint64(remap[byte(word>>24)])<<24 |
+					uint64(remap[byte(word>>32)])<<32 |
+					uint64(remap[byte(word>>40)])<<40 |
+					uint64(remap[byte(word>>48)])<<48 |
+					uint64(remap[byte(word>>56)])<<56
 			}
 			st.palette = compacted
 			st.lastIdx = 0

@@ -626,8 +626,18 @@ func isMacroFunction(lines []string) bool {
 
 // expandFunctionMacroLine 去掉宏行的 '$' 并把 $(name) 占位符替换为参数值。
 // 缺少参数或占位符语法不完整时返回错误。
+func hasMacroIllegalControl(value string) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c == '\r' || c == '\n' || c == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func expandFunctionMacroLine(line string, args map[string]string) (string, error) {
-	line = strings.TrimSpace(line)
+	line = r1510TrimSpace(line)
 	if len(line) > 0 && line[0] == '$' {
 		line = line[1:]
 	}
@@ -668,7 +678,7 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		if !ok {
 			return "", fmt.Errorf("缺少宏参数：%s", name)
 		}
-		if strings.ContainsAny(value, "\r\n\x00") {
+		if hasMacroIllegalControl(value) {
 			return "", fmt.Errorf("宏参数 %s 包含非法控制字符", name)
 		}
 		if expanded.Len()+len(value) > maxFunctionMacroLineBytes {

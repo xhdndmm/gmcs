@@ -27,7 +27,7 @@ func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
 			return false, nil
 		}
 	}
-	spec = strings.ToLower(strings.TrimSpace(spec))
+	spec = r1610LowerASCII(r1610TrimSpace(spec))
 	if spec == "" {
 		return false, fmt.Errorf("方块状态为空")
 	}
@@ -37,7 +37,7 @@ func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
 		if !strings.HasSuffix(spec, "]") {
 			return false, fmt.Errorf("属性列表缺少 ]")
 		}
-		namePart = strings.TrimSpace(spec[:open])
+		namePart = r1610TrimSpace(spec[:open])
 		parsed, err := parseBlockStateProps(spec[open+1 : len(spec)-1])
 		if err != nil {
 			return false, err
@@ -46,14 +46,14 @@ func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
 	} else if strings.ContainsAny(spec, "]=") {
 		return false, fmt.Errorf("属性列表缺少 [")
 	}
-	wantName := qualifyBlockName(namePart)
+	wantName := r1610QualifyBlockNameLower(namePart)
 	if wantName == "" {
 		return false, fmt.Errorf("方块名为空")
 	}
 	if _, err := registry.BlockStateID(wantName); err != nil {
 		return false, fmt.Errorf("未知方块：%s", namePart)
 	}
-	if !strings.EqualFold(name, wantName) {
+	if name != wantName && !strings.EqualFold(name, wantName) {
 		return false, nil
 	}
 	if len(props) == 0 {
@@ -86,7 +86,7 @@ func (s *Server) executeConditionWithExecutor(executor, actor *session, source c
 	if len(tokens) < 2 {
 		return false, false, fmt.Errorf("用法：/execute if|unless <block|entity|score> ...")
 	}
-	kind := strings.ToLower(tokens[1])
+	kind := r1610LowerASCII(tokens[1])
 	switch kind {
 	case "block":
 		if len(tokens) < 6 {
@@ -104,7 +104,7 @@ func (s *Server) executeConditionWithExecutor(executor, actor *session, source c
 		if !w.ChunkLoaded(bx>>4, bz>>4) {
 			return negate, true, nil
 		}
-		want := strings.TrimSpace(tokens[5])
+		want := r1610TrimSpace(tokens[5])
 		state := w.BlockAtNoLoad(bx, by, bz)
 		ok := false
 		if strings.HasPrefix(want, "#") {
@@ -143,7 +143,7 @@ func (s *Server) executeConditionWithExecutor(executor, actor *session, source c
 			if !ok || def == nil {
 				return false, false, fmt.Errorf("该方块不是容器：%s", blockName)
 			}
-			slotText := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tokens[6]), "container."))
+			slotText := r1610LowerASCII(strings.TrimPrefix(r1610TrimSpace(tokens[6]), "container."))
 			slot, parseErr := strconv.Atoi(slotText)
 			if parseErr != nil || slot < 0 || slot >= def.Slots {
 				return false, false, fmt.Errorf("无效容器槽位：%s", tokens[6])
@@ -472,7 +472,7 @@ func (s *Server) commandBlockContainerSlot(w *world.World, dim world.Dimension, 
 
 // executeMobEquipmentSlot 把物品谓词槽位名映射到生物装备槽索引。
 func executeMobEquipmentSlot(text string) (int, bool) {
-	switch strings.ToLower(strings.TrimSpace(text)) {
+	switch r1610LowerASCII(r1610TrimSpace(text)) {
 	case "weapon.mainhand":
 		return protocol.EquipmentMainHand, true
 	case "weapon.offhand":
@@ -492,7 +492,7 @@ func executeMobEquipmentSlot(text string) (int, bool) {
 }
 
 func executeItemSlot(target *session, text string) (int, bool) {
-	text = strings.ToLower(strings.TrimSpace(text))
+	text = r1610LowerASCII(r1610TrimSpace(text))
 	switch text {
 	case "weapon.mainhand":
 		return target.selectedHotbarSlot(), true
@@ -532,7 +532,7 @@ func executeItemSlot(target *session, text string) (int, bool) {
 }
 
 func executeItemPredicate(stack item.Stack, predicate string) (bool, error) {
-	predicate = strings.TrimSpace(predicate)
+	predicate = r1610TrimSpace(predicate)
 	if predicate == "" {
 		return false, fmt.Errorf("物品谓词不能为空")
 	}
@@ -564,24 +564,36 @@ func (s *Server) scoreboardScore(target, objective string) int32 {
 const maxCommandScoreFilterEntries = 64
 
 func parseCommandScoresFilter(expression string) (map[string]string, bool) {
-	expression = strings.TrimSpace(expression)
+	expression = r1610TrimSpace(expression)
 	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
 		return nil, false
 	}
-	fields := make(map[string]string)
-	body := strings.TrimSpace(expression[1 : len(expression)-1])
-	if body != "" {
-		parts := splitTopLevel(body, ',')
-		if len(parts) > maxCommandScoreFilterEntries {
+	body := r1610TrimSpace(expression[1 : len(expression)-1])
+	if body == "" {
+		return make(map[string]string), true
+	}
+	hint := strings.Count(body, ",") + 1
+	if hint > maxCommandScoreFilterEntries {
+		hint = maxCommandScoreFilterEntries
+	}
+	fields := make(map[string]string, hint)
+	count := 0
+	for pos := 0; pos <= len(body); {
+		field, next := r1410NextTopLevel(body, ',', pos)
+		count++
+		if count > maxCommandScoreFilterEntries {
 			return nil, false
 		}
-		for _, field := range parts {
-			objective, rawRange, ok := strings.Cut(field, "=")
-			if !ok || strings.TrimSpace(objective) == "" {
-				return nil, false
-			}
-			fields[strings.TrimSpace(objective)] = strings.TrimSpace(rawRange)
+		objective, rawRange, ok := strings.Cut(field, "=")
+		objective = r1610TrimSpace(objective)
+		if !ok || objective == "" {
+			return nil, false
 		}
+		fields[objective] = r1610TrimSpace(rawRange)
+		if next < 0 {
+			break
+		}
+		pos = next
 	}
 	return fields, true
 }
@@ -602,7 +614,7 @@ func (s *Server) commandScoresMatchParsed(target string, fields map[string]strin
 }
 
 func scoreboardRangeContains(raw string, score int32) bool {
-	raw = strings.TrimSpace(raw)
+	raw = r1610TrimSpace(raw)
 	if raw == "" {
 		return false
 	}
@@ -652,7 +664,7 @@ func (s *Server) parseExecuteConditionWithExecutor(executor, actor *session, sou
 	if len(tokens) < 2 {
 		return false, 0, fmt.Errorf("用法：/execute if|unless <条件>")
 	}
-	switch strings.ToLower(tokens[1]) {
+	switch r1610LowerASCII(tokens[1]) {
 	case "block":
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless block <x> <y> <z> <方块>")
@@ -734,7 +746,7 @@ func (s *Server) parseExecuteConditionWithExecutor(executor, actor *session, sou
 		if len(tokens) < 4 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless data <entity|block> ...")
 		}
-		switch strings.ToLower(tokens[2]) {
+		switch r1610LowerASCII(tokens[2]) {
 		case "entity":
 			if len(tokens) < 5 {
 				return false, 0, fmt.Errorf("用法：/execute if|unless data entity <目标> <路径>")

@@ -693,8 +693,22 @@ func (r *Router) treeLogPositions(chunk *GeneratedChunk, world *featureWorld, co
 }
 
 func isLogSurfaceName(name string) bool {
-	return strings.HasSuffix(name, "_log") || strings.HasSuffix(name, "_wood") ||
-		strings.HasSuffix(name, "_stem") || strings.HasSuffix(name, "_hyphae")
+	n := len(name)
+	if n < 4 {
+		return false
+	}
+	switch name[n-1] {
+	case 'g':
+		return name[n-4:] == "_log"
+	case 'd':
+		return n >= 5 && name[n-5:] == "_wood"
+	case 'm':
+		return n >= 5 && name[n-5:] == "_stem"
+	case 'e':
+		return n >= 7 && name[n-7:] == "_hyphae"
+	default:
+		return false
+	}
 }
 
 func shuffleFeaturePositions(random *legacyRandom, positions []featurePosition) {
@@ -1212,7 +1226,11 @@ func oreTargetMatchesID(target *oreTarget, id uint16) bool {
 				return (target.fastTagMask[word] & bit) != 0
 			}
 		}
-		return registry.BlockNameInTag(strings.TrimPrefix(target.tag, "#"), SurfaceBlockByID(id).Name)
+		tag := target.tag
+		if len(tag) > 0 && tag[0] == '#' {
+			tag = tag[1:]
+		}
+		return registry.BlockNameInTag(tag, SurfaceBlockByID(id).Name)
 	}
 	if target.block == "" {
 		return true

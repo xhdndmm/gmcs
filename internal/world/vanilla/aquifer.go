@@ -640,11 +640,11 @@ func (a *Aquifer) ComputeSubstance(x, y, z int, density float64) (kind fluidKind
 		a.lastGridValid = true
 	}
 
-	cells := a.cachedCells
+	cells := &a.cachedCells
 	d0, d1, d2, d3 := math.MaxInt32, math.MaxInt32, math.MaxInt32, math.MaxInt32
 	var i0, i1, i2, i3 int
 	for k := 0; k < 12; k++ {
-		c := cells[k]
+		c := &cells[k]
 		dx := int(c.px) - x
 		dy := int(c.py) - y
 		dz := int(c.pz) - z
@@ -772,7 +772,7 @@ func (a *Aquifer) calculatePressure(x, y, z int, first, second fluidStatus, cach
 	var noiseValue float64
 	if slope < -2 || slope > 2 {
 		noiseValue = 0
-	} else if math.IsNaN(*cached) {
+	} else if *cached != *cached {
 		*cached = a.evaluator.Evaluate(a.barrier, Context{X: x, Y: y, Z: z})
 		noiseValue = *cached
 	} else {

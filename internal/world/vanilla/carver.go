@@ -296,6 +296,7 @@ type carvingContext struct {
 	chunk        *GeneratedChunk
 	aquifer      *Aquifer
 	mask         []bool
+	maskBits     []uint64
 	canyonWidths []float32
 }
 
@@ -328,14 +329,14 @@ func (f carveSkipFilter) shouldSkip(nx, ny, nz float64, blockY int) bool {
 }
 
 type carveScratch struct {
-	mask         []bool
+	maskBits     []uint64
 	canyonWidths []float32
 }
 
 var carveMaskPool = sync.Pool{
 	New: func() any {
 		return &carveScratch{
-			mask: make([]bool, 0, 16*16*384),
+			maskBits: make([]uint64, 0, (16*16*384+63)>>6),
 		}
 	},
 }
@@ -352,15 +353,16 @@ func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes
 	initialized := false
 	defer func() {
 		if scratch != nil {
-			scratch.mask = context.mask
+			scratch.maskBits = context.maskBits
 			scratch.canyonWidths = context.canyonWidths
 			carveMaskPool.Put(scratch)
 		}
 	}()
 	random := newWorldgenRandom()
 	for sourceX := chunk.ChunkX - 8; sourceX <= chunk.ChunkX+8; sourceX++ {
+		qx := sourceX << 2
 		for sourceZ := chunk.ChunkZ - 8; sourceZ <= chunk.ChunkZ+8; sourceZ++ {
-			biome := biomes.BiomeAtBlock(sourceX*16, 0, sourceZ*16)
+			biome := biomes.BiomeAt(qx, 0, sourceZ<<2)
 			names := biomeCarvers[biome]
 			if len(names) == 0 {
 				continue
@@ -379,18 +381,19 @@ func (r *Router) carveChunk(chunk *GeneratedChunk, sampler *ChunkSampler, biomes
 				}
 				if !initialized {
 					scratch = carveMaskPool.Get().(*carveScratch)
-					mask := scratch.mask
-					if cap(mask) < len(chunk.blocks) {
-						mask = make([]bool, len(chunk.blocks))
+					needWords := (len(chunk.blocks) + 63) >> 6
+					maskBits := scratch.maskBits
+					if cap(maskBits) < needWords {
+						maskBits = make([]uint64, needWords)
 					} else {
-						mask = mask[:len(chunk.blocks)]
-						clear(mask)
+						maskBits = maskBits[:needWords]
+						clear(maskBits)
 					}
 					context = carvingContext{
 						router:       r,
 						chunk:        chunk,
 						aquifer:      sampler.Aquifer(),
-						mask:         mask,
+						maskBits:     maskBits,
 						canyonWidths: scratch.canyonWidths,
 					}
 					initialized = true
@@ -733,7 +736,9 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	snap := blockInternSnap.Load()
 	entries := snap.entries
 	blocks := c.chunk.blocks
-	mask := c.mask
+	maskBits := c.maskBits
+	maskBool := c.mask
+	useBits := len(maskBits) > 0
 	chunkMinX := c.chunk.MinX
 	chunkMinY := c.chunk.MinY
 	chunkMinZ := c.chunk.MinZ
@@ -741,6 +746,10 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	lastID := ^uint16(0)
 	lastReplaceable := false
 	noCapture := c.chunk.capture == nil && c.chunk.captureCompact == nil
+	skipMode := skipFilter.mode
+	skipFloor := skipFilter.floor
+	skipMinY := skipFilter.minY
+	skipWidthFactors := skipFilter.widthFactors
 	for x := minX; x <= maxX; x++ {
 		nx := (float64(x) + 0.5 - centerX) / radiusX
 		nx2 := nx * nx
@@ -750,23 +759,46 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 		localX := x - chunkMinX
 		for z := minZ; z <= maxZ; z++ {
 			nz := (float64(z) + 0.5 - centerZ) / radiusZ
-			if nx2+nz*nz >= 1 {
+			nx2nz2 := nx2 + nz*nz
+			if nx2nz2 >= 1 {
 				continue
 			}
 			index := maxYBase + (z-chunkMinZ)*16 + localX
+			wordIdx := index >> 6
+			bit := uint64(1) << (uint(index) & 63)
 			for y := maxY; y > minY; y-- {
-				if mask[index] {
+				if useBits {
+					if maskBits[wordIdx]&bit != 0 {
+						index -= 256
+						wordIdx -= 4
+						continue
+					}
+				} else if maskBool[index] {
 					index -= 256
+					wordIdx -= 4
 					continue
 				}
 				ny := (float64(y) - 0.5 - centerY) / radiusY
-				if skipFilter.shouldSkip(nx, ny, nz, y) {
+				var skip bool
+				if skipMode == carveSkipCave {
+					skip = ny <= skipFloor || nx2nz2+ny*ny >= 1
+				} else if skipMode == carveSkipCanyon {
+					wi := y - skipMinY - 1
+					skip = wi < 0 || wi >= len(skipWidthFactors) || nx2nz2*float64(skipWidthFactors[wi])+ny*ny/6 >= 1
+				}
+				if skip {
 					index -= 256
+					wordIdx -= 4
 					continue
 				}
-				mask[index] = true
+				if useBits {
+					maskBits[wordIdx] |= bit
+				} else {
+					maskBool[index] = true
+				}
 				id := blocks[index]
 				index -= 256
+				wordIdx -= 4
 				if id != lastID {
 					lastID = id
 					if int(id) >= len(entries) {

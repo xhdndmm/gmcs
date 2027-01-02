@@ -369,7 +369,9 @@ func (s *session) playReadLoop() {
 		// 窗口方块的有效性检查（原版 ServerPlayer#tick 的 stillValid）：
 		// 玩家走远或方块变化时自动关闭窗口。放在读循环里执行，
 		// 保证窗口字段仍只由本会话的读循环串行访问。
-		s.server.closeWindowOutOfReach(s)
+		if s.hasAnyOpenWindow() {
+			s.server.closeWindowOutOfReach(s)
+		}
 		switch packetID {
 		case protocol.PlayServerboundPacketIDKeepAlive:
 			id, err := protocol.ParsePlayKeepAlive(packet)
@@ -998,12 +1000,14 @@ func (s *session) playReadLoop() {
 		// 打开的窗口是否仍然有效（原版 stillValid 每 tick 检查）。
 		// 实体容器（箱子船/箱子矿车/箱子驴等）没有方块，改查实体是否
 		// 仍存在并在交互距离内；containerStillValid 只适用于方块容器。
-		if container := s.connContainer(); container != nil && (container.mob != nil || container.vehicle != nil) {
-			if !s.server.entityContainerStillValid(s, container) {
-				s.server.closeContainer(s, true)
+		if s.hasAnyOpenWindow() {
+			if container := s.connContainer(); container != nil && (container.mob != nil || container.vehicle != nil) {
+				if !s.server.entityContainerStillValid(s, container) {
+					s.server.closeContainer(s, true)
+				}
+			} else {
+				s.validateOpenWindow()
 			}
-		} else {
-			s.validateOpenWindow()
 		}
 		// 装备快照（活动栏/盔甲变化随 Set Equipment 广播给其他玩家）。
 		s.refreshEquipmentSnapshot()
@@ -1012,6 +1016,27 @@ func (s *session) playReadLoop() {
 		s.flushWrites()
 		s.server.drainPlayerWrites()
 	}
+}
+
+// hasAnyOpenWindow checks whether the session has any open container or crafting
+// window under a single stateMu lock (fast path when no window is open).
+func (s *session) hasAnyOpenWindow() bool {
+	if s.connContainer() != nil {
+		return true
+	}
+	s.stateMu.Lock()
+	open := s.openCraft != nil ||
+		s.stonecutter != nil ||
+		s.smithing != nil ||
+		s.anvil != nil ||
+		s.grindstone != nil ||
+		s.enchanting != nil ||
+		s.loom != nil ||
+		s.cartography != nil ||
+		s.lectern != nil ||
+		s.openEnder
+	s.stateMu.Unlock()
+	return open
 }
 
 // getOpenCraft 返回打开的工作台合成状态（线程安全）。

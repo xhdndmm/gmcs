@@ -264,6 +264,9 @@ func r1607GoatHornSoundID(stack item.Stack) (int32, bool) {
 // 冷却期间直接忽略（原版 GoatHornItem 在冷却外才播放）；山羊角不消耗。
 // 音效分类为 records（原版 SoundSource.RECORDS），位置取玩家当前位置。
 func (s *Server) useGoatHorn(player *session, stack item.Stack) {
+	if s == nil || player == nil || player.isDead() {
+		return
+	}
 	if player.goatHornCooldown.Load() > 0 {
 		return
 	}
@@ -272,6 +275,9 @@ func (s *Server) useGoatHorn(player *session, stack item.Stack) {
 		return
 	}
 	x, y, z, _, _ := player.playerPosition()
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
+		return
+	}
 	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryRecord, x, y, z, 1, 1, 0),
 		player.dimensionID(), x, z, nil)
 	player.goatHornCooldown.Store(goatHornCooldownTicks)
@@ -281,6 +287,9 @@ func (s *Server) useGoatHorn(player *session, stack item.Stack) {
 // handleUseItem 处理使用物品请求（不携带朝向的旧入口）：以玩家当前朝向
 // 作为 Use Item 的朝向，保持既有调用方与测试兼容。
 func (s *Server) handleUseItem(player *session, hand int32) {
+	if s == nil || player == nil {
+		return
+	}
 	_, _, _, yaw, pitch := player.playerPosition()
 	s.handleUseItemRotation(player, hand, yaw, pitch)
 }
@@ -320,7 +329,7 @@ func (s *session) useDirection() (yaw, pitch float32) {
 // 盾牌格挡，或吹山羊角。yaw/pitch 是数据包携带的报文朝向，用于弓、
 // 三叉戟与弩的方向判定。由会话读循环调用。
 func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch float32) {
-	if player.isDead() {
+	if s == nil || player == nil || player.isDead() {
 		return
 	}
 	player.recordUseRotation(yaw, pitch)
@@ -538,19 +547,54 @@ func (s *Server) handleUseItemRotation(player *session, hand int32, yaw, pitch f
 // 的 use_remainder）：只剩 1 个时直接替换槽位，多个时减少 1 个并把产物
 // 放入物品栏，物品栏满时掉落到玩家脚下。仅由会话读循环使用。
 func (s *session) replaceGlassBottleWith(slot int, itemName string) {
+	_ = s.replaceGlassBottleWithMatching(slot, 0, itemName)
+}
+
+// replaceGlassBottleWithMatching 在物品栏锁内原子校验槽位非空（且当
+// expectedItemID > 0 时匹配物品 ID），将 1 个容器替换为 itemName。
+// 避免空槽位凭空生成产物或并发覆盖导致复制。
+func (s *session) replaceGlassBottleWithMatching(slot int, expectedItemID int32, itemName string) bool {
+	if s == nil {
+		return false
+	}
 	product, err := item.FromName(itemName, 1)
 	if err != nil {
-		return
+		return false
 	}
-	stack := s.inventory.Get(slot)
-	if stack.Count <= 1 {
-		s.inventory.Set(slot, product)
-		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), product.AppendSlot(nil)))
-		return
+	var (
+		updated  item.Stack
+		consumed bool
+		giveBack bool
+	)
+	s.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+		if slot < 0 || slot >= item.InventorySlots {
+			return
+		}
+		cur := slots[slot]
+		if cur.IsEmpty() {
+			return
+		}
+		if expectedItemID > 0 && cur.ItemID != expectedItemID {
+			return
+		}
+		consumed = true
+		if cur.Count <= 1 {
+			slots[slot] = product
+			updated = product
+			return
+		}
+		cur.Count--
+		slots[slot] = cur
+		updated = cur
+		giveBack = true
+	})
+	if !consumed {
+		return false
 	}
-	stack.Count--
-	s.inventory.Set(slot, stack)
-	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
+	if !giveBack {
+		return true
+	}
 	remaining, changed := s.inventory.Add(product)
 	for _, changedSlot := range changed {
 		s.syncInventorySlot(changedSlot)
@@ -558,12 +602,18 @@ func (s *session) replaceGlassBottleWith(slot int, itemName string) {
 	if remaining > 0 && s.server != nil {
 		product.Count = remaining
 		x, y, z, _, _ := s.playerPosition()
-		s.server.spawnItem(s.dimensionID(), product, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		if finiteFloat(x) && finiteFloat(y) && finiteFloat(z) {
+			s.server.spawnItem(s.dimensionID(), product, x, y+0.5, z, 0, 0.1, 0, itemPickupDelayPlayer)
+		}
 	}
+	return true
 }
 
 // replaceConsumedWith 把使用后的容器物品（桶/玻璃瓶）写回原槽位。
 func (s *session) replaceConsumedWith(slot int, name string) {
+	if s == nil || slot < 0 || slot >= item.InventorySlots {
+		return
+	}
 	if replacement, err := item.FromName(name, 1); err == nil {
 		s.inventory.Set(slot, replacement)
 		s.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), replacement.AppendSlot(nil)))
@@ -655,21 +705,21 @@ func (s *session) updateBundleUseAt(now time.Time) {
 func (s *session) cancelUseItem() {
 	// 先清除蓄力标志再同步 living flags：stopSpyglass 会在清除自己的位后
 	// 按剩余状态重算并广播，避免“已取消的拉弓”被当成主手使用中再发一包。
+	s.useMu.Lock()
 	wasCharging := s.bowCharging || s.crossbowCharging || s.tridentCharging || s.spearCharging
 	s.bowCharging = false
 	s.crossbowCharging = false
 	s.tridentCharging = false
 	s.spearCharging = false
 	clear(s.spearChargeHitTicks)
-	if s.server != nil {
-		s.server.cancelBrushing(s)
-		s.server.stopSpyglass(s)
-	}
-	s.useMu.Lock()
 	wasEating := s.eating
 	s.eating = false
 	s.bundleUsing = false
 	s.useMu.Unlock()
+	if s.server != nil {
+		s.server.cancelBrushing(s)
+		s.server.stopSpyglass(s)
+	}
 	wasBlocking := s.blocking.Swap(false)
 	if (wasCharging || wasEating || wasBlocking) && s.server != nil {
 		s.server.syncLivingFlags(s)
@@ -790,21 +840,32 @@ func (s *Server) handleEditBook(player *session, edit editBookPacket) {
 		return
 	}
 	stack := player.inventory.Get(slot)
-	if writableBookID := r1607UseItemTables().writableBookID; writableBookID < 0 || stack.ItemID != writableBookID {
+	writableBookID := r1607UseItemTables().writableBookID
+	if writableBookID < 0 || stack.ItemID != writableBookID {
 		return
 	}
+	var updated item.Stack
 	if !edit.HasTitle {
-		updated := stack.WithWritableBookPages(edit.Pages)
-		player.inventory.Set(slot, updated)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
+		updated = stack.WithWritableBookPages(edit.Pages)
+	} else {
+		// 签名：作者是玩家名、代数 0、resolved=false；页列表取本包的最终内容
+		// （客户端可能从未发送过中间编辑包），原版用新的成书堆栈替换原槽位。
+		var ok bool
+		updated, ok = stack.SignWritableBookPages(edit.Title, player.name, edit.Pages)
+		if !ok {
+			return
+		}
+	}
+	written := false
+	player.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+		if slots[slot].ItemID != writableBookID {
+			return
+		}
+		slots[slot] = updated
+		written = true
+	})
+	if !written {
 		return
 	}
-	// 签名：作者是玩家名、代数 0、resolved=false；页列表取本包的最终内容
-	// （客户端可能从未发送过中间编辑包），原版用新的成书堆栈替换原槽位。
-	updated, ok := stack.SignWritableBookPages(edit.Title, player.name, edit.Pages)
-	if !ok {
-		return
-	}
-	player.inventory.Set(slot, updated)
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updated.AppendSlot(nil)))
 }

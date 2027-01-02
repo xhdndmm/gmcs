@@ -552,7 +552,6 @@ func saveRegionSlots(path string, slots []regionSlotPayload) error {
 		return err
 	}
 	headerPtr := regionHeaderPool.Get().(*[regionHeaderSize]byte)
-	clear(headerPtr[:])
 	defer regionHeaderPool.Put(headerPtr)
 	var (
 		fileSize int64
@@ -574,8 +573,10 @@ func saveRegionSlots(path string, slots []regionSlotPayload) error {
 		if _, err := oldFile.ReadAt(header, 0); err != nil {
 			return fmt.Errorf("区域文件 %s 头部读取失败：%w", path, err)
 		}
+	} else {
+		clear(header)
 	}
-	var usedStack [256]bool
+	var usedStack [512]bool
 	used, maxUsed, err := scanRegionUsedInto(header, fileSize, usedStack[:0])
 	if err != nil {
 		return fmt.Errorf("区域文件 %s: %w", path, err)

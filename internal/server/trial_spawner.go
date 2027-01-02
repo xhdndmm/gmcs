@@ -119,27 +119,40 @@ func (s *Server) r1609IsTrialSpawnerState(state uint16) bool {
 	return ok && name == trialSpawnerBlockName
 }
 
+const (
+	maxActiveTrialSpawners = 1024
+	maxTrialSpawnerMobIDs  = 64
+	maxTrialSpawnerTicks   = 72000
+)
+
+// hasTrialSpawnerEntityState reports whether the block entity holds any persisted
+// trial spawner state without allocating.
+func hasTrialSpawnerEntityState(entity world.BlockEntity) bool {
+	return entity.TrialSpawnerStarting || entity.TrialSpawnerActive ||
+		entity.TrialSpawnerOminous || entity.TrialSpawnerOminousReward ||
+		entity.TrialSpawnerCooldown != 0 || entity.TrialSpawnerRewardTicks != 0 ||
+		entity.TrialSpawnerEjectTicks != 0 || len(entity.TrialSpawnerMobIDs) != 0
+}
+
 // trialSpawnerRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时
 // 返回 nil。
 func trialSpawnerRuntimeFromEntity(entity world.BlockEntity) *trialSpawnerRuntime {
-	if !entity.TrialSpawnerStarting && !entity.TrialSpawnerActive &&
-		!entity.TrialSpawnerOminous && !entity.TrialSpawnerOminousReward &&
-		entity.TrialSpawnerCooldown == 0 && entity.TrialSpawnerRewardTicks == 0 &&
-		entity.TrialSpawnerEjectTicks == 0 && len(entity.TrialSpawnerMobIDs) == 0 {
+	if !hasTrialSpawnerEntityState(entity) {
 		return nil
 	}
 	runtime := &trialSpawnerRuntime{
 		Starting:      entity.TrialSpawnerStarting,
 		Active:        entity.TrialSpawnerActive,
 		Ominous:       entity.TrialSpawnerOminous,
-		Cooldown:      max(0, int(entity.TrialSpawnerCooldown)),
-		RewardTicks:   max(0, int(entity.TrialSpawnerRewardTicks)),
-		EjectTicks:    max(0, int(entity.TrialSpawnerEjectTicks)),
+		Cooldown:      min(max(0, int(entity.TrialSpawnerCooldown)), maxTrialSpawnerTicks),
+		RewardTicks:   min(max(0, int(entity.TrialSpawnerRewardTicks)), maxTrialSpawnerTicks),
+		EjectTicks:    min(max(0, int(entity.TrialSpawnerEjectTicks)), maxTrialSpawnerTicks),
 		OminousReward: entity.TrialSpawnerOminousReward,
 	}
 	if len(entity.TrialSpawnerMobIDs) > 0 {
-		runtime.MobIDs = make(map[int32]struct{}, len(entity.TrialSpawnerMobIDs))
-		for _, id := range entity.TrialSpawnerMobIDs {
+		n := min(len(entity.TrialSpawnerMobIDs), maxTrialSpawnerMobIDs)
+		runtime.MobIDs = make(map[int32]struct{}, n)
+		for _, id := range entity.TrialSpawnerMobIDs[:n] {
 			runtime.MobIDs[id] = struct{}{}
 		}
 	}
@@ -165,6 +178,9 @@ func trialSpawnerStartingInterrupted(runtime *trialSpawnerRuntime) bool {
 // 若同时还有 Active/冷却/奖励相位则只清除 Starting 并继续恢复其余相位
 // （近似原版“重启后继续有效波次”的安全降级）。
 func (s *Server) restoreTrialSpawner(dim world.Dimension, pos [3]int, entity world.BlockEntity) {
+	if s == nil {
+		return
+	}
 	runtime := trialSpawnerRuntimeFromEntity(entity)
 	if runtime == nil {
 		return
@@ -173,6 +189,9 @@ func (s *Server) restoreTrialSpawner(dim world.Dimension, pos [3]int, entity wor
 	s.trialMu.Lock()
 	defer s.trialMu.Unlock()
 	if _, ok := s.trialSpawners[key]; ok {
+		return
+	}
+	if len(s.trialSpawners) >= maxActiveTrialSpawners {
 		return
 	}
 	if runtime.Starting {
@@ -230,7 +249,7 @@ func (s *Server) persistTrialSpawner(key trialChamberBlockKey, runtime *trialSpa
 		entity.TypeID = typeID
 	}
 	if runtime == nil {
-		if trialSpawnerRuntimeFromEntity(entity) == nil {
+		if !hasTrialSpawnerEntityState(entity) {
 			return
 		}
 		entity.TrialSpawnerStarting = false
@@ -304,12 +323,15 @@ func trialSpawnerStateOf(state uint16) (bool, int, bool) {
 
 // setTrialSpawnerBlockState 把运行时相位写回方块状态（客户端动画/外观）。
 func (s *Server) setTrialSpawnerBlockState(dim world.Dimension, pos [3]int, ominous bool, phase int) {
+	if s == nil {
+		return
+	}
 	w := s.worldFor(dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return
 	}
 	next, ok := trialSpawnerStateWith(w.BlockAtNoLoad(pos[0], pos[1], pos[2]), ominous, phase)
-	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !ok || !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -319,7 +341,7 @@ func (s *Server) setTrialSpawnerBlockState(dim world.Dimension, pos [3]int, omin
 // 刷怪笼或手持物品时返回 false（交回物品使用/方块放置流程）；其余情况
 // 返回 true，表示交互已被方块消费。
 func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.Dimension, x, y, z int, current uint16) bool {
-	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	if !s.r1609IsTrialSpawnerState(current) {
@@ -330,7 +352,7 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	if !player.inventory.Get(player.selectedHotbarSlot()).IsEmpty() {
 		return false
 	}
-	if w == nil || !s.mobsEnabled {
+	if w == nil || !s.mobsEnabled || !w.ChunkLoaded(x, z) {
 		return true
 	}
 	s.ensureTrialSpawnerRuntime(w, dim, x, y, z)
@@ -349,6 +371,10 @@ func (s *Server) tryUseTrialSpawner(player *session, w *world.World, dim world.D
 	s.trialMu.Lock()
 	runtime := s.trialSpawners[key]
 	if runtime == nil {
+		if len(s.trialSpawners) >= maxActiveTrialSpawners {
+			s.trialMu.Unlock()
+			return true
+		}
 		runtime = &trialSpawnerRuntime{}
 		if s.trialSpawners == nil {
 			s.trialSpawners = make(map[trialChamberBlockKey]*trialSpawnerRuntime)
@@ -408,7 +434,8 @@ var trialSpawnerSpawnOffsets = [8][2]float64{
 // 原版在 spawn_range 内随机取点；这里用固定的环形偏移保证可测试且不会
 // 生成在方块内部。
 func trialSpawnerSpawnOffset(i int) [2]float64 {
-	return trialSpawnerSpawnOffsets[i%len(trialSpawnerSpawnOffsets)]
+	n := len(trialSpawnerSpawnOffsets)
+	return trialSpawnerSpawnOffsets[((i%n)+n)%n]
 }
 
 // trialSpawnerPlayerCount 返回以刷怪笼为中心、水平半径
@@ -423,11 +450,15 @@ func (s *Server) trialSpawnerPlayerCount(player *session, dim world.Dimension, x
 			continue
 		}
 		ox, oy, oz, _, _ := other.playerPosition()
+		if !isFiniteFloat64(ox) || !isFiniteFloat64(oy) || !isFiniteFloat64(oz) {
+			continue
+		}
 		if oy < float64(y)-8 || oy > float64(y)+8 {
 			continue
 		}
 		dx, dz := ox-cx, oz-cz
-		if dx*dx+dz*dz > r1609TrialSpawnerPlayerRangeSq {
+		distSq := dx*dx + dz*dz
+		if !isFiniteFloat64(distSq) || distSq > r1609TrialSpawnerPlayerRangeSq {
 			continue
 		}
 		count++
@@ -462,11 +493,21 @@ func (s *Server) scanTrialChambers() {
 			if err != nil {
 				continue
 			}
-			name, _ := s.blockNameOf(loaded.world.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-			if trialType != 0 && entity.TypeID == trialType && name == trialSpawnerBlockName {
+			blockState := loaded.world.BlockAtNoLoad(pos[0], pos[1], pos[2])
+			isTrial := trialType != 0 && entity.TypeID == trialType && s.r1609IsTrialSpawnerState(blockState)
+			isVault := false
+			if vaultType != 0 && entity.TypeID == vaultType {
+				if _, _, ok := vaultStateOf(blockState); ok {
+					isVault = true
+				} else if _, _, rangeOK := vaultStateRange(); !rangeOK {
+					name, ok := s.blockNameOf(blockState)
+					isVault = ok && name == vaultBlockName
+				}
+			}
+			if isTrial {
 				s.restoreTrialSpawner(loaded.dim, pos, entity)
 			}
-			if vaultType != 0 && entity.TypeID == vaultType && name == vaultBlockName {
+			if isVault {
 				s.restoreVault(loaded.dim, pos, entity)
 			}
 		}
@@ -494,7 +535,7 @@ type trialSpawnerStateChange struct {
 // ejection），下一 tick 重试；不会在没有生成物品的情况下推进到 ejecting/
 // cooldown，从而避免奖励被静默丢失。
 func (s *Server) completeTrialSpawnerReward(reward trialSpawnerReward) {
-	if !s.itemsEnabled {
+	if s == nil || !s.itemsEnabled {
 		return
 	}
 	stack, ok := s.rollVaultLoot()
@@ -540,6 +581,9 @@ func (s *Server) completeTrialSpawnerReward(reward trialSpawnerReward) {
 // 运行时状态（方块保持可再次激活），不祥模式在清空时生成一台不祥物品
 // 生成器作为奖励。运行时状态每次变化都写回方块实体，随区块保存。
 func (s *Server) tickTrialSpawners() {
+	if s == nil {
+		return
+	}
 	s.trialChamberScanCounter++
 	if s.trialChamberScanCounter >= trialChamberScanInterval {
 		s.trialChamberScanCounter = 0
@@ -550,8 +594,10 @@ func (s *Server) tickTrialSpawners() {
 		s.trialMu.Unlock()
 		return
 	}
-	var rewards []trialSpawnerReward
-	var stateChanges []trialSpawnerStateChange
+	var rewardsBuf [8]trialSpawnerReward
+	var stateChangesBuf [8]trialSpawnerStateChange
+	rewards := rewardsBuf[:0]
+	stateChanges := stateChangesBuf[:0]
 	var (
 		lastDim    world.Dimension
 		lastWorld  *world.World
@@ -559,6 +605,10 @@ func (s *Server) tickTrialSpawners() {
 	)
 	s.entityMu.Lock()
 	for key, runtime := range s.trialSpawners {
+		if runtime == nil {
+			delete(s.trialSpawners, key)
+			continue
+		}
 		var w *world.World
 		if hasLastDim && key.dim == lastDim {
 			w = lastWorld
@@ -646,10 +696,13 @@ func (s *Server) tickTrialSpawners() {
 // removeTrialSpawner 清除被破坏方块对应的试炼刷怪笼运行时状态与方块实体
 // 持久化字段。
 func (s *Server) removeTrialSpawner(dim world.Dimension, x, y, z int) {
+	if s == nil {
+		return
+	}
 	s.trialMu.Lock()
 	delete(s.trialSpawners, trialChamberBlockKey{dim: dim, x: x, y: y, z: z})
 	s.trialMu.Unlock()
-	if w := s.worldFor(dim); w != nil {
+	if w := s.worldFor(dim); w != nil && w.ChunkLoaded(x, z) {
 		if err := w.RemoveBlockEntity(x, y, z); err != nil {
 			slog.Error("清除试炼刷怪笼方块实体失败", "x", x, "y", y, "z", z, "error", err)
 		}

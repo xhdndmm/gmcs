@@ -504,13 +504,19 @@ func buildEffectParticleColors(effects []effectSnapshot) (colors []int32, allAmb
 	if len(effects) == 0 {
 		return nil, false
 	}
+	var stack [mobEffectCount]int32
+	count := 0
 	allAmbient = true
 	for _, eff := range effects {
 		if !eff.Visible {
 			continue
 		}
-		rgb, ok := registry.MobEffectColors[eff.ID]
-		if !ok {
+		var rgb uint32
+		if eff.ID >= 0 && eff.ID < mobEffectCount {
+			rgb = r1606EffectColors[eff.ID]
+		} else if c, ok := registry.MobEffectColors[eff.ID]; ok {
+			rgb = uint32(c) & 0x00FFFFFF
+		} else {
 			rgb = 0x385DC6 // 兜底水蓝色
 		}
 		alpha := uint32(0xFF)
@@ -519,11 +525,24 @@ func buildEffectParticleColors(effects []effectSnapshot) (colors []int32, allAmb
 		} else {
 			allAmbient = false
 		}
-		argb := int32((alpha << 24) | (uint32(rgb) & 0x00FFFFFF))
-		colors = append(colors, argb)
+		argb := int32((alpha << 24) | rgb)
+		if count < len(stack) {
+			stack[count] = argb
+		} else {
+			if colors == nil {
+				colors = make([]int32, count, len(effects))
+				copy(colors, stack[:count])
+			}
+			colors = append(colors, argb)
+		}
+		count++
 	}
-	if len(colors) == 0 {
+	if count == 0 {
 		return nil, false
+	}
+	if colors == nil {
+		colors = make([]int32, count)
+		copy(colors, stack[:count])
 	}
 	return colors, allAmbient
 }

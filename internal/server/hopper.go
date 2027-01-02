@@ -245,12 +245,13 @@ func compareHopperState(a, b *hopperState) int {
 	if a.dim != b.dim {
 		return int(a.dim) - int(b.dim)
 	}
-	for _, axis := range [3]int{1, 0, 2} {
-		if a.pos[axis] != b.pos[axis] {
-			return a.pos[axis] - b.pos[axis]
-		}
+	if a.pos[1] != b.pos[1] {
+		return a.pos[1] - b.pos[1]
 	}
-	return 0
+	if a.pos[0] != b.pos[0] {
+		return a.pos[0] - b.pos[0]
+	}
+	return a.pos[2] - b.pos[2]
 }
 
 // loadedWorld 是已打开世界（维度 + 世界）的快照项。
@@ -740,7 +741,7 @@ func (s *Server) hopperSuctionBlocked(w *world.World, above [3]int) bool {
 		if beeNestStateRange.contains(state) || beehiveStateRange.contains(state) {
 			return false
 		}
-		return fullCubeState(state)
+		return fullCubeStateFast(state)
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {
@@ -749,7 +750,7 @@ func (s *Server) hopperSuctionBlocked(w *world.World, above [3]int) bool {
 	if name == "minecraft:bee_nest" || name == "minecraft:beehive" {
 		return false
 	}
-	return fullCubeState(state)
+	return fullCubeStateFast(state)
 }
 
 // hopperSuctionBox 返回漏斗的吸入盒（世界坐标；原版 SUCK_AABB = box(16, 11, 32)）。

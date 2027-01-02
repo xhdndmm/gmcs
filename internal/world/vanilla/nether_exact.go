@@ -41,9 +41,79 @@ func nfInRange(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
 	return chunk.InRange(x, y, z)
 }
 
+func nfBlockIDAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) uint16 {
+	if world != nil {
+		return world.BlockIDAt(x, y, z)
+	}
+	return chunk.BlockIDAt(x, y, z)
+}
+
+type r2203NFIDTable struct {
+	air           uint16
+	caveAir       uint16
+	voidAir       uint16
+	lava          uint16
+	netherrack    uint16
+	basalt        uint16
+	basaltAxisY   uint16
+	blackstone    uint16
+	glowstone     uint16
+	netherWart    uint16
+	warpedWart    uint16
+	crimsonNylium uint16
+	warpedNylium  uint16
+	soulSoil      uint16
+	twistPlant    uint16
+	weepPlant     uint16
+	twistAge      [26]uint16
+	weepAge       [26]uint16
+}
+
+var r2203NFIDs = sync.OnceValue(func() *r2203NFIDTable {
+	t := &r2203NFIDTable{
+		air:           internBlock(nfAirBlock),
+		caveAir:       internBlock(SurfaceBlock{Name: "minecraft:cave_air"}),
+		voidAir:       internBlock(SurfaceBlock{Name: "minecraft:void_air"}),
+		lava:          internBlock(SurfaceBlock{Name: "minecraft:lava"}),
+		netherrack:    internBlock(SurfaceBlock{Name: "minecraft:netherrack"}),
+		basalt:        internBlock(SurfaceBlock{Name: "minecraft:basalt"}),
+		basaltAxisY:   internBlock(basaltAxisYBlock),
+		blackstone:    internBlock(SurfaceBlock{Name: "minecraft:blackstone"}),
+		glowstone:     internBlock(nfGlowstoneBlock),
+		netherWart:    internBlock(nfNetherWartBlock),
+		warpedWart:    internBlock(SurfaceBlock{Name: "minecraft:warped_wart_block"}),
+		crimsonNylium: internBlock(SurfaceBlock{Name: "minecraft:crimson_nylium"}),
+		warpedNylium:  internBlock(SurfaceBlock{Name: "minecraft:warped_nylium"}),
+		soulSoil:      internBlock(SurfaceBlock{Name: "minecraft:soul_soil"}),
+		twistPlant:    internBlock(nfTwistingVinesPlantBlock),
+		weepPlant:     internBlock(nfWeepingVinesPlantBlock),
+	}
+	for age := 0; age < len(nfTwistingVinesAge); age++ {
+		t.twistAge[age] = internBlock(nfTwistingVinesAge[age])
+		t.weepAge[age] = internBlock(nfWeepingVinesAge[age])
+	}
+	return t
+})
+
+func nfIsAirID(id uint16, ids *r2203NFIDTable) bool {
+	return id == ids.air || id == ids.caveAir || id == ids.voidAir
+}
+
+func nfIsNameID(id, wantID uint16, wantName string, ids *r2203NFIDTable) bool {
+	if id == wantID {
+		return true
+	}
+	if id == ids.air || id == ids.caveAir || id == ids.voidAir {
+		return false
+	}
+	return SurfaceBlockByID(id).Name == wantName
+}
+
 var (
-	nfReplaceableCache        sync.Map
-	nfDirtTagCache            sync.Map
+	nfReplaceableMu           sync.RWMutex
+	nfReplaceableCache        = make(map[string]bool)
+	nfDirtTagMu               sync.RWMutex
+	nfDirtTagCache            = make(map[string]bool)
 	nfGlowstoneBlock          = SurfaceBlock{Name: "minecraft:glowstone"}
 	nfAirBlock                = SurfaceBlock{Name: "minecraft:air"}
 	nfNetherWartBlock         = SurfaceBlock{Name: "minecraft:nether_wart_block"}
@@ -73,15 +143,14 @@ func init() {
 
 func r1604EnsureNFBlockIDs() {
 	r1604NFIDsOnce.Do(func() {
-		r1604NFGlowstoneID = internBlock(nfGlowstoneBlock)
-		r1604NFNetherWartID = internBlock(nfNetherWartBlock)
-		r1604NFTwistingVinesPlantID = internBlock(nfTwistingVinesPlantBlock)
-		r1604NFWeepingVinesPlantID = internBlock(nfWeepingVinesPlantBlock)
-		r1604NFBasaltAxisYID = internBlock(basaltAxisYBlock)
-		for age := 0; age < len(nfTwistingVinesAge); age++ {
-			r1604NFTwistingVinesAgeID[age] = internBlock(nfTwistingVinesAge[age])
-			r1604NFWeepingVinesAgeID[age] = internBlock(nfWeepingVinesAge[age])
-		}
+		ids := r2203NFIDs()
+		r1604NFGlowstoneID = ids.glowstone
+		r1604NFNetherWartID = ids.netherWart
+		r1604NFTwistingVinesPlantID = ids.twistPlant
+		r1604NFWeepingVinesPlantID = ids.weepPlant
+		r1604NFBasaltAxisYID = ids.basaltAxisY
+		r1604NFTwistingVinesAgeID = ids.twistAge
+		r1604NFWeepingVinesAgeID = ids.weepAge
 	})
 }
 
@@ -106,14 +175,19 @@ func nfReplaceableState(block SurfaceBlock) bool {
 		"minecraft:warped_stem", "minecraft:shroomlight":
 		return false
 	}
-	if v, ok := nfReplaceableCache.Load(block.Name); ok {
-		return v.(bool)
+	nfReplaceableMu.RLock()
+	if v, ok := nfReplaceableCache[block.Name]; ok {
+		nfReplaceableMu.RUnlock()
+		return v
 	}
+	nfReplaceableMu.RUnlock()
 	res := false
 	if state, err := registry.BlockStateID(block.Name); err == nil {
 		res = registry.BlockTagContains("minecraft:replaceable", state)
 	}
-	nfReplaceableCache.Store(block.Name, res)
+	nfReplaceableMu.Lock()
+	nfReplaceableCache[block.Name] = res
+	nfReplaceableMu.Unlock()
 	return res
 }
 
@@ -249,10 +323,12 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 	if cursorY > maxY {
 		cursorY = maxY
 	}
+	targetID := internBlock(target)
+	ids := r2203NFIDs()
 	centerY := 0
 	found := false
 	for cursorY > minY+1 {
-		if nfBlockAt(chunk, world, x, cursorY, z).Name == target.Name {
+		if nfIsNameID(nfBlockIDAt(chunk, world, x, cursorY, z), targetID, target.Name, ids) {
 			centerY = cursorY
 			found = true
 			break
@@ -271,12 +347,20 @@ func (r *Router) placeNetherrackBlobsInWorld(chunk *GeneratedChunk, world *featu
 	}
 	stateID := internBlock(state)
 	for py := centerY - radiusY; py <= centerY+radiusY; py++ {
+		dy := absInt(py - centerY)
+		if dy > maxRadius {
+			continue
+		}
 		for pz := z - radiusZ; pz <= z+radiusZ; pz++ {
+			dyz := dy + absInt(pz-z)
+			if dyz > maxRadius {
+				continue
+			}
 			for px := x - radiusX; px <= x+radiusX; px++ {
-				if absInt(px-x)+absInt(py-centerY)+absInt(pz-z) > maxRadius {
+				if dyz+absInt(px-x) > maxRadius {
 					continue
 				}
-				if nfBlockAt(chunk, world, px, py, pz).Name != target.Name {
+				if !nfIsNameID(nfBlockIDAt(chunk, world, px, py, pz), targetID, target.Name, ids) {
 					continue
 				}
 				r1604NFSetBlockID(chunk, world, px, py, pz, stateID)
@@ -292,28 +376,30 @@ var glowstoneNeighborDirs = [6][3]int{
 // placeGlowstoneBlobInWorld 复刻 GlowstoneFeature（eye）。
 func (r *Router) placeGlowstoneBlobInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, x, y, z int) {
-	if !nfInRange(chunk, world, x, y, z) || !nfBlockAt(chunk, world, x, y, z).IsAir() {
+	ids := r2203NFIDs()
+	if !nfInRange(chunk, world, x, y, z) || !nfIsAirID(nfBlockIDAt(chunk, world, x, y, z), ids) {
 		return
 	}
 	// GlowstoneFeature：起点本身必须是空气、上方必须是下界岩/玄武岩/黑石，
 	// 萤石团从天花板向下生长。
-	above := nfBlockAt(chunk, world, x, y+1, z)
-	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:basalt" && above.Name != "minecraft:blackstone" {
+	aboveID := nfBlockIDAt(chunk, world, x, y+1, z)
+	if !nfIsNameID(aboveID, ids.netherrack, "minecraft:netherrack", ids) &&
+		!nfIsNameID(aboveID, ids.basalt, "minecraft:basalt", ids) &&
+		!nfIsNameID(aboveID, ids.blackstone, "minecraft:blackstone", ids) {
 		return
 	}
-	r1604EnsureNFBlockIDs()
-	glowID := r1604NFGlowstoneID
+	glowID := ids.glowstone
 	r1604NFSetBlockID(chunk, world, x, y, z, glowID)
 	for attempt := 0; attempt < 1500; attempt++ {
 		px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 		py := y - random.nextIntBounded(12)
 		pz := z + random.nextIntBounded(8) - random.nextIntBounded(8)
-		if !nfInRange(chunk, world, px, py, pz) || !nfBlockAt(chunk, world, px, py, pz).IsAir() {
+		if !nfInRange(chunk, world, px, py, pz) || !nfIsAirID(nfBlockIDAt(chunk, world, px, py, pz), ids) {
 			continue
 		}
 		neighbors := 0
 		for _, d := range glowstoneNeighborDirs {
-			if nfBlockAt(chunk, world, px+d[0], py+d[1], pz+d[2]).Name == "minecraft:glowstone" {
+			if nfIsNameID(nfBlockIDAt(chunk, world, px+d[0], py+d[1], pz+d[2]), glowID, "minecraft:glowstone", ids) {
 				neighbors++
 				if neighbors > 1 {
 					break
@@ -624,14 +710,19 @@ func netherPlantCanSurvive(below SurfaceBlock) bool {
 		"minecraft:bedrock":
 		return false
 	}
-	if v, ok := nfDirtTagCache.Load(below.Name); ok {
-		return v.(bool)
+	nfDirtTagMu.RLock()
+	if v, ok := nfDirtTagCache[below.Name]; ok {
+		nfDirtTagMu.RUnlock()
+		return v
 	}
+	nfDirtTagMu.RUnlock()
 	res := false
 	if state, err := registry.BlockStateID(below.Name); err == nil {
 		res = registry.BlockTagContains("minecraft:dirt", state)
 	}
-	nfDirtTagCache.Store(below.Name, res)
+	nfDirtTagMu.Lock()
+	nfDirtTagCache[below.Name] = res
+	nfDirtTagMu.Unlock()
 	return res
 }
 
@@ -863,17 +954,19 @@ func placeTwistingVinesColumn(chunk *GeneratedChunk, world *featureWorld, random
 
 func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureWorld,
 	random *legacyRandom, x, y, z int) {
-	if !nfInRange(chunk, world, x, y, z) || !nfBlockAt(chunk, world, x, y, z).IsAir() {
+	ids := r2203NFIDs()
+	if !nfInRange(chunk, world, x, y, z) || !nfIsAirID(nfBlockIDAt(chunk, world, x, y, z), ids) {
 		return
 	}
 	// WeepingVinesFeature 的起点附着在天花板下方：上方必须是下界岩或
 	// 下界疣块（不是下方）。
-	above := nfBlockAt(chunk, world, x, y+1, z)
-	if above.Name != "minecraft:netherrack" && above.Name != "minecraft:nether_wart_block" {
+	aboveID := nfBlockIDAt(chunk, world, x, y+1, z)
+	if !nfIsNameID(aboveID, ids.netherrack, "minecraft:netherrack", ids) &&
+		!nfIsNameID(aboveID, ids.netherWart, "minecraft:nether_wart_block", ids) {
 		return
 	}
-	r1604EnsureNFBlockIDs()
-	wartID := r1604NFNetherWartID
+	wartID := ids.netherWart
+	netherrackID := ids.netherrack
 	// 官方 a()：先把起点替换为下界疣块，再在 200 次随机采样中给恰好
 	// 拥有一个下界岩/疣块邻居的空气位置补下界疣块（不是藤蔓方块）。
 	r1604NFSetBlockID(chunk, world, x, y, z, wartID)
@@ -881,13 +974,14 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 		px := x + random.nextIntBounded(6) - random.nextIntBounded(6)
 		py := y + random.nextIntBounded(2) - random.nextIntBounded(5)
 		pz := z + random.nextIntBounded(6) - random.nextIntBounded(6)
-		if !nfInRange(chunk, world, px, py, pz) || !nfBlockAt(chunk, world, px, py, pz).IsAir() {
+		if !nfInRange(chunk, world, px, py, pz) || !nfIsAirID(nfBlockIDAt(chunk, world, px, py, pz), ids) {
 			continue
 		}
 		neighbors := 0
 		for _, d := range glowstoneNeighborDirs {
-			name := nfBlockAt(chunk, world, px+d[0], py+d[1], pz+d[2]).Name
-			if name == "minecraft:netherrack" || name == "minecraft:nether_wart_block" {
+			nid := nfBlockIDAt(chunk, world, px+d[0], py+d[1], pz+d[2])
+			if nfIsNameID(nid, netherrackID, "minecraft:netherrack", ids) ||
+				nfIsNameID(nid, wartID, "minecraft:nether_wart_block", ids) {
 				neighbors++
 				if neighbors > 1 {
 					break
@@ -904,11 +998,12 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 		px := x + random.nextIntBounded(8) - random.nextIntBounded(8)
 		py := y + random.nextIntBounded(2) - random.nextIntBounded(7)
 		pz := z + random.nextIntBounded(8) - random.nextIntBounded(8)
-		if !nfInRange(chunk, world, px, py, pz) || !nfBlockAt(chunk, world, px, py, pz).IsAir() {
+		if !nfInRange(chunk, world, px, py, pz) || !nfIsAirID(nfBlockIDAt(chunk, world, px, py, pz), ids) {
 			continue
 		}
-		above := nfBlockAt(chunk, world, px, py+1, pz)
-		if above.Name != "minecraft:netherrack" && above.Name != "minecraft:nether_wart_block" {
+		aid := nfBlockIDAt(chunk, world, px, py+1, pz)
+		if !nfIsNameID(aid, netherrackID, "minecraft:netherrack", ids) &&
+			!nfIsNameID(aid, wartID, "minecraft:nether_wart_block", ids) {
 			continue
 		}
 		height := 1 + random.nextIntBounded(8)
@@ -925,15 +1020,15 @@ func (r *Router) placeWeepingVinesInWorld(chunk *GeneratedChunk, world *featureW
 // placeWeepingVinesColumn 对应 WeepingVinesFeature 的静态放置函数。
 func placeWeepingVinesColumn(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
 	x, y, z, height, minAge, maxAge int) {
-	r1604EnsureNFBlockIDs()
-	plantID := r1604NFWeepingVinesPlantID
+	ids := r2203NFIDs()
+	plantID := ids.weepPlant
 	cursorY := y
 	for i := 0; i <= height; i++ {
-		if nfBlockAt(chunk, world, x, cursorY, z).IsAir() {
-			if i == height || !nfBlockAt(chunk, world, x, cursorY-1, z).IsAir() {
+		if nfIsAirID(nfBlockIDAt(chunk, world, x, cursorY, z), ids) {
+			if i == height || !nfIsAirID(nfBlockIDAt(chunk, world, x, cursorY-1, z), ids) {
 				age := minAge + random.nextIntBounded(maxAge-minAge+1)
-				if age >= 0 && age < len(r1604NFWeepingVinesAgeID) {
-					r1604NFSetBlockID(chunk, world, x, cursorY, z, r1604NFWeepingVinesAgeID[age])
+				if age >= 0 && age < len(ids.weepAge) {
+					r1604NFSetBlockID(chunk, world, x, cursorY, z, ids.weepAge[age])
 				} else {
 					state := SurfaceBlock{Name: "minecraft:weeping_vines", Properties: map[string]string{"age": strconv.Itoa(age)}}
 					nfSetBlock(chunk, world, x, cursorY, z, state)

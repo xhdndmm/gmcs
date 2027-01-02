@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -325,6 +326,9 @@ func (s *Server) currentRecipeBook() *recipeBook {
 // 返回规范化后的注册名与全部匹配的显示编号（同名配方可能有多条显示）。
 // 原版 /recipe give|take 支持 "*" 表示全部配方，这里返回全部显示编号。
 func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
+	if b == nil {
+		return "", nil
+	}
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return "", nil
@@ -354,6 +358,9 @@ func (b *recipeBook) lookupRecipe(name string) (string, []int32) {
 // 已知限制：玩家数据模型没有配方解锁集合，进入世界时仍会一次性下发全部
 // 配方（见 buildRecipeBook），因此这里只对当前会话做增量解锁。
 func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool {
+	if s == nil {
+		return false
+	}
 	book := s.currentRecipeBook()
 	if player == nil || book == nil {
 		return false
@@ -397,7 +404,7 @@ func (s *Server) unlockRecipeForPlayer(player *session, recipeName string) bool 
 // 锻造台 smithing_transform 与 smithing_trim。
 // 由会话读循环调用。
 func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, useMaxItems bool) {
-	if player.dead.Load() {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	book := s.currentRecipeBook()
@@ -426,6 +433,9 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	case player.getOpenCraft() != nil && windowID == player.windowID:
 		backing = craftSlotBacking{player: player, state: player.getOpenCraft()}
 	default:
+		return
+	}
+	if backing.state == nil {
 		return
 	}
 	gridWidth := int(backing.state.width)
@@ -583,7 +593,7 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	} else {
 		s.sendCraftContent(player, backing)
 	}
-	if sendGhost {
+	if sendGhost && int(displayID) < len(book.addItems) {
 		_ = player.writePacket(protocol.EncodePlaceGhostRecipe(windowID, book.addItems[displayID].Display))
 	}
 }
@@ -639,7 +649,8 @@ func (s *Server) cookingRecipeAt(index int32) (registry.CookingRecipe, bool) {
 // placeFurnaceRecipe 处理熔炉类窗口的配方书点击：只把匹配原料放入输入槽，
 // 不自动添加燃料，也不改动产物槽。
 func (s *Server) placeFurnaceRecipe(player *session, container *containerState, ref bookRecipe, useMaxItems bool) {
-	if container == nil || container.furnace == nil {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) ||
+		container == nil || container.furnace == nil {
 		return
 	}
 	var recipe registry.CookingRecipe
@@ -711,6 +722,9 @@ func (s *Server) placeFurnaceRecipe(player *session, container *containerState, 
 // placeSmithingRecipe 处理锻造台窗口的配方书点击：template/base/addition
 // 三个输入槽各放 1 个匹配物品；transform/trim 都适用，不自动取走结果。
 func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	state := player.getSmithing()
 	if state == nil {
 		return
@@ -718,13 +732,13 @@ func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
 	var targets [3][]int32
 	switch ref.kind {
 	case bookSmithing:
-		if int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
+		if ref.index < 0 || int(ref.index) >= len(registry.SmithingTransformRecipes) {
 			return
 		}
 		recipe := registry.SmithingTransformRecipes[ref.index]
 		targets = [3][]int32{recipe.Template, recipe.Base, recipe.Addition}
 	case bookSmithingTrim:
-		if int(ref.index) < 0 || int(ref.index) >= len(registry.SmithingTrimRecipes) {
+		if ref.index < 0 || int(ref.index) >= len(registry.SmithingTrimRecipes) {
 			return
 		}
 		recipe := registry.SmithingTrimRecipes[ref.index]
@@ -780,7 +794,10 @@ func (s *Server) placeSmithingRecipe(player *session, ref bookRecipe) {
 
 // placeStonecutterRecipe 处理切石机配方书点击：把输入放入槽位并选中配方。
 func (s *Server) placeStonecutterRecipe(player *session, ref bookRecipe) {
-	if ref.kind != bookStonecutter || int(ref.index) < 0 || int(ref.index) >= len(registry.StonecuttingRecipes) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
+	if ref.kind != bookStonecutter || ref.index < 0 || int(ref.index) >= len(registry.StonecuttingRecipes) {
 		return
 	}
 	state := player.getStonecutter()

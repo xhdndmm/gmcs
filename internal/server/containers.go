@@ -485,11 +485,12 @@ func (s *Server) releaseCursor(player *session) {
 	if cursor.IsEmpty() {
 		return
 	}
+	var slotBuf [64]byte
 	player.setCursor(item.Empty())
-	player.tryWrite(protocol.EncodeSetCursorItem(item.Empty().AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetCursorItem(item.Empty().AppendSlot(slotBuf[:0])))
 	remaining, changed := player.inventory.Add(cursor)
 	for _, slot := range changed {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(slotBuf[:0])))
 	}
 	if remaining > 0 {
 		cursor.Count = remaining
@@ -1038,6 +1039,7 @@ func (s *Server) restoreShulkerBoxContents(w *world.World, dim world.Dimension, 
 // 对应播放 insert/insert_fail/remove_one。
 func (s *Server) useBundle(player *session, slot int, stack item.Stack) {
 	const other = item.SlotOffhand
+	var slotBuf [64]byte
 	source := player.inventory.Get(other)
 	if source.IsEmpty() {
 		bundle, taken, ok := s.takeBundleItem(player, slot, stack)
@@ -1045,7 +1047,7 @@ func (s *Server) useBundle(player *session, slot int, stack item.Stack) {
 			return
 		}
 		player.inventory.Set(slot, bundle)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(slotBuf[:0])))
 		s.playBundleSound(player, bundleSoundRemoveOne)
 		s.givePlayerItem(player, taken)
 		// 原版 BundleItem.onUseTick 每 2 tick 再取一件，最长 200 tick；首件已在
@@ -1067,10 +1069,10 @@ func (s *Server) useBundle(player *session, slot int, stack item.Stack) {
 	}
 	player.clearBundleSelection(slot)
 	player.inventory.Set(slot, bundle)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), bundle.AppendSlot(slotBuf[:0])))
 	s.playBundleSound(player, bundleSoundInsert)
 	player.inventory.Set(other, rest)
-	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(other), rest.AppendSlot(nil)))
+	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(other), rest.AppendSlot(slotBuf[:0])))
 }
 
 // 收纳袋音效事件（1.21.11 sound_event 注册表）。
@@ -1237,12 +1239,14 @@ func (s *Server) broadcastContainerAction(container *containerState, open bool, 
 	// 只发给同维度附近的玩家（距离与方块更新一致）。
 	cx := float64(container.pos[0]) + 0.5
 	cz := float64(container.pos[2]) + 0.5
+	const maxRangeSq = mobMoveBroadcastRange * mobMoveBroadcastRange
 	for _, other := range s.playerSnapshot() {
 		if other == except || !other.isJoined() || other.dimensionID() != container.dim {
 			continue
 		}
 		px, _, pz, _, _ := other.playerPosition()
-		if math.Hypot(px-cx, pz-cz) > mobMoveBroadcastRange {
+		dx, dz := px-cx, pz-cz
+		if dx*dx+dz*dz > maxRangeSq {
 			continue
 		}
 		other.tryWrite(packet)
@@ -1707,6 +1711,19 @@ func (b containerSlotBacking) Get(index int) item.Stack {
 	return b.player.inventory.Get(containerPlayerInvSlot(index - len(b.container.slots)))
 }
 
+type slotSnapshotter interface {
+	snapshotInto(dst []item.Stack)
+}
+
+func (b containerSlotBacking) snapshotInto(dst []item.Stack) {
+	b.container.mu.Lock()
+	n := copy(dst, b.container.slots)
+	b.container.mu.Unlock()
+	for i := n; i < len(dst); i++ {
+		dst[i] = b.player.inventory.Get(containerPlayerInvSlot(i - n))
+	}
+}
+
 // Set 设置槽位内容；容器部分立即写回区块。
 func (b containerSlotBacking) Set(index int, stack item.Stack) {
 	if index < len(b.container.slots) {
@@ -1817,7 +1834,8 @@ func (s *Server) broadcastContainerSlot(container *containerState, index int, st
 	if len(viewers) == 0 {
 		return
 	}
-	encoded := stack.AppendSlot(nil)
+	var slotBuf [64]byte
+	encoded := stack.AppendSlot(slotBuf[:0])
 	for _, viewer := range viewers {
 		viewer.tryWrite(protocol.EncodeSetContainerSlot(viewer.windowID, viewer.windowState, int16(index), encoded))
 	}
@@ -2018,8 +2036,12 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		before = make([]item.Stack, slotCount)
 		working = make([]item.Stack, slotCount)
 	}
-	for i := range before {
-		before[i] = backing.Get(i)
+	if snap, ok := backing.(slotSnapshotter); ok {
+		snap.snapshotInto(before)
+	} else {
+		for i := range before {
+			before[i] = backing.Get(i)
+		}
 	}
 	copy(working, before)
 	cursor := player.getCursor()
@@ -2364,10 +2386,69 @@ func (s *Server) saveChiseledBookshelf(dim world.Dimension, pos [3]int, slots *[
 	return true
 }
 
+type r2206BookshelfTableData struct {
+	facingByState []int8 // 1..4 = north, south, west, east; 0 = not a bookshelf
+	byFacingMask  [4][64]uint16
+}
+
+var r2206BookshelfStateTable = sync.OnceValue(func() *r2206BookshelfTableData {
+	data := &r2206BookshelfTableData{}
+	base, ok := registry.BlockStateIDs[chiseledBookshelfName]
+	if !ok {
+		return data
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.End < r.Start {
+		return data
+	}
+	var tmp [65536]int8
+	maxID := 0
+	for st := r.Start; ; st++ {
+		name, props, ok := registry.StateProps(st)
+		if ok && name == chiseledBookshelfName {
+			if fi, valid := horizontalFacingOrdinal(props["facing"]); valid {
+				mask := 0
+				for i, prop := range chiseledBookshelfSlotProps {
+					if props[prop] == "true" {
+						mask |= 1 << i
+					}
+				}
+				tmp[st] = int8(fi + 1)
+				data.byFacingMask[fi][mask] = st
+				if int(st) > maxID {
+					maxID = int(st)
+				}
+			}
+		}
+		if st == r.End {
+			break
+		}
+	}
+	if maxID > 0 {
+		data.facingByState = make([]int8, maxID+1)
+		copy(data.facingByState, tmp[:maxID+1])
+	}
+	return data
+})
+
 // chiseledBookshelfState 返回保留 current 的 facing、按 slots 占用情况设置
 // slot_0_occupied…slot_5_occupied 的状态 ID。current 必须是雕纹书架的属性
 // 状态；返回值 ok=false 表示状态表缺少雕纹书架或 facing 属性。
 func chiseledBookshelfState(current uint16, slots *[chiseledBookshelfSlots]item.Stack) (uint16, bool) {
+	tbl := r2206BookshelfStateTable()
+	if int(current) < len(tbl.facingByState) {
+		if fi := tbl.facingByState[current]; fi > 0 {
+			mask := 0
+			for i := range slots {
+				if !slots[i].IsEmpty() {
+					mask |= 1 << i
+				}
+			}
+			if next := tbl.byFacingMask[fi-1][mask]; next != 0 {
+				return next, true
+			}
+		}
+	}
 	name, props, ok := registry.StateProps(current)
 	if !ok || name != chiseledBookshelfName {
 		return 0, false
@@ -2507,7 +2588,9 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 	}
 	// 从方块状态读取 facing；状态表缺失时退回点击面近似（bookshelfHitSlot）。
 	front := ""
-	if stateName, props, ok := registry.StateProps(current); ok && stateName == chiseledBookshelfName {
+	if tbl := r2206BookshelfStateTable(); int(current) < len(tbl.facingByState) && tbl.facingByState[current] > 0 {
+		front = horizontalFacings[tbl.facingByState[current]-1]
+	} else if stateName, props, ok := registry.StateProps(current); ok && stateName == chiseledBookshelfName {
 		front = props["facing"]
 	}
 	slot, ok := bookshelfHitSlotForFacing(front, use)
@@ -2547,8 +2630,9 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 		if remaining.Count <= 0 {
 			remaining = item.Empty()
 		}
+		var slotBuf [64]byte
 		player.inventory.Set(player.selectedHotbarSlot(), remaining)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(player.selectedHotbarSlot()), remaining.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(player.selectedHotbarSlot()), remaining.AppendSlot(slotBuf[:0])))
 		player.cancelUseItem()
 	}
 	return true
@@ -2558,9 +2642,10 @@ func (s *Server) tryUseChiseledBookshelf(player *session, w *world.World, use pr
 // 的部分掉落到玩家脚下（原版 Inventory.placeItemBackInInventory）。
 // 调用方：雕纹书架取书（ChiseledBookShelfBlock.takeBook）与收纳袋取物。
 func (s *Server) givePlayerItem(player *session, stack item.Stack) {
+	var slotBuf [64]byte
 	remaining, changed := player.inventory.Add(stack)
 	for _, index := range changed {
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(index), player.inventory.Get(index).AppendSlot(slotBuf[:0])))
 	}
 	if remaining > 0 {
 		left := stack

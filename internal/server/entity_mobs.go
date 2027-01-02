@@ -201,22 +201,8 @@ func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int
 // fenceGateIsOpenState 报告栅栏门状态是否已打开（open=true，含通电打开）。
 // 原版 FenceGateBlock 在 open=true 时碰撞形状为空，生物可以直接穿过。
 func fenceGateIsOpenState(name string, state uint16) bool {
-	for _, tables := range [2]map[string][2][4]uint16{
-		registry.PlacementFenceGatesOpen, registry.PlacementFenceGatesPowered,
-	} {
-		table, ok := tables[name]
-		if !ok {
-			continue
-		}
-		for inWall := 0; inWall < 2; inWall++ {
-			for facing := 0; facing < 4; facing++ {
-				if table[inWall][facing] == state {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	_ = name
+	return aiOpenableFlagOf(state)&aiOpenableFlagFenceGateOpen != 0
 }
 
 // mobTrapdoorAt 查找 (x,z) 列上与生物身体重叠的活板门（脚部格往上 height
@@ -281,42 +267,16 @@ func (s *Server) mobTrapdoorAt(w *world.World, x, z int, fromY float64, height i
 // 打开的活板门是竖直板（原版 TrapDoorBlock.getShape 贴在一侧、占满整格
 // 高度），仍然有碰撞，不能像打开的门那样直接穿过。
 func trapdoorIsOpenState(name string, state uint16) bool {
-	for _, tables := range []map[string][2][4]uint16{
-		registry.PlacementTrapdoorsOpen, registry.PlacementTrapdoorsPowered,
-	} {
-		table, ok := tables[name]
-		if !ok {
-			continue
-		}
-		for half := 0; half < 2; half++ {
-			for facing := 0; facing < 4; facing++ {
-				if table[half][facing] == state {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	_ = name
+	return aiOpenableFlagOf(state)&aiOpenableFlagTrapdoorOpen != 0
 }
 
 // trapdoorClosedBottom 报告活板门是否关闭且是下半格（板贴在格子底部，
 // 厚 3/16 格，生物可以直接迈过去）。关闭的上半格（贴顶）与打开状态都不
 // 属于这一类。
 func trapdoorClosedBottom(name string, state uint16) bool {
-	for _, tables := range []map[string][2][4]uint16{
-		registry.PlacementTrapdoors, registry.PlacementTrapdoorsClosedPowered,
-	} {
-		table, ok := tables[name]
-		if !ok {
-			continue
-		}
-		for facing := 0; facing < 4; facing++ {
-			if table[0][facing] == state {
-				return true
-			}
-		}
-	}
-	return false
+	_ = name
+	return aiOpenableFlagOf(state)&aiOpenableFlagTrapdoorClosedBottom != 0
 }
 
 // trapdoorSlabHeight 是活板门板的厚度（原版 3/16 格）。
@@ -329,13 +289,8 @@ const mobStepHeight = 0.6
 // 只处理门与栅栏门：打开的活板门仍然有碰撞（原版 TrapDoorBlock 的碰撞
 // 形状挂在方块顶部半格），因此不能当成可穿过的方块。
 func (s *Server) mobOpenablePassable(name string, state uint16) bool {
-	if _, ok := registry.PlacementDoors[name]; ok {
-		return doorIsOpenState(name, state)
-	}
-	if _, ok := registry.PlacementFenceGates[name]; ok {
-		return fenceGateIsOpenState(name, state)
-	}
-	return false
+	_ = name
+	return aiOpenableFlagOf(state)&(aiOpenableFlagDoorOpen|aiOpenableFlagFenceGateOpen) != 0
 }
 
 // mobOpenFenceGate 打开生物路径上的木栅栏门；返回门坐标与是否真的改变了状态。
@@ -502,7 +457,7 @@ func (s *Server) mobPathBodyPassable(state uint16, allowWater bool) bool {
 		return false
 	}
 	if aiStateFlagOf(state)&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
-		if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+		if aiOpenableFlagOf(state)&(aiOpenableFlagDoorOpen|aiOpenableFlagFenceGateOpen) != 0 {
 			return true
 		}
 	}
@@ -739,49 +694,48 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 		}
 		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：先查状态位图，避免对普通方块做二分查表。
 		if f := aiStateFlagOf(state); f&aiStateFlagOpenableMask != 0 {
-			if name, ok := s.blockNameOf(state); ok {
-				if f&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
-					if s.mobOpenablePassable(name, state) {
-						// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
-						// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
-						// 找不到可站立面，生物因此无法穿过已打开的门。
-						aboveState = state
-						aboveAir, aboveKnown = true, true
-						continue
-					}
+			of := aiOpenableFlagOf(state)
+			if f&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
+				if of&(aiOpenableFlagDoorOpen|aiOpenableFlagFenceGateOpen) != 0 {
+					// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
+					// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
+					// 找不到可站立面，生物因此无法穿过已打开的门。
+					aboveState = state
+					aboveAir, aboveKnown = true, true
+					continue
+				}
+				if y >= feetBlock {
+					// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
+					// 也不能把门顶当成一格台阶踩上去。
+					return 0, false
+				}
+			}
+			if f&aiStateFlagTrapdoor != 0 {
+				// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
+				//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
+				//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
+				//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
+				//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
+				//     方块逻辑（可以站在板上，不能从板下钻过去）。
+				switch {
+				case of&aiOpenableFlagTrapdoorOpen != 0:
 					if y >= feetBlock {
-						// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
-						// 也不能把门顶当成一格台阶踩上去。
 						return 0, false
 					}
-				}
-				if f&aiStateFlagTrapdoor != 0 {
-					// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
-					//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
-					//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
-					//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
-					//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
-					//     方块逻辑（可以站在板上，不能从板下钻过去）。
-					switch {
-					case trapdoorIsOpenState(name, state):
-						if y >= feetBlock {
-							return 0, false
-						}
-					case trapdoorClosedBottom(name, state):
-						top := float64(y) + trapdoorSlabHeight
-						if top <= float64(feetBlock)+mobStepHeight {
-							return top, true
-						}
-						if y >= feetBlock {
-							return 0, false
-						}
-					default:
-						// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
-						// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
-						// 板顶当成可站立面）。
-						if y >= feetBlock {
-							return 0, false
-						}
+				case of&aiOpenableFlagTrapdoorClosedBottom != 0:
+					top := float64(y) + trapdoorSlabHeight
+					if top <= float64(feetBlock)+mobStepHeight {
+						return top, true
+					}
+					if y >= feetBlock {
+						return 0, false
+					}
+				default:
+					// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
+					// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
+					// 板顶当成可站立面）。
+					if y >= feetBlock {
+						return 0, false
 					}
 				}
 			}
@@ -1807,25 +1761,40 @@ func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mob
 // 猪、马、驴、骡、羊驼、商队羊驼、骆驼、骆驼尸壳、骷髅马、僵尸马、
 // 炽足兽、快乐恶魂、鹦鹉螺与僵尸鹦鹉螺（AbstractNautilus：普通鹦鹉螺
 // 需驯服+鞍，僵尸鹦鹉螺驯服后可无鞍骑乘；CamelHusk 继承 Camel 的双乘客）。
+var rideableMobTable = [mobKindCount]bool{
+	mobPig:            true,
+	mobHorse:          true,
+	mobDonkey:         true,
+	mobMule:           true,
+	mobLlama:          true,
+	mobTraderLlama:    true,
+	mobCamel:          true,
+	mobCamelHusk:      true,
+	mobSkeletonHorse:  true,
+	mobZombieHorse:    true,
+	mobStrider:        true,
+	mobHappyGhast:     true,
+	mobNautilus:       true,
+	mobZombieNautilus: true,
+}
+
 func isRideableMob(kind mobKind) bool {
-	switch kind {
-	case mobPig, mobHorse, mobDonkey, mobMule, mobLlama, mobTraderLlama, mobCamel, mobCamelHusk, mobSkeletonHorse, mobZombieHorse, mobStrider, mobHappyGhast, mobNautilus, mobZombieNautilus:
-		return true
-	default:
-		return false
-	}
+	return kind < mobKindCount && rideableMobTable[kind]
 }
 
 // isHorseJumpMob 报告该生物是否使用 AbstractHorse 的
 // PlayerRideableJumping 实现（Horse/Donkey/Mule/SkeletonHorse/ZombieHorse）。
 // Camel 的跳跃是独立的冲刺路径，不在此列。
+var horseJumpMobTable = [mobKindCount]bool{
+	mobHorse:         true,
+	mobDonkey:        true,
+	mobMule:          true,
+	mobSkeletonHorse: true,
+	mobZombieHorse:   true,
+}
+
 func isHorseJumpMob(kind mobKind) bool {
-	switch kind {
-	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse:
-		return true
-	default:
-		return false
-	}
+	return kind < mobKindCount && horseJumpMobTable[kind]
 }
 
 // mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE// mobBabyGrowTicks 是幼年生物成长为成年所需 tick（原版 BABY_START_AGE
@@ -1838,35 +1807,36 @@ const mobBabyGrowTicks = 24000
 // 冲突（见 mobMetadataPackets 的 mobOcelot 分支）。
 // 僵尸鹦鹉螺的 AbstractNautilus 继承 TamableAnimal，索引 17 同样有效；
 // 它没有 FollowOwnerGoal，跟随逻辑在 tickMobs 中单独排除。
+var tamableMobTable = [mobKindCount]bool{
+	mobWolf:           true,
+	mobCat:            true,
+	mobParrot:         true,
+	mobZombieNautilus: true,
+}
+
 func isTamableMob(kind mobKind) bool {
-	switch kind {
-	case mobWolf, mobCat, mobParrot, mobZombieNautilus:
-		return true
-	default:
-		return false
-	}
+	return kind < mobKindCount && tamableMobTable[kind]
 }
 
 // mobTameFoodTag 返回驯服食物标签。鹦鹉螺只接受 pufferfish / pufferfish_bucket
 // （minecraft:nautilus_taming_items）；成年且已驯服后才接受完整 nautilus_food。
+var mobTameFoodTagTable = [mobKindCount]string{
+	mobWolf:   "minecraft:wolf_food",
+	mobCat:    "minecraft:cat_food",
+	mobOcelot: "minecraft:ocelot_food",
+	mobParrot: "minecraft:parrot_food",
+	// 反编译 AbstractNautilus.isFood：野生成年个体只吃
+	// minecraft:nautilus_taming_items（河豚/河豚桶），驯服后改吃
+	// minecraft:nautilus_food。gmcs 的驯服分支只需要前者。
+	mobNautilus:       "minecraft:nautilus_taming_items",
+	mobZombieNautilus: "minecraft:nautilus_taming_items",
+}
+
 func mobTameFoodTag(kind mobKind) string {
-	switch kind {
-	case mobWolf:
-		return "minecraft:wolf_food"
-	case mobCat:
-		return "minecraft:cat_food"
-	case mobOcelot:
-		return "minecraft:ocelot_food"
-	case mobParrot:
-		return "minecraft:parrot_food"
-	case mobNautilus, mobZombieNautilus:
-		// 反编译 AbstractNautilus.isFood：野生成年个体只吃
-		// minecraft:nautilus_taming_items（河豚/河豚桶），驯服后改吃
-		// minecraft:nautilus_food。gmcs 的驯服分支只需要前者。
-		return "minecraft:nautilus_taming_items"
-	default:
+	if kind >= mobKindCount {
 		return ""
 	}
+	return mobTameFoodTagTable[kind]
 }
 
 // catGiftEntry 是 gameplay/cat_morning_gift 战利品表的一条条目。

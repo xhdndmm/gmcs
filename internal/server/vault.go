@@ -10,6 +10,7 @@ import (
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
+	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -124,10 +125,16 @@ var r1708VaultIDs = sync.OnceValue(func() r1708VaultIDTable {
 	return t
 })
 
+// hasVaultEntityState reports whether the block entity holds any persisted
+// vault state without allocating.
+func hasVaultEntityState(entity world.BlockEntity) bool {
+	return entity.VaultOminous || entity.VaultUnlockTicks != 0 ||
+		entity.VaultPlayerUUID != [16]byte{} || len(entity.VaultRewarded) != 0
+}
+
 // vaultRuntimeFromEntity 从方块实体构建运行时状态；没有持久化状态时返回 nil。
 func vaultRuntimeFromEntity(entity world.BlockEntity) *vaultRuntime {
-	if !entity.VaultOminous && entity.VaultUnlockTicks == 0 &&
-		entity.VaultPlayerUUID == [16]byte{} && len(entity.VaultRewarded) == 0 {
+	if !hasVaultEntityState(entity) {
 		return nil
 	}
 	unlockTicks := int(entity.VaultUnlockTicks)
@@ -215,7 +222,7 @@ func (s *Server) persistVault(key trialChamberBlockKey, runtime *vaultRuntime) {
 		entity.TypeID = typeID
 	}
 	if runtime == nil {
-		if vaultRuntimeFromEntity(entity) == nil {
+		if !hasVaultEntityState(entity) {
 			return
 		}
 		entity.VaultOminous = false
@@ -229,8 +236,18 @@ func (s *Server) persistVault(key trialChamberBlockKey, runtime *vaultRuntime) {
 		if len(runtime.Rewarded) == 0 {
 			entity.VaultRewarded = nil
 		} else {
-			rewarded := make([][16]byte, 0, len(runtime.Rewarded))
+			rewarded := entity.VaultRewarded[:0]
+			capLen := len(runtime.Rewarded)
+			if capLen > maxVaultRewardedPlayers {
+				capLen = maxVaultRewardedPlayers
+			}
+			if cap(rewarded) < capLen {
+				rewarded = make([][16]byte, 0, capLen)
+			}
 			for id := range runtime.Rewarded {
+				if len(rewarded) >= maxVaultRewardedPlayers {
+					break
+				}
 				rewarded = append(rewarded, id)
 			}
 			entity.VaultRewarded = rewarded
@@ -303,12 +320,15 @@ func vaultStateOf(state uint16) (bool, int, bool) {
 
 // setVaultBlockState 写回宝库方块状态（客户端开启动画）。
 func (s *Server) setVaultBlockState(dim world.Dimension, pos [3]int, ominous bool, phase int) {
+	if s == nil {
+		return
+	}
 	w := s.worldFor(dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return
 	}
 	next, ok := vaultStateWith(w.BlockAtNoLoad(pos[0], pos[1], pos[2]), ominous, phase)
-	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
+	if !ok || !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 		return
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(next))
@@ -323,15 +343,21 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 			return false
 		}
 	}
-	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+	if s == nil || player == nil || w == nil || !w.ChunkLoaded(x, z) ||
+		player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return true
 	}
 	s.ensureVaultRuntime(w, dim, x, y, z)
-	held := player.inventory.Get(player.selectedHotbarSlot())
+	slot := player.selectedHotbarSlot()
+	held := player.inventory.Get(slot)
 	ids := r1708VaultIDs()
 	trialKey := !held.IsEmpty() && ids.hasTrialKey && held.ItemID == ids.trialKeyID
 	ominousKey := !held.IsEmpty() && ids.hasOminousKey && held.ItemID == ids.ominousKeyID
+	expectedKeyID := held.ItemID
+	isCreative := player.gameModeID() == uint8(config.GameModeCreative)
 	key := trialChamberBlockKey{dim: dim, x: x, y: y, z: z}
+	var updatedSlot item.Stack
+	consumed := false
 	s.vaultMu.Lock()
 	runtime := s.vaults[key]
 	if runtime != nil {
@@ -352,6 +378,15 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 		s.vaultMu.Unlock()
 		return false
 	}
+	if !isCreative {
+		var ok bool
+		updatedSlot, ok = player.inventory.ConsumeMatching(slot, expectedKeyID, 1)
+		if !ok {
+			s.vaultMu.Unlock()
+			return true // 并发换槽或钥匙已被消耗：不解锁宝库
+		}
+		consumed = true
+	}
 	if runtime == nil {
 		runtime = &vaultRuntime{Rewarded: make(map[[16]byte]struct{})}
 		if s.vaults == nil {
@@ -366,10 +401,11 @@ func (s *Server) tryUseVault(player *session, w *world.World, dim world.Dimensio
 	runtime.EjectTicks = 0
 	runtime.NeedsStateSync = false
 	s.vaultMu.Unlock()
+	if consumed {
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), updatedSlot.AppendSlot(nil)))
+	}
 	s.setVaultBlockState(dim, [3]int{x, y, z}, ominousKey, 2) // unlocking
 	s.flushVault(key)
-	// 钥匙消耗与网络同步在锁外完成（consumeHeldItem 会写会话）。
-	s.consumeHeldItem(player)
 	return true
 }
 
@@ -396,8 +432,25 @@ func (s *Server) tickVaults() {
 	ejects := ejectsBuf[:0]
 	stateChanges := stateChangesBuf[:0]
 	s.vaultMu.Lock()
+	if len(s.vaults) == 0 {
+		s.vaultMu.Unlock()
+		return
+	}
+	var (
+		lastDim    world.Dimension
+		lastWorld  *world.World
+		hasLastDim bool
+	)
 	for key, runtime := range s.vaults {
-		w := s.worldFor(key.dim)
+		var w *world.World
+		if hasLastDim && key.dim == lastDim {
+			w = lastWorld
+		} else {
+			w = s.worldFor(key.dim)
+			lastDim = key.dim
+			lastWorld = w
+			hasLastDim = true
+		}
 		if w == nil || !w.ChunkLoaded(key.x, key.z) {
 			// 区块已卸载：丢弃内存状态，重载后由方块实体恢复。
 			delete(s.vaults, key)
@@ -503,10 +556,13 @@ func (s *Server) rollVaultLoot() (item.Stack, bool) {
 
 // removeVault 清除被破坏方块对应的宝库运行时状态与方块实体持久化字段。
 func (s *Server) removeVault(dim world.Dimension, x, y, z int) {
+	if s == nil {
+		return
+	}
 	s.vaultMu.Lock()
 	delete(s.vaults, trialChamberBlockKey{dim: dim, x: x, y: y, z: z})
 	s.vaultMu.Unlock()
-	if w := s.worldFor(dim); w != nil {
+	if w := s.worldFor(dim); w != nil && w.ChunkLoaded(x, z) {
 		if err := w.RemoveBlockEntity(x, y, z); err != nil {
 			slog.Error("清除宝库方块实体失败", "x", x, "y", y, "z", z, "error", err)
 		}

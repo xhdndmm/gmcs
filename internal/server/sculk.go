@@ -552,7 +552,7 @@ func calibratedSculkSensorBlocksOutput(state uint16, dir string) bool {
 // setSculkSensorPhase 写回传感器的 sculk_sensor_phase 方块状态。
 func (s *Server) setSculkSensorPhase(dim world.Dimension, pos [3]int, phase sculkSensorPhase) bool {
 	w := s.worldFor(dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return false
 	}
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
@@ -618,7 +618,7 @@ func sculkShriekerFlags(state uint16) (canSummon, shrieking, waterlogged, ok boo
 // can_summon/waterlogged；返回是否发生变化。
 func (s *Server) setSculkShriekerShrieking(dim world.Dimension, pos [3]int, shrieking bool) bool {
 	w := s.worldFor(dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return false
 	}
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
@@ -739,6 +739,13 @@ const (
 	wardenVibrationAngerFromPlayer = 35
 	wardenVibrationAngerFromEntity = 10
 	wardenMaxAnger                 = 150
+	sculkMaxSensors                = 4096
+	sculkMaxShriekers              = 1024
+	sculkMaxBloomTimers            = 1024
+	sculkMaxPlayerWarnings         = 4096
+	sculkMaxWardens                = 16
+	sculkMaxEventsPerVibration     = 64
+	sculkMaxVeinQueue              = 2048
 )
 
 // wardenVibrationAnger 返回一次振动给监守者增加的愤怒值；0 表示监守者
@@ -760,6 +767,11 @@ func wardenVibrationAnger(kind vibrationKind) int {
 // （见 wardenVibrationAnger），并在达到 wardenMaxAnger 时封顶。调用方不得
 // 持有 entityMu：本函数会临时获取它以扫描生物表。
 func (s *Server) deliverWardenVibrations(dim world.Dimension, x, y, z float64, kind vibrationKind) {
+	if math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(y) || math.IsInf(y, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	anger := wardenVibrationAnger(kind)
 	if anger == 0 {
 		return
@@ -837,6 +849,23 @@ func (s *Server) notePlayerItemUse(sess *session) {
 	s.emitVibration(sess.dimensionID(), x, y+1.0, z, vibrationItemInteractFinish)
 }
 
+var r2308OccludesVibrationLUT = sync.OnceValue(func() []bool {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for st := 0; st <= int(maxState); st++ {
+		state := uint16(st)
+		if state != world.AirBlock && registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
+			table[st] = true
+		}
+	}
+	return table
+})
+
 // sculkVibrationOccluded 使用精确三维体素 DDA 射线遍历（对应原版
 // VibrationSystem.Listener.isOccluded / BlockGetter.traverseBlocks）检查
 // 振动起点到监听方块之间是否穿过任意 #occludes_vibration_signals 方块。
@@ -892,14 +921,20 @@ func (s *Server) sculkVibrationOccluded(w *world.World, fromX, fromY, fromZ, toX
 		tMaxZ = (sz - math.Floor(sz)) * tDeltaZ
 	}
 
+	occludesLUT := r2308OccludesVibrationLUT()
 	startX, startY, startZ := x, y, z
 	const maxSteps = 128
 	for step := 0; step < maxSteps; step++ {
 		if (x != startX || y != startY || z != startZ) &&
 			(x != endX || y != endY || z != endZ) {
-			if state := s.blockIfLoaded(w, [3]int{x, y, z}); state != world.AirBlock &&
-				registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
-				return true
+			if state := s.blockIfLoaded(w, [3]int{x, y, z}); state != world.AirBlock {
+				if int(state) < len(occludesLUT) {
+					if occludesLUT[state] {
+						return true
+					}
+				} else if registry.BlockTagContains("minecraft:occludes_vibration_signals", state) {
+					return true
+				}
 			}
 		}
 		if x == endX && y == endY && z == endZ {
@@ -975,6 +1010,11 @@ func (s *Server) scanSculkBlocks(dim world.Dimension, x, y, z float64, radius in
 // 没有频率的事件（如 shriek）普通传感器也会拒收（原版 emo.a 中
 // getGameEventFrequency == 0 时返回 false）。
 func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, kind vibrationKind) {
+	if math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(y) || math.IsInf(y, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return
@@ -986,6 +1026,9 @@ func (s *Server) deliverSculkVibrations(dim world.Dimension, x, y, z float64, ki
 	var activatedBuf [8][3]int
 	activated := activatedBuf[:0]
 	s.scanSculkBlocks(dim, x, y, z, sculkMaxListenerRadius, func(pos [3]int, sensorKind sculkBlockKind, state uint16) {
+		if len(activated) >= sculkMaxEventsPerVibration {
+			return
+		}
 		radius := sculkSensorListenerRadius
 		switch sensorKind {
 		case sculkBlockSensor:
@@ -1027,7 +1070,12 @@ func (s *Server) activateSculkSensor(dim world.Dimension, pos [3]int, distance f
 	if s.sculkSensors == nil {
 		s.sculkSensors = make(map[containerKey]sculkSensorState)
 	}
-	if state, ok := s.sculkSensors[key]; ok && state.phase != sculkSensorInactive {
+	if state, ok := s.sculkSensors[key]; ok {
+		if state.phase != sculkSensorInactive {
+			s.sculkMu.Unlock()
+			return false
+		}
+	} else if len(s.sculkSensors) >= sculkMaxSensors {
 		s.sculkMu.Unlock()
 		return false
 	}
@@ -1091,6 +1139,11 @@ func (s *Server) sculkSensorAnalogSignal(dim world.Dimension, pos [3]int) int {
 
 // deliverShrieks 把一次尖啸事件投递给半径内的尖啸者。
 func (s *Server) deliverShrieks(dim world.Dimension, x, y, z float64) {
+	if math.IsNaN(x) || math.IsInf(x, 0) ||
+		math.IsNaN(y) || math.IsInf(y, 0) ||
+		math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return
@@ -1102,7 +1155,7 @@ func (s *Server) deliverShrieks(dim world.Dimension, x, y, z float64) {
 	var hitsBuf [4]shriekerHit
 	hits := hitsBuf[:0]
 	s.scanSculkBlocks(dim, x, y, z, sculkShriekerListenerRadius, func(pos [3]int, kind sculkBlockKind, state uint16) {
-		if kind != sculkBlockShrieker {
+		if kind != sculkBlockShrieker || len(hits) >= sculkMaxEventsPerVibration {
 			return
 		}
 		shriekerX, shriekerY, shriekerZ := float64(pos[0])+0.5, float64(pos[1])+0.5, float64(pos[2])+0.5
@@ -1133,6 +1186,10 @@ func (s *Server) startSculkShrieker(dim world.Dimension, pos [3]int) bool {
 		s.sculkMu.Unlock()
 		return false
 	}
+	if len(s.sculkShriekers) >= sculkMaxShriekers {
+		s.sculkMu.Unlock()
+		return false
+	}
 	s.sculkShriekers[key] = sculkShriekerShriekingTicks
 	s.sculkMu.Unlock()
 	s.setSculkShriekerShrieking(dim, pos, true)
@@ -1153,6 +1210,11 @@ func (s *Server) sculkNearestWarningPlayer(dim world.Dimension, pos [3]int) *ses
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if math.IsNaN(px) || math.IsInf(px, 0) ||
+			math.IsNaN(py) || math.IsInf(py, 0) ||
+			math.IsNaN(pz) || math.IsInf(pz, 0) {
+			continue
+		}
 		dx, dy, dz := px-x, py-y, pz-z
 		distSq := dx*dx + dy*dy + dz*dz
 		if distSq <= bestDistSq {
@@ -1190,6 +1252,10 @@ func (s *Server) respondToShrieker(dim world.Dimension, pos [3]int, state uint16
 		}
 		st := s.sculkPlayerWarnings[triggerPlayer.uuid]
 		if st == nil {
+			if len(s.sculkPlayerWarnings) >= sculkMaxPlayerWarnings {
+				s.sculkMu.Unlock()
+				return
+			}
 			st = &sculkPlayerWarningState{}
 			s.sculkPlayerWarnings[triggerPlayer.uuid] = st
 		}
@@ -1242,6 +1308,11 @@ func (s *Server) applySculkShriekerDarkness(dim world.Dimension, pos [3]int) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
+		if math.IsNaN(px) || math.IsInf(px, 0) ||
+			math.IsNaN(py) || math.IsInf(py, 0) ||
+			math.IsNaN(pz) || math.IsInf(pz, 0) {
+			continue
+		}
 		dx, dy, dz := px-x, py-float64(pos[1]), pz-z
 		if dx*dx+dy*dy+dz*dz > maxDistanceSquared {
 			continue
@@ -1256,7 +1327,22 @@ func (s *Server) applySculkShriekerDarkness(dim world.Dimension, pos [3]int) {
 // summonWarden 在尖啸者方块上方生成监守者（原版由尖啸者召唤）。位置被占用时
 // 仍按原版“站上方块顶面”的近似处理，不做安全落点搜索。
 func (s *Server) summonWarden(dim world.Dimension, pos [3]int) {
-	if !s.rules.spawnWardensEnabled() || s.worldFor(dim) == nil {
+	w := s.worldFor(dim)
+	if !s.rules.spawnWardensEnabled() || w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1] + 1); !ok {
+		return
+	}
+	s.entityMu.Lock()
+	wardens := 0
+	for _, m := range s.mobs {
+		if m != nil && !m.Dead && m.Kind == mobWarden && m.Dim == dim {
+			wardens++
+		}
+	}
+	s.entityMu.Unlock()
+	if wardens >= sculkMaxWardens {
 		return
 	}
 	x, y, z := float64(pos[0])+0.5, float64(pos[1])+1, float64(pos[2])+0.5
@@ -1281,6 +1367,8 @@ func (s *Server) tickSculk() {
 	s.tickSculkCatalystBloomTimers()
 	var redstoneBuf [8]containerKey
 	redstoneUpdates := redstoneBuf[:0]
+	var expiredShriekersBuf [4]containerKey
+	expiredShriekers := expiredShriekersBuf[:0]
 	s.sculkMu.Lock()
 	if len(s.sculkSensors) == 0 && len(s.sculkShriekers) == 0 && s.sculkWarning == 0 && len(s.sculkPlayerWarnings) == 0 {
 		s.sculkWarningIdle = 0
@@ -1289,10 +1377,11 @@ func (s *Server) tickSculk() {
 	}
 	for key, state := range s.sculkSensors {
 		w := s.worldFor(key.dim)
-		kind := sculkBlockNone
-		if w != nil {
-			kind = sculkBlockKindOf(w.BlockAtNoLoad(key.x, key.y, key.z))
+		if w == nil || !w.ChunkLoaded(key.x, key.z) {
+			delete(s.sculkSensors, key)
+			continue
 		}
+		kind := sculkBlockKindOf(w.BlockAtNoLoad(key.x, key.y, key.z))
 		if !isSculkSensorKind(kind) {
 			// 方块已被替换/破坏：丢弃运行时状态并刷新残留的红石输出。
 			delete(s.sculkSensors, key)
@@ -1330,7 +1419,7 @@ func (s *Server) tickSculk() {
 		ticks--
 		if ticks <= 0 {
 			delete(s.sculkShriekers, key)
-			s.setSculkShriekerShrieking(key.dim, [3]int{key.x, key.y, key.z}, false)
+			expiredShriekers = append(expiredShriekers, key)
 			continue
 		}
 		s.sculkShriekers[key] = ticks
@@ -1359,6 +1448,9 @@ func (s *Server) tickSculk() {
 		}
 	}
 	s.sculkMu.Unlock()
+	for _, key := range expiredShriekers {
+		s.setSculkShriekerShrieking(key.dim, [3]int{key.x, key.y, key.z}, false)
+	}
 	for _, key := range redstoneUpdates {
 		s.updateRedstoneAround(key.dim, key.x, key.y, key.z)
 	}
@@ -1597,6 +1689,9 @@ func (s *Server) tickSculkCatalystBloomTimers() {
 }
 
 func (s *Server) bloomSculkCatalyst(dim world.Dimension, x, y, z float64, charge int) bool {
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return false
+	}
 	catalyst, ok := s.nearestSculkCatalyst(dim, x, y, z)
 	if !ok {
 		return false
@@ -1610,7 +1705,10 @@ func (s *Server) bloomSculkCatalyst(dim world.Dimension, x, y, z float64, charge
 			if s.sculkBloomTimers == nil {
 				s.sculkBloomTimers = make(map[containerKey]int)
 			}
-			s.sculkBloomTimers[containerKey{dim: dim, x: catalyst[0], y: catalyst[1], z: catalyst[2]}] = sculkCatalystBloomTicks
+			key := containerKey{dim: dim, x: catalyst[0], y: catalyst[1], z: catalyst[2]}
+			if _, exists := s.sculkBloomTimers[key]; exists || len(s.sculkBloomTimers) < sculkMaxBloomTimers {
+				s.sculkBloomTimers[key] = sculkCatalystBloomTicks
+			}
 			s.sculkMu.Unlock()
 		}
 	}
@@ -1842,7 +1940,9 @@ func (b *sculkBloom) attemptPlaceSculk(start [3]int) bool {
 				vp := [3]int{n[0] + d2.dx, n[1] + d2.dy, n[2] + d2.dz}
 				vs, loaded := b.block(vp)
 				if loaded && sculkBlockKindOf(vs) == sculkBlockVein {
-					queue = append(queue, vp)
+					if len(queue) < sculkMaxVeinQueue {
+						queue = append(queue, vp)
+					}
 				}
 			}
 			break
@@ -2186,6 +2286,12 @@ func (s *Server) enqueueSculkCursor(rec sculkCursorRecord) {
 	if rec.Charge <= 0 {
 		return
 	}
+	if rec.Charge > sculkCatalystMaxCharge {
+		rec.Charge = sculkCatalystMaxCharge
+	}
+	if _, ok := world.SectionIndex(rec.Pos[1]); !ok {
+		return
+	}
 	s.sculkCursorsMu.Lock()
 	if len(s.sculkCursors) < sculkMaxPendingCursors {
 		s.sculkCursors = append(s.sculkCursors, rec)
@@ -2212,6 +2318,12 @@ func (s *Server) restoreSculkCursors(records []sculkCursorRecord) {
 			break
 		}
 		if rec.Charge <= 0 {
+			continue
+		}
+		if rec.Charge > sculkCatalystMaxCharge {
+			rec.Charge = sculkCatalystMaxCharge
+		}
+		if _, ok := world.SectionIndex(rec.Pos[1]); !ok {
 			continue
 		}
 		if _, ok := world.ParseDimension(rec.Dimension); !ok {

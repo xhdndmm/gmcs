@@ -317,7 +317,7 @@ func (s *Server) flushLectern(state *lecternState) {
 	page := state.page
 	state.mu.Unlock()
 	w := s.worldFor(dim)
-	if w == nil {
+	if w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
 		return
 	}
 	entity, err := w.BlockEntityAt(pos[0], pos[1], pos[2])
@@ -476,7 +476,7 @@ func (s *Server) setLecternBlockHasBook(dim world.Dimension, pos [3]int, hasBook
 	if !ok {
 		return
 	}
-	if w.SetBlock(pos[0], pos[1], pos[2], target) {
+	if w.SetBlockLoaded(pos[0], pos[1], pos[2], target) {
 		s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(target))
 	}
 }
@@ -655,6 +655,19 @@ func (st *loomState) input(slot int) item.Stack {
 	}
 }
 
+// takeInputs atomically returns and clears all three loom input slots.
+func (st *loomState) takeInputs() [3]item.Stack {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	inputs := [3]item.Stack{st.banner, st.dye, st.pattern}
+	st.banner = item.Empty()
+	st.dye = item.Empty()
+	st.pattern = item.Empty()
+	st.patterns = nil
+	st.selected = -1
+	return inputs
+}
+
 // selection 返回待同步的选中下标（原版 DataSlot 0）。
 func (st *loomState) selection() (int32, bool) {
 	st.mu.Lock()
@@ -704,6 +717,9 @@ type loomSlotBacking struct {
 
 func (b loomSlotBacking) SlotCount() int { return loomSlots }
 func (b loomSlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= loomSlots {
+		return item.Empty()
+	}
 	switch {
 	case index < loomResultSlot:
 		return b.state.input(index)
@@ -714,6 +730,9 @@ func (b loomSlotBacking) Get(index int) item.Stack {
 	}
 }
 func (b loomSlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= loomSlots {
+		return
+	}
 	switch {
 	case index < loomResultSlot:
 		b.state.setInput(index, stack)
@@ -802,9 +821,9 @@ func (s *Server) closeLoom(player *session, sendClose bool) {
 	}
 	windowID := player.windowID
 	s.releaseCursor(player)
+	inputs := state.takeInputs()
 	var slotBuf [64]byte
-	for slot := 0; slot < loomResultSlot; slot++ {
-		stack := state.input(slot)
+	for _, stack := range inputs {
 		if !stack.IsEmpty() {
 			remaining, changed := player.inventory.Add(stack)
 			for _, index := range changed {
@@ -876,7 +895,7 @@ func (s *Server) loomResultClick(player *session, b loomSlotBacking, working []i
 		switch {
 		case cursor.IsEmpty():
 			cursor = result
-		case cursor.ItemID == result.ItemID && cursor.Count+result.Count <= cursor.MaxStack() && cursor.SameKind(result):
+		case cursor.ItemID == result.ItemID && int64(cursor.Count)+int64(result.Count) <= int64(cursor.MaxStack()) && cursor.SameKind(result):
 			cursor.Count += result.Count
 		default:
 			return cursor
@@ -1048,6 +1067,16 @@ func (st *cartographyState) input(slot int) item.Stack {
 	return st.addition
 }
 
+// takeInputs atomically returns and clears both cartography input slots.
+func (st *cartographyState) takeInputs() [2]item.Stack {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	inputs := [2]item.Stack{st.mapItem, st.addition}
+	st.mapItem = item.Empty()
+	st.addition = item.Empty()
+	return inputs
+}
+
 func (st *cartographyState) consume() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -1069,6 +1098,9 @@ type cartographySlotBacking struct {
 
 func (b cartographySlotBacking) SlotCount() int { return cartographySlots }
 func (b cartographySlotBacking) Get(index int) item.Stack {
+	if index < 0 || index >= cartographySlots {
+		return item.Empty()
+	}
 	switch {
 	case index < cartographyResultSlot:
 		return b.state.input(index)
@@ -1079,6 +1111,9 @@ func (b cartographySlotBacking) Get(index int) item.Stack {
 	}
 }
 func (b cartographySlotBacking) Set(index int, stack item.Stack) {
+	if index < 0 || index >= cartographySlots {
+		return
+	}
 	switch {
 	case index < cartographyResultSlot:
 		b.state.setInput(index, stack)
@@ -1146,9 +1181,9 @@ func (s *Server) closeCartography(player *session, sendClose bool) {
 	player.setCartography(nil)
 	windowID := player.windowID
 	s.releaseCursor(player)
+	inputs := state.takeInputs()
 	var slotBuf [64]byte
-	for slot := 0; slot < cartographyResultSlot; slot++ {
-		stack := state.input(slot)
+	for _, stack := range inputs {
 		if !stack.IsEmpty() {
 			remaining, changed := player.inventory.Add(stack)
 			for _, index := range changed {
@@ -1198,7 +1233,7 @@ func (s *Server) cartographyResultClick(player *session, b cartographySlotBackin
 		switch {
 		case cursor.IsEmpty():
 			cursor = cleaned
-		case cursor.ItemID == cleaned.ItemID && cursor.Count+cleaned.Count <= cursor.MaxStack() && cursor.SameKind(cleaned):
+		case cursor.ItemID == cleaned.ItemID && int64(cursor.Count)+int64(cleaned.Count) <= int64(cursor.MaxStack()) && cursor.SameKind(cleaned):
 			cursor.Count += cleaned.Count
 		default:
 			return cursor
@@ -1304,7 +1339,7 @@ func (s *Server) tryUseLectern(player *session, w *world.World, dim world.Dimens
 			s.lecternMu.Unlock()
 			return
 		}
-		if !w.SetBlock(x, y, z, target) {
+		if !w.SetBlockLoaded(x, y, z, target) {
 			_ = w.SetBlockEntity(x, y, z, prevEntity)
 			s.lecternMu.Unlock()
 			return

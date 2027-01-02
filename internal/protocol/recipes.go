@@ -5,7 +5,9 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math"
 )
 
 // 1.21.11（协议 774）配方相关数据包。
@@ -77,47 +79,43 @@ const (
 	RecipeCategoryCampfire               = 12
 )
 
-// appendSlotDisplayItem 追加一个物品（item）SlotDisplay。
-func appendSlotDisplayItem(dst []byte, itemID int32) []byte {
-	dst = AppendVarInt(dst, SlotDisplayItem)
-	return AppendVarInt(dst, itemID)
+func putSlotDisplayItem(dst []byte, off int, itemID int32) int {
+	dst[off] = SlotDisplayItem
+	return r1501PutVarInt(dst, off+1, itemID)
 }
 
-// appendSlotDisplayItemStack 追加一个物品堆栈（item_stack）SlotDisplay。
-// 堆栈按 Slot 结构编码（count、itemId、组件数 0、移除组件数 0）。
-func appendSlotDisplayItemStack(dst []byte, itemID, count int32) []byte {
-	dst = AppendVarInt(dst, SlotDisplayItemStack)
-	dst = AppendVarInt(dst, count)
-	dst = AppendVarInt(dst, itemID)
-	dst = AppendVarInt(dst, 0)
-	return AppendVarInt(dst, 0)
+func putSlotDisplayItemStack(dst []byte, off int, itemID, count int32) int {
+	dst[off] = SlotDisplayItemStack
+	off = r1501PutVarInt(dst, off+1, count)
+	off = r1501PutVarInt(dst, off, itemID)
+	dst[off] = 0
+	dst[off+1] = 0
+	return off + 2
 }
 
-// appendSlotDisplayIngredient 追加一个原料 SlotDisplay：
-// 单个物品用 item 显示，多个物品用 composite（逐项 item 显示）。
-// 空集合按 empty 编码（不会出现在合法配方中，防御性处理）。
-func appendSlotDisplayIngredient(dst []byte, items []int32) []byte {
+func putSlotDisplayIngredient(dst []byte, off int, items []int32) int {
 	switch len(items) {
 	case 0:
-		return AppendVarInt(dst, SlotDisplayEmpty)
+		dst[off] = SlotDisplayEmpty
+		return off + 1
 	case 1:
-		return appendSlotDisplayItem(dst, items[0])
+		return putSlotDisplayItem(dst, off, items[0])
 	default:
-		dst = AppendVarInt(dst, SlotDisplayComposite)
-		dst = AppendVarInt(dst, int32(len(items)))
+		dst[off] = SlotDisplayComposite
+		off = r1501PutVarInt(dst, off+1, int32(len(items)))
 		for _, id := range items {
-			dst = appendSlotDisplayItem(dst, id)
+			off = putSlotDisplayItem(dst, off, id)
 		}
-		return dst
+		return off
 	}
 }
 
-// appendSlotDisplayStation 追加工作台物品 SlotDisplay（0 = 空，避免构造临时切片）。
-func appendSlotDisplayStation(dst []byte, itemID int32) []byte {
+func putSlotDisplayStation(dst []byte, off int, itemID int32) int {
 	if itemID == 0 {
-		return AppendVarInt(dst, SlotDisplayEmpty)
+		dst[off] = SlotDisplayEmpty
+		return off + 1
 	}
-	return appendSlotDisplayItem(dst, itemID)
+	return putSlotDisplayItem(dst, off, itemID)
 }
 
 func slotDisplayIngredientSize(items []int32) int {
@@ -135,7 +133,7 @@ func slotDisplayIngredientSize(items []int32) int {
 	}
 }
 
-func recipeDisplaySize(display RecipeDisplay) int {
+func recipeDisplaySize(display *RecipeDisplay) int {
 	n := varIntSize(display.Type)
 	resultSize := 1 + varIntSize(display.ResultCount) + varIntSize(display.ResultItem) + 2
 	stationSize := 1
@@ -156,9 +154,17 @@ func recipeDisplaySize(display RecipeDisplay) int {
 		}
 		n += resultSize + stationSize
 	case RecipeDisplayFurnace:
-		n += slotDisplayIngredientSize(display.Ingredients[0]) + 1 + resultSize + stationSize + varIntSize(display.Duration) + 4
+		var ing []int32
+		if len(display.Ingredients) > 0 {
+			ing = display.Ingredients[0]
+		}
+		n += slotDisplayIngredientSize(ing) + 1 + resultSize + stationSize + varIntSize(display.Duration) + 4
 	case RecipeDisplayStonecutter:
-		n += slotDisplayIngredientSize(display.Ingredients[0]) + resultSize + stationSize
+		var ing []int32
+		if len(display.Ingredients) > 0 {
+			ing = display.Ingredients[0]
+		}
+		n += slotDisplayIngredientSize(ing) + resultSize + stationSize
 	case RecipeDisplaySmithing:
 		n += slotDisplayIngredientSize(display.Template) + slotDisplayIngredientSize(display.Base) + slotDisplayIngredientSize(display.Addition) + resultSize + stationSize
 	}
@@ -193,39 +199,43 @@ type StonecutterRecipeEntry struct {
 // 的顺序与数组一致（Container Button Click 的按钮编号即过滤后下标）。
 func EncodeUpdateRecipes(propertySets []PropertySetEntry, stonecutter []StonecutterRecipeEntry) []byte {
 	size := varIntSize(int32(PlayPacketIDUpdateRecipes)) + varIntSize(int32(len(propertySets)))
-	for _, set := range propertySets {
+	for i := range propertySets {
+		set := &propertySets[i]
 		size += varIntSize(int32(len(set.Name))) + len(set.Name) + varIntSize(int32(len(set.Items)))
 		for _, item := range set.Items {
 			size += varIntSize(item)
 		}
 	}
 	size += varIntSize(int32(len(stonecutter)))
-	for _, entry := range stonecutter {
+	for i := range stonecutter {
+		entry := &stonecutter[i]
 		size += varIntSize(int32(len(entry.Input)) + 1)
 		for _, id := range entry.Input {
 			size += varIntSize(id)
 		}
 		size += 1 + varIntSize(entry.ResultCount) + varIntSize(entry.ResultItem) + 2
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDUpdateRecipes))
-	packet = AppendVarInt(packet, int32(len(propertySets)))
-	for _, set := range propertySets {
-		packet = appendString(packet, set.Name)
-		packet = AppendVarInt(packet, int32(len(set.Items)))
+	packet := make([]byte, size)
+	off := r1501PutVarInt(packet, 0, int32(PlayPacketIDUpdateRecipes))
+	off = r1501PutVarInt(packet, off, int32(len(propertySets)))
+	for i := range propertySets {
+		set := &propertySets[i]
+		off = r1501PutString(packet, off, set.Name)
+		off = r1501PutVarInt(packet, off, int32(len(set.Items)))
 		for _, item := range set.Items {
-			packet = AppendVarInt(packet, item)
+			off = r1501PutVarInt(packet, off, item)
 		}
 	}
-	packet = AppendVarInt(packet, int32(len(stonecutter)))
-	for _, entry := range stonecutter {
+	off = r1501PutVarInt(packet, off, int32(len(stonecutter)))
+	for i := range stonecutter {
+		entry := &stonecutter[i]
 		// ID Set（HolderSet）：显式列表为 VarInt(数量+1) + 每项注册表 ID。
 		// 0 保留给标签（Tag）形式，物品 ID 本身不带偏移。
-		packet = AppendVarInt(packet, int32(len(entry.Input))+1)
+		off = r1501PutVarInt(packet, off, int32(len(entry.Input))+1)
 		for _, id := range entry.Input {
-			packet = AppendVarInt(packet, id)
+			off = r1501PutVarInt(packet, off, id)
 		}
-		packet = appendSlotDisplayItemStack(packet, entry.ResultItem, entry.ResultCount)
+		off = putSlotDisplayItemStack(packet, off, entry.ResultItem, entry.ResultCount)
 	}
 	return packet
 }
@@ -269,68 +279,85 @@ type RecipeDisplay struct {
 	Addition []int32
 }
 
-// appendRecipeDisplay 追加 RecipeDisplay 类型的编码。
 func appendRecipeDisplay(dst []byte, display RecipeDisplay) []byte {
-	dst = AppendVarInt(dst, display.Type)
+	n := recipeDisplaySize(&display)
+	base := len(dst)
+	if cap(dst)-base < n {
+		next := make([]byte, base+n)
+		copy(next, dst)
+		dst = next
+	} else {
+		dst = dst[:base+n]
+	}
+	putRecipeDisplay(dst, base, &display)
+	return dst
+}
+
+func putRecipeDisplay(dst []byte, off int, display *RecipeDisplay) int {
+	off = r1501PutVarInt(dst, off, display.Type)
 	switch display.Type {
 	case RecipeDisplayCraftingShapeless:
-		dst = AppendVarInt(dst, int32(len(display.Ingredients)))
+		off = r1501PutVarInt(dst, off, int32(len(display.Ingredients)))
 		for _, ingredient := range display.Ingredients {
-			dst = appendSlotDisplayIngredient(dst, ingredient)
+			off = putSlotDisplayIngredient(dst, off, ingredient)
 		}
-		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
-		dst = appendSlotDisplayStation(dst, display.CraftingStation)
+		off = putSlotDisplayItemStack(dst, off, display.ResultItem, display.ResultCount)
+		off = putSlotDisplayStation(dst, off, display.CraftingStation)
 	case RecipeDisplayCraftingShaped:
-		dst = AppendVarInt(dst, display.Width)
-		dst = AppendVarInt(dst, display.Height)
-		dst = AppendVarInt(dst, int32(len(display.Ingredients)))
+		off = r1501PutVarInt(dst, off, display.Width)
+		off = r1501PutVarInt(dst, off, display.Height)
+		off = r1501PutVarInt(dst, off, int32(len(display.Ingredients)))
 		for _, ingredient := range display.Ingredients {
-			dst = appendSlotDisplayIngredient(dst, ingredient)
+			off = putSlotDisplayIngredient(dst, off, ingredient)
 		}
-		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
-		dst = appendSlotDisplayStation(dst, display.CraftingStation)
+		off = putSlotDisplayItemStack(dst, off, display.ResultItem, display.ResultCount)
+		off = putSlotDisplayStation(dst, off, display.CraftingStation)
 	case RecipeDisplayFurnace:
 		var ingredient []int32
 		if len(display.Ingredients) > 0 {
 			ingredient = display.Ingredients[0]
 		}
-		dst = appendSlotDisplayIngredient(dst, ingredient)
-		dst = AppendVarInt(dst, SlotDisplayAnyFuel)
-		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
-		dst = appendSlotDisplayStation(dst, display.CraftingStation)
-		dst = AppendVarInt(dst, display.Duration)
-		dst = AppendFloat32(dst, display.Experience)
+		off = putSlotDisplayIngredient(dst, off, ingredient)
+		dst[off] = SlotDisplayAnyFuel
+		off++
+		off = putSlotDisplayItemStack(dst, off, display.ResultItem, display.ResultCount)
+		off = putSlotDisplayStation(dst, off, display.CraftingStation)
+		off = r1501PutVarInt(dst, off, display.Duration)
+		binary.BigEndian.PutUint32(dst[off:off+4], math.Float32bits(display.Experience))
+		off += 4
 	case RecipeDisplayStonecutter:
 		var ingredient []int32
 		if len(display.Ingredients) > 0 {
 			ingredient = display.Ingredients[0]
 		}
-		dst = appendSlotDisplayIngredient(dst, ingredient)
-		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
-		dst = appendSlotDisplayStation(dst, display.CraftingStation)
+		off = putSlotDisplayIngredient(dst, off, ingredient)
+		off = putSlotDisplayItemStack(dst, off, display.ResultItem, display.ResultCount)
+		off = putSlotDisplayStation(dst, off, display.CraftingStation)
 	case RecipeDisplaySmithing:
 		if len(display.Template) == 1 {
-			dst = appendSlotDisplayItem(dst, display.Template[0])
+			off = putSlotDisplayItem(dst, off, display.Template[0])
 		} else {
-			dst = appendSlotDisplayIngredient(dst, display.Template)
+			off = putSlotDisplayIngredient(dst, off, display.Template)
 		}
-		dst = appendSlotDisplayIngredient(dst, display.Base)
+		off = putSlotDisplayIngredient(dst, off, display.Base)
 		if len(display.Addition) == 0 {
-			dst = AppendVarInt(dst, SlotDisplayEmpty)
+			dst[off] = SlotDisplayEmpty
+			off++
 		} else {
-			dst = appendSlotDisplayIngredient(dst, display.Addition)
+			off = putSlotDisplayIngredient(dst, off, display.Addition)
 		}
-		dst = appendSlotDisplayItemStack(dst, display.ResultItem, display.ResultCount)
-		dst = appendSlotDisplayStation(dst, display.CraftingStation)
+		off = putSlotDisplayItemStack(dst, off, display.ResultItem, display.ResultCount)
+		off = putSlotDisplayStation(dst, off, display.CraftingStation)
 	}
-	return dst
+	return off
 }
 
 // EncodeRecipeBookAdd 编码 Recipe Book Add（0x48）。
 func EncodeRecipeBookAdd(entries []RecipeBookAddItem, replace bool) []byte {
 	size := 1 + varIntSize(int32(len(entries))) + 1
-	for _, entry := range entries {
-		size += varIntSize(entry.DisplayID) + recipeDisplaySize(entry.Display) + 1 + varIntSize(entry.Category) + 1 + 1
+	for i := range entries {
+		entry := &entries[i]
+		size += varIntSize(entry.DisplayID) + recipeDisplaySize(&entry.Display) + 1 + varIntSize(entry.Category) + 1 + 1
 		if entry.HasRequirements {
 			size += varIntSize(int32(len(entry.Requirements)))
 			for _, ingredient := range entry.Requirements {
@@ -341,28 +368,38 @@ func EncodeRecipeBookAdd(entries []RecipeBookAddItem, replace bool) []byte {
 			}
 		}
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDRecipeBookAdd))
-	packet = AppendVarInt(packet, int32(len(entries)))
-	for _, entry := range entries {
-		packet = AppendVarInt(packet, entry.DisplayID)
-		packet = appendRecipeDisplay(packet, entry.Display)
-		packet = AppendVarInt(packet, 0) // group：无分组
-		packet = AppendVarInt(packet, entry.Category)
-		packet = AppendBool(packet, entry.HasRequirements)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDRecipeBookAdd
+	off := r1501PutVarInt(packet, 1, int32(len(entries)))
+	for i := range entries {
+		entry := &entries[i]
+		off = r1501PutVarInt(packet, off, entry.DisplayID)
+		off = putRecipeDisplay(packet, off, &entry.Display)
+		packet[off] = 0 // group：无分组
+		off++
+		off = r1501PutVarInt(packet, off, entry.Category)
 		if entry.HasRequirements {
-			packet = AppendVarInt(packet, int32(len(entry.Requirements)))
+			packet[off] = 1
+			off++
+			off = r1501PutVarInt(packet, off, int32(len(entry.Requirements)))
 			for _, ingredient := range entry.Requirements {
 				// Ingredient.CONTENTS_STREAM_CODEC 使用 HolderSet：数量+1 后跟物品 ID。
-				packet = AppendVarInt(packet, int32(len(ingredient))+1)
+				off = r1501PutVarInt(packet, off, int32(len(ingredient))+1)
 				for _, id := range ingredient {
-					packet = AppendVarInt(packet, id)
+					off = r1501PutVarInt(packet, off, id)
 				}
 			}
+		} else {
+			packet[off] = 0
+			off++
 		}
-		packet = append(packet, entry.Flags)
+		packet[off] = entry.Flags
+		off++
 	}
-	return AppendBool(packet, replace)
+	if replace {
+		packet[off] = 1
+	}
+	return packet
 }
 
 // RecipeBookSetting 是一类配方书的显示设置（打开 / 过滤）。
@@ -420,6 +457,9 @@ func EncodeRecipeBookRemove(displayIDs []int32) []byte {
 // ParseContainerButtonClick 解析 Container Button Click（0x10）：
 // 窗口 ID + 按钮编号（切石机为选中配方下标）。
 func ParseContainerButtonClick(packet []byte) (windowID int32, buttonID int32, err error) {
+	if len(packet) == 3 && packet[0] == PlayServerboundPacketIDContainerButtonClick && packet[1] < 0x80 && packet[2] < 0x80 {
+		return int32(packet[1]), int32(packet[2]), nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDContainerButtonClick {
 		return 0, 0, fmt.Errorf("invalid container button click packet")
@@ -438,6 +478,9 @@ func ParseContainerButtonClick(packet []byte) (windowID int32, buttonID int32, e
 
 // ParsePlaceRecipe 解析 Place Recipe（0x26）：窗口 ID、配方显示编号、是否尽可能多次。
 func ParsePlaceRecipe(packet []byte) (windowID int32, displayID int32, makeAll bool, err error) {
+	if len(packet) == 4 && packet[0] == PlayServerboundPacketIDPlaceRecipe && packet[1] < 0x80 && packet[2] < 0x80 && packet[3] <= 1 {
+		return int32(packet[1]), int32(packet[2]), packet[3] == 1, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlaceRecipe {
 		return 0, 0, false, fmt.Errorf("invalid place recipe packet")
@@ -463,6 +506,9 @@ func ParsePlaceRecipe(packet []byte) (windowID int32, displayID int32, makeAll b
 
 // ParseRecipeBookChangeSettings 解析配方书开关/过滤设置（0x2D）。
 func ParseRecipeBookChangeSettings(packet []byte) (bookID int32, open, filtering bool, err error) {
+	if len(packet) == 4 && packet[0] == PlayServerboundPacketIDRecipeBookChangeSettings && packet[1] < 0x80 {
+		return int32(packet[1]), packet[2] != 0, packet[3] != 0, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDRecipeBookChangeSettings {
 		return 0, false, false, fmt.Errorf("invalid recipe book change settings packet")
@@ -483,15 +529,19 @@ func ParseRecipeBookChangeSettings(packet []byte) (bookID int32, open, filtering
 // VarInt 窗口 ID + RecipeDisplay 流编码（1.21.11 客户端
 // ClientboundPlaceGhostRecipePacket 的字段是 RecipeDisplay，不是显示编号）。
 func EncodePlaceGhostRecipe(windowID int32, display RecipeDisplay) []byte {
-	size := varIntSize(PlayPacketIDPlaceGhostRecipe) + varIntSize(windowID) + recipeDisplaySize(display)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, PlayPacketIDPlaceGhostRecipe)
-	packet = AppendVarInt(packet, windowID)
-	return appendRecipeDisplay(packet, display)
+	size := varIntSize(PlayPacketIDPlaceGhostRecipe) + varIntSize(windowID) + recipeDisplaySize(&display)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDPlaceGhostRecipe
+	off := r1501PutVarInt(packet, 1, windowID)
+	putRecipeDisplay(packet, off, &display)
+	return packet
 }
 
 // ParseRecipeBookSeenRecipe 解析配方书查看记录（0x2E）：配方显示编号。
 func ParseRecipeBookSeenRecipe(packet []byte) (displayID int32, err error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDRecipeBookSeenRecipe && packet[1] < 0x80 {
+		return int32(packet[1]), nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDRecipeBookSeenRecipe {
 		return 0, fmt.Errorf("invalid recipe book seen recipe packet")

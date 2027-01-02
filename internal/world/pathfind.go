@@ -196,7 +196,15 @@ func (ps *pathSearch) reset(maxNodes int) {
 	} else {
 		ps.slots = ps.slots[:need]
 	}
-	ps.heap = ps.heap[:0]
+	heapCap := maxNodes * 2
+	if heapCap < 64 {
+		heapCap = 64
+	}
+	if cap(ps.heap) < heapCap {
+		ps.heap = make([]pathHeapItem, 0, heapCap)
+	} else {
+		ps.heap = ps.heap[:0]
+	}
 	ps.generation++
 	if ps.generation == 0 {
 		// 世代号回绕：清空一次以区分残留内容（约 40 亿次搜索后才发生）。
@@ -249,11 +257,12 @@ func (ps *pathSearch) push(slot int32, f float64) {
 	h := append(ps.heap, pathHeapItem{})
 	i := len(h) - 1
 	for i > 0 {
-		parent := (i - 1) / 2
-		if h[parent].f <= f {
+		parent := (i - 1) >> 1
+		p := h[parent]
+		if p.f <= f {
 			break
 		}
-		h[i] = h[parent]
+		h[i] = p
 		i = parent
 	}
 	h[i] = pathHeapItem{slot: slot, f: f}
@@ -272,20 +281,20 @@ func (ps *pathSearch) pop() pathHeapItem {
 		return top
 	}
 	i := 0
-	for {
-		left := 2*i + 1
-		if left >= last {
+	half := last >> 1
+	itemF := item.f
+	for i < half {
+		left := (i << 1) + 1
+		child := h[left]
+		if right := left + 1; right < last && h[right].f < child.f {
+			left = right
+			child = h[right]
+		}
+		if itemF <= child.f {
 			break
 		}
-		smallest := left
-		if right := left + 1; right < last && h[right].f < h[left].f {
-			smallest = right
-		}
-		if item.f <= h[smallest].f {
-			break
-		}
-		h[i] = h[smallest]
-		i = smallest
+		h[i] = child
+		i = left
 	}
 	h[i] = item
 	return top
@@ -409,6 +418,11 @@ const (
 	maxAllowedPathRange = 256
 )
 
+var pathNeighbors = [8][2]int{
+	{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+	{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
+}
+
 func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCostFunc, from, goal PathNode, limits PathLimits) []PathNode {
 	if grid == nil {
 		return nil
@@ -450,12 +464,11 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 	search.push(start, pathHeuristic(from, goal))
 
 	visited := 0
-	var pathNeighbors = [8][2]int{
-		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
-		{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
-	}
 	gen := search.generation
 	slots := search.slots
+	mask := uint64(len(slots) - 1)
+	openableCostValid := openable != nil && limits.OpenableCost > 0 && !math.IsNaN(limits.OpenableCost) && !math.IsInf(limits.OpenableCost, 0)
+	openableCost := limits.OpenableCost
 
 	for len(search.heap) > 0 {
 		item := search.pop()
@@ -487,7 +500,20 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 			}
 			nx, nz := currentX+d[0], currentZ+d[1]
 			key := pathKey(nx, nz)
-			next, found := search.probe(key)
+			var next int32
+			found := false
+			for i := pathHash(key) & mask; ; i = (i + 1) & mask {
+				s := &slots[i]
+				if s.gen != gen {
+					next = int32(i)
+					break
+				}
+				if s.key == key {
+					next = int32(i)
+					found = true
+					break
+				}
+			}
 			nextState := &slots[next]
 			if !found {
 				// 首次访问该列：查询网格并缓存（不可行走的列同样缓存，
@@ -534,8 +560,8 @@ func FindPathWithCosts(grid PathGrid, openable PathOpenable, terrainCost PathCos
 					}
 				}
 			}
-			if openable != nil && limits.OpenableCost > 0 && !math.IsNaN(limits.OpenableCost) && !math.IsInf(limits.OpenableCost, 0) && openable(nx, nz) {
-				g += limits.OpenableCost
+			if openableCostValid && openable(nx, nz) {
+				g += openableCost
 				if nextState.g <= g {
 					continue
 				}

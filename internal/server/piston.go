@@ -403,6 +403,12 @@ func (s *Server) pistonHasBlockEntity(state uint16) bool {
 		if len(s.containerDefs) == 0 {
 			return false
 		}
+		name, ok := s.blockNameOf(state)
+		if !ok {
+			return true
+		}
+		_, container := s.containerDefs[name]
+		return container
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {

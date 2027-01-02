@@ -103,46 +103,38 @@ func isItemID(stack item.Stack, id int32) bool {
 // 求偶状态通过实体事件 18（爱心粒子）同步给附近玩家；不额外占用元数据索引。
 
 // mobFoodTag 返回该生物接受的食物物品标签；非可喂养生物返回空。
+var mobFoodTagTable = [mobKindCount]string{
+	mobCow:           "minecraft:cow_food",
+	mobPig:           "minecraft:pig_food",
+	mobSheep:         "minecraft:sheep_food",
+	mobChicken:       "minecraft:chicken_food",
+	mobRabbit:        "minecraft:rabbit_food",
+	mobMooshroom:     "minecraft:cow_food",
+	mobCat:           "minecraft:cat_food",
+	mobOcelot:        "minecraft:cat_food",
+	mobHorse:         "minecraft:horse_food",
+	mobDonkey:        "minecraft:horse_food",
+	mobMule:          "minecraft:horse_food",
+	mobSkeletonHorse: "minecraft:horse_food",
+	mobZombieHorse:   "minecraft:horse_food",
+	mobCamel:         "minecraft:camel_food",
+	// CamelHusk overrides isFood with the camel_husk_food tag; 1.21.11's
+	// tag contains only minecraft:rabbit_foot.
+	mobCamelHusk: "minecraft:camel_husk_food",
+	mobArmadillo: "minecraft:armadillo_food",
+	mobAxolotl:   "minecraft:axolotl_food",
+	mobSniffer:   "minecraft:sniffer_food",
+	mobTurtle:    "minecraft:turtle_food",
+	mobNautilus:  "minecraft:nautilus_food",
+	// 反编译 cwk.j：HappyGhast.isFood 使用 HAPPY_GHAST_FOOD 标签。
+	mobHappyGhast: "minecraft:happy_ghast_food",
+}
+
 func mobFoodTag(kind mobKind) string {
-	switch kind {
-	case mobCow:
-		return "minecraft:cow_food"
-	case mobPig:
-		return "minecraft:pig_food"
-	case mobSheep:
-		return "minecraft:sheep_food"
-	case mobChicken:
-		return "minecraft:chicken_food"
-	case mobRabbit:
-		return "minecraft:rabbit_food"
-	case mobMooshroom:
-		return "minecraft:cow_food"
-	case mobCat, mobOcelot:
-		return "minecraft:cat_food"
-	case mobHorse, mobDonkey, mobMule, mobSkeletonHorse, mobZombieHorse:
-		return "minecraft:horse_food"
-	case mobCamel:
-		return "minecraft:camel_food"
-	case mobCamelHusk:
-		// CamelHusk overrides isFood with the camel_husk_food tag; 1.21.11's
-		// tag contains only minecraft:rabbit_foot.
-		return "minecraft:camel_husk_food"
-	case mobArmadillo:
-		return "minecraft:armadillo_food"
-	case mobAxolotl:
-		return "minecraft:axolotl_food"
-	case mobSniffer:
-		return "minecraft:sniffer_food"
-	case mobTurtle:
-		return "minecraft:turtle_food"
-	case mobNautilus:
-		return "minecraft:nautilus_food"
-	case mobHappyGhast:
-		// 反编译 cwk.j：HappyGhast.isFood 使用 HAPPY_GHAST_FOOD 标签。
-		return "minecraft:happy_ghast_food"
-	default:
+	if kind >= mobKindCount {
 		return ""
 	}
+	return mobFoodTagTable[kind]
 }
 
 // mobBodyEquipmentAllowed 报告物品是否能装备到该生物的 body 槽。
@@ -587,19 +579,21 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 		if packet := wolfHealthUpdateLocked(m); packet != nil {
 			packets = append(packets, packet)
 		}
-	} else if color, ok := catCollarColorForStack(held); ok && m.Kind == mobCat && m.Tamed &&
-		m.Owner == player.name && color != m.CatCollarColor {
+	} else if m.Kind == mobCat && m.Tamed && m.Owner == player.name {
 		// 原版 Cat.mobInteract：主人手持染料右键已驯服的猫，消耗 1 个染料
 		// 并把 DATA_COLLAR_COLOR 改为对应 DyeColor；颜色未变化时不消耗。
-		m.CatCollarColor = color
-		packets = append(packets, catCollarMetadata(m.ID, color))
-		consumed = true
-	} else if color, ok := catCollarColorForStack(held); ok && m.Kind == mobSheep &&
-		!m.Baby && color != m.SheepColor {
+		if color, ok := catCollarColorForStack(held); ok && color != m.CatCollarColor {
+			m.CatCollarColor = color
+			packets = append(packets, catCollarMetadata(m.ID, color))
+			consumed = true
+		}
+	} else if m.Kind == mobSheep && !m.Baby {
 		// 原版 Sheep.mobInteract：染料改变 DATA_WOOL_ID（索引 17 Byte）。
-		m.SheepColor = color
-		packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 17, color))
-		consumed = true
+		if color, ok := catCollarColorForStack(held); ok && color != m.SheepColor {
+			m.SheepColor = color
+			packets = append(packets, protocol.EncodeEntityMetadataByte(m.ID, 17, color))
+			consumed = true
+		}
 	}
 	// 剪刀剪羊毛：第一次剪下 1–3 个羊毛；羊进入 sheared 状态。
 	if !m.Baby && m.Kind == mobSheep && !m.Sheared && isItemID(held, ids.shears) {

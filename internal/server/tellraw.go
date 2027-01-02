@@ -76,6 +76,10 @@ func (s *Server) executeTellRawCommand(player *session, source commandSource, ar
 		player.tryWrite(protocol.EncodeSystemChat("目标无效：" + err.Error()))
 		return
 	}
+	if len(jsonText) > maxTellrawJSONBytes {
+		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("JSON 组件大小超过上限 %d 字节", maxTellrawJSONBytes)))
+		return
+	}
 	var parsed any
 	if err := json.Unmarshal([]byte(jsonText), &parsed); err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("JSON 组件无效：" + err.Error()))
@@ -97,6 +101,9 @@ func (s *Server) executeTellRawCommand(player *session, source commandSource, ar
 }
 
 func encodeTellrawComponent(text string) ([]byte, error) {
+	if len(text) > maxTellrawJSONBytes {
+		return nil, fmt.Errorf("JSON 组件大小超过上限 %d 字节", maxTellrawJSONBytes)
+	}
 	var value any
 	if err := json.Unmarshal([]byte(text), &value); err != nil {
 		return nil, err
@@ -117,11 +124,39 @@ func (s *Server) scoreboardScoreExists(target, objective string) (int32, bool) {
 // resolveTellrawValue 递归解析服务端动态文本组件（score、selector、nbt），
 // 返回可直接交给 appendTellrawValue 编码的文本组件树，不修改原输入。
 const (
-	maxTellrawDepth          = 16
-	maxTellrawNodes          = 1024
-	maxTellrawInterpretDepth = 4
-	maxTellrawEncodedBytes   = 256 * 1024
+	maxTellrawDepth           = 16
+	maxTellrawNodes           = 1024
+	maxTellrawInterpretDepth  = 4
+	maxTellrawEncodedBytes    = 256 * 1024
+	maxTellrawJSONBytes       = 256 * 1024
+	maxTellrawSelectorTargets = 64
 )
+
+// sanitizeTellrawControlChars strips disallowed ASCII control characters (<0x20 except \t and \n, and DEL 0x7f).
+// Fast path scans bytes and returns the original string with zero allocations when clean.
+func sanitizeTellrawControlChars(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
 
 type tellrawResolveBudget struct {
 	nodes int
@@ -136,8 +171,8 @@ func (b *tellrawResolveBudget) consume() error {
 }
 
 func (s *Server) resolveTellrawValue(value any, sender *session, source commandSource, recipient *session) (any, error) {
-	budget := &tellrawResolveBudget{}
-	return s.resolveTellrawValueDepth(value, sender, source, recipient, 0, 0, budget)
+	var budget tellrawResolveBudget
+	return s.resolveTellrawValueDepth(value, sender, source, recipient, 0, 0, &budget)
 }
 
 func (s *Server) resolveTellrawValueDepth(value any, sender *session, source commandSource, recipient *session, depth, interpretDepth int, budget *tellrawResolveBudget) (any, error) {
@@ -149,7 +184,7 @@ func (s *Server) resolveTellrawValueDepth(value any, sender *session, source com
 	}
 	switch typed := value.(type) {
 	case string:
-		return typed, nil
+		return sanitizeTellrawControlChars(typed), nil
 	case []any:
 		out := make([]any, len(typed))
 		for i, elem := range typed {
@@ -274,12 +309,24 @@ func (s *Server) resolveTellrawValueDepth(value any, sender *session, source com
 				copyMap["text"] = ""
 				return copyMap, nil
 			}
+			if len(matched) > maxTellrawSelectorTargets {
+				matched = matched[:maxTellrawSelectorTargets]
+			}
 			var parts []any
 			for i, m := range matched {
+				if budget != nil && budget.nodes >= maxTellrawNodes {
+					break
+				}
 				if i > 0 {
+					if err := budget.consume(); err != nil {
+						break
+					}
 					parts = append(parts, sep)
 				}
-				parts = append(parts, map[string]any{"text": m.name})
+				if err := budget.consume(); err != nil {
+					break
+				}
+				parts = append(parts, map[string]any{"text": sanitizeTellrawControlChars(m.name)})
 			}
 			if existingExtra, ok := copyMap["extra"].([]any); ok && len(existingExtra) > 0 {
 				parts = append(parts, existingExtra...)
@@ -352,6 +399,9 @@ func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, 
 			if interpretDepth >= maxTellrawInterpretDepth {
 				return nil, fmt.Errorf("nbt interpret 重入深度超过上限 %d", maxTellrawInterpretDepth)
 			}
+			if len(rawVal) > maxTellrawJSONBytes {
+				continue
+			}
 			if budget != nil && budget.nodes >= maxTellrawNodes {
 				break
 			}
@@ -375,7 +425,7 @@ func (s *Server) resolveTellrawNBTComponent(copyMap map[string]any, rawNBT any, 
 		if len(parts) > 0 {
 			parts = append(parts, sep)
 		}
-		parts = append(parts, map[string]any{"text": rawVal})
+		parts = append(parts, map[string]any{"text": sanitizeTellrawControlChars(rawVal)})
 	}
 	if existingExtra, ok := copyMap["extra"].([]any); ok && len(existingExtra) > 0 {
 		parts = append(parts, existingExtra...)
@@ -440,13 +490,17 @@ func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind
 		if err != nil || len(entities) == 0 {
 			return nil, nil
 		}
+		const maxTellrawEntityReads = 64
+		if len(entities) > maxTellrawEntityReads {
+			entities = entities[:maxTellrawEntityReads]
+		}
 		var out []string
 		for _, ent := range entities {
 			val, _, err := selectCommandData(commandEntityData(ent), nbtPath)
 			if err != nil {
 				continue
 			}
-			out = append(out, unquoteTellrawSNBTString(val))
+			out = append(out, sanitizeTellrawControlChars(unquoteTellrawSNBTString(val)))
 		}
 		return out, nil
 	case "block":
@@ -463,7 +517,7 @@ func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind
 			return nil, nil
 		}
 		w := s.worldFor(source.dim)
-		if w == nil {
+		if w == nil || !w.ChunkLoaded(x, z) {
 			return nil, nil
 		}
 		entity, err := w.BlockEntityAt(x, y, z)
@@ -480,7 +534,7 @@ func (s *Server) readTellrawNBTValues(fields map[string]any, nbtPath, sourceKind
 		if err != nil {
 			return nil, nil
 		}
-		return []string{unquoteTellrawSNBTString(val)}, nil
+		return []string{sanitizeTellrawControlChars(unquoteTellrawSNBTString(val))}, nil
 	default:
 		return nil, fmt.Errorf("nbt source 无效：%s", sourceKind)
 	}
@@ -519,7 +573,15 @@ func checkTellrawEncodedSize(size int) error {
 }
 
 func appendTellrawValue(dst []byte, value any, root bool) ([]byte, error) {
-	return appendTellrawValueDepth(dst, value, root, 0, &tellrawEncodeBudget{})
+	if dst == nil {
+		if m, ok := value.(map[string]any); ok {
+			dst = make([]byte, 0, 16+len(m)*32)
+		} else {
+			dst = make([]byte, 0, 64)
+		}
+	}
+	var budget tellrawEncodeBudget
+	return appendTellrawValueDepth(dst, value, root, 0, &budget)
 }
 
 func appendTellrawValueDepth(dst []byte, value any, root bool, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
@@ -580,7 +642,11 @@ func appendTellrawValueDepth(dst []byte, value any, root bool, depth int, budget
 }
 
 func appendTellrawCompound(dst []byte, fields map[string]any) ([]byte, error) {
-	return appendTellrawCompoundDepth(dst, fields, 0, &tellrawEncodeBudget{})
+	if dst == nil {
+		dst = make([]byte, 0, 16+len(fields)*32)
+	}
+	var budget tellrawEncodeBudget
+	return appendTellrawCompoundDepth(dst, fields, 0, &budget)
 }
 
 func appendTellrawCompoundDepth(dst []byte, fields map[string]any, depth int, budget *tellrawEncodeBudget) ([]byte, error) {
@@ -1109,6 +1175,9 @@ func appendJSONNBTDepth(dst []byte, value any, depth int, budget *jsonNBTBudget)
 		}
 		return append(dst, nbtTagByte, b), nil
 	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return nil, fmt.Errorf("payload 包含非法浮点数")
+		}
 		if typed == math.Trunc(typed) && typed >= math.MinInt32 && typed <= math.MaxInt32 {
 			if err := budget.consumeBytes(5); err != nil {
 				return nil, err
@@ -1193,7 +1262,7 @@ func appendJSONNBTDepth(dst []byte, value any, depth int, budget *jsonNBTBudget)
 func appendNBTFieldString(dst []byte, name, value string) []byte {
 	dst = append(dst, nbtTagString)
 	dst = appendNBTName(dst, name)
-	return appendNBTStringPayload(dst, value)
+	return appendNBTStringPayload(dst, sanitizeTellrawControlChars(value))
 }
 
 func appendNBTFieldByte(dst []byte, name string, value byte) []byte {

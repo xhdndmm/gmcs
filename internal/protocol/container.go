@@ -307,6 +307,15 @@ func ParseContainerClose(packet []byte) (int32, error) {
 // 说明：本服务器只处理不带数据组件的堆栈（与原版默认物品行为一致），
 // 带组件的槽位会被拒绝而不是静默丢弃，避免物品凭空消失。
 func ParseSlotItem(data []byte) (itemID, count int32, err error) {
+	if len(data) >= 1 && data[0] == 0 {
+		return 0, 0, nil
+	}
+	if len(data) >= 4 && data[0] < 0x80 && data[1] < 0x80 && data[2] < 0x80 && data[3] < 0x80 {
+		if data[2] != 0 || data[3] != 0 {
+			return 0, 0, fmt.Errorf("slot carries data components, which are not supported")
+		}
+		return int32(data[1]), int32(data[0]), nil
+	}
 	count, offset, err := DecodeVarInt(data)
 	if err != nil {
 		return 0, 0, err

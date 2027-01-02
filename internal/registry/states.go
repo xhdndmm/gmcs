@@ -18,13 +18,15 @@ type PropertyState struct {
 }
 
 var (
-	blockStateRangesMap     map[string][2]uint16
-	statePropertyTable      = buildStatePropertyTable()
-	blockStateRangeIndex    = buildBlockStateRangeIndex()
-	r1405CropAgeByRangeIdx  = r1405BuildCropAgeByRangeIdx()
-	emptyPropsStateTable    map[string]stateCacheEntry
-	farmlandMoistureByState map[uint16]int
-	anvilDamageNextMap      map[uint16]uint16
+	blockStateRangesMap    map[string][2]uint16
+	statePropertyTable     = buildStatePropertyTable()
+	blockStateRangeIndex   = buildBlockStateRangeIndex()
+	r1405CropAgeByRangeIdx = r1405BuildCropAgeByRangeIdx()
+	emptyPropsStateTable   map[string]stateCacheEntry
+	farmlandMoistureBase   uint16
+	farmlandMoistureTable  []int8
+	anvilDamageBase        uint16
+	anvilDamageTable       []uint16
 )
 
 func buildStatePropertyTable() []PropertyStateRef {
@@ -83,25 +85,57 @@ func init() {
 		blockStateRangesMap[name] = [2]uint16{minID, maxID}
 	}
 
-	farmlandMoistureByState = make(map[uint16]int, 8)
+	minFarm, maxFarm := uint16(0xFFFF), uint16(0)
 	for _, state := range BlockPropertyStates[farmLandBlockName] {
 		if m, err := strconv.Atoi(state.Props["moisture"]); err == nil && m >= 0 && m <= 7 {
-			farmlandMoistureByState[state.ID] = m
+			if state.ID < minFarm {
+				minFarm = state.ID
+			}
+			if state.ID > maxFarm {
+				maxFarm = state.ID
+			}
+		}
+	}
+	if minFarm <= maxFarm {
+		farmlandMoistureBase = minFarm
+		farmlandMoistureTable = make([]int8, int(maxFarm-minFarm)+1)
+		for i := range farmlandMoistureTable {
+			farmlandMoistureTable[i] = -1
+		}
+		for _, state := range BlockPropertyStates[farmLandBlockName] {
+			if m, err := strconv.Atoi(state.Props["moisture"]); err == nil && m >= 0 && m <= 7 {
+				farmlandMoistureTable[state.ID-minFarm] = int8(m)
+			}
 		}
 	}
 
-	anvilDamageNextMap = make(map[uint16]uint16, 8)
-	for _, pair := range [2][2]string{
+	minAnvil, maxAnvil := uint16(0xFFFF), uint16(0)
+	pairs := [2][2]string{
 		{"minecraft:anvil", "minecraft:chipped_anvil"},
 		{"minecraft:chipped_anvil", "minecraft:damaged_anvil"},
-	} {
-		src, dst := pair[0], pair[1]
-		for _, st := range BlockPropertyStates[src] {
-			facing := st.Props["facing"]
-			for _, dstSt := range BlockPropertyStates[dst] {
-				if dstSt.Props["facing"] == facing {
-					anvilDamageNextMap[st.ID] = dstSt.ID
-					break
+	}
+	for _, pair := range pairs {
+		for _, st := range BlockPropertyStates[pair[0]] {
+			if st.ID < minAnvil {
+				minAnvil = st.ID
+			}
+			if st.ID > maxAnvil {
+				maxAnvil = st.ID
+			}
+		}
+	}
+	if minAnvil <= maxAnvil {
+		anvilDamageBase = minAnvil
+		anvilDamageTable = make([]uint16, int(maxAnvil-minAnvil)+1)
+		for _, pair := range pairs {
+			src, dst := pair[0], pair[1]
+			for _, st := range BlockPropertyStates[src] {
+				facing := st.Props["facing"]
+				for _, dstSt := range BlockPropertyStates[dst] {
+					if dstSt.Props["facing"] == facing {
+						anvilDamageTable[st.ID-minAnvil] = dstSt.ID
+						break
+					}
 				}
 			}
 		}
@@ -336,6 +370,61 @@ func findMatchingPropertyState(states []PropertyState, props map[string]string) 
 	return 0, false
 }
 
+const (
+	dispatchStairs uint8 = iota + 1
+	dispatchSlab
+	dispatchDoor
+	dispatchTrapdoor
+	dispatchFenceGate
+	dispatchLadder
+	dispatchSign
+	dispatchFence
+	dispatchPane
+	dispatchWall
+)
+
+var placementDispatch = sync.OnceValue(func() map[string]uint8 {
+	m := make(map[string]uint8,
+		len(PlacementStairsShape)+len(PlacementSlabs)+len(PlacementDoors)+
+			len(PlacementTrapdoors)+len(PlacementFenceGates)+len(PlacementLadders)+
+			len(PlacementStandingSigns)+len(PlacementWallSigns)+
+			len(PlacementFences)+len(PlacementPanes)+len(PlacementWalls))
+	for name := range PlacementWalls {
+		m[name] = dispatchWall
+	}
+	for name := range PlacementPanes {
+		m[name] = dispatchPane
+	}
+	for name := range PlacementFences {
+		m[name] = dispatchFence
+	}
+	for name := range PlacementWallSigns {
+		m[name] = dispatchSign
+	}
+	for name := range PlacementStandingSigns {
+		m[name] = dispatchSign
+	}
+	for name := range PlacementLadders {
+		m[name] = dispatchLadder
+	}
+	for name := range PlacementFenceGates {
+		m[name] = dispatchFenceGate
+	}
+	for name := range PlacementTrapdoors {
+		m[name] = dispatchTrapdoor
+	}
+	for name := range PlacementDoors {
+		m[name] = dispatchDoor
+	}
+	for name := range PlacementSlabs {
+		m[name] = dispatchSlab
+	}
+	for name := range PlacementStairsShape {
+		m[name] = dispatchStairs
+	}
+	return m
+})
+
 // StateWithProps 在通用属性表和楼梯/台阶/门等专用放置表中查找状态。
 // 专用表接受部分属性，并对未给出的属性使用默认值。
 func StateWithProps(name string, props map[string]string) (uint16, bool) {
@@ -344,37 +433,26 @@ func StateWithProps(name string, props map[string]string) (uint16, bool) {
 			return state, true
 		}
 	}
-	if _, ok := PlacementStairsShape[name]; ok {
+	switch placementDispatch()[name] {
+	case dispatchStairs:
 		return StairState(name, props)
-	}
-	if _, ok := PlacementSlabs[name]; ok {
+	case dispatchSlab:
 		return SlabState(name, props)
-	}
-	if _, ok := PlacementDoors[name]; ok {
+	case dispatchDoor:
 		return DoorState(name, props)
-	}
-	if _, ok := PlacementTrapdoors[name]; ok {
+	case dispatchTrapdoor:
 		return TrapdoorState(name, props)
-	}
-	if _, ok := PlacementFenceGates[name]; ok {
+	case dispatchFenceGate:
 		return FenceGateState(name, props)
-	}
-	if _, ok := PlacementLadders[name]; ok {
+	case dispatchLadder:
 		return LadderState(name, props)
-	}
-	if _, ok := PlacementStandingSigns[name]; ok {
+	case dispatchSign:
 		return SignState(name, props)
-	}
-	if _, ok := PlacementWallSigns[name]; ok {
-		return SignState(name, props)
-	}
-	if _, ok := PlacementFences[name]; ok {
+	case dispatchFence:
 		return FenceState(name, props)
-	}
-	if _, ok := PlacementPanes[name]; ok {
+	case dispatchPane:
 		return PaneState(name, props)
-	}
-	if _, ok := PlacementWalls[name]; ok {
+	case dispatchWall:
 		return WallState(name, props)
 	}
 	return 0, false
@@ -492,8 +570,18 @@ func BlockStateWithAge(state uint16, age int) (uint16, bool) {
 
 // FarmlandMoisture 返回耕地状态的含水量（0..7）；非耕地返回 false。
 func FarmlandMoisture(state uint16) (int, bool) {
-	moisture, ok := farmlandMoistureByState[state]
-	return moisture, ok
+	if state < farmlandMoistureBase {
+		return 0, false
+	}
+	idx := int(state - farmlandMoistureBase)
+	if idx >= len(farmlandMoistureTable) {
+		return 0, false
+	}
+	m := farmlandMoistureTable[idx]
+	if m < 0 {
+		return 0, false
+	}
+	return int(m), true
 }
 
 var farmlandMoistureStates = sync.OnceValue(func() [8]struct {
@@ -691,8 +779,18 @@ func stateCacheKey(name string, props map[string]string) string {
 // AnvilDamageNext 返回铁砧受损后应替换的方块状态（原版 AnvilBlock.damage）：
 // anvil → chipped_anvil → damaged_anvil（保留 facing）；已损坏返回 false。
 func AnvilDamageNext(state uint16) (uint16, bool) {
-	next, ok := anvilDamageNextMap[state]
-	return next, ok
+	if state < anvilDamageBase {
+		return 0, false
+	}
+	idx := int(state - anvilDamageBase)
+	if idx >= len(anvilDamageTable) {
+		return 0, false
+	}
+	next := anvilDamageTable[idx]
+	if next == 0 {
+		return 0, false
+	}
+	return next, true
 }
 
 // 讲台状态布局（1.21.11）：facing(4) × has_book(2) × powered(2)，

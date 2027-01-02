@@ -6,7 +6,7 @@ package server
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -168,7 +168,7 @@ func (s *Server) handleScoreboardObjectives(player *session, argument string, fi
 			names = append(names, name)
 		}
 		s.scoreboardMu.Unlock()
-		sort.Strings(names)
+		slices.Sort(names)
 		if len(names) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有记分项。"))
 			return
@@ -295,6 +295,7 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 		if objective != "" {
 			objScores := s.scores[objective]
 			if objScores != nil {
+				reset = make([]struct{ owner, objective string }, 0, min(len(entities), len(objScores)))
 				for _, entity := range entities {
 					if _, ok := objScores[entity.name]; ok {
 						reset = append(reset, struct{ owner, objective string }{entity.name, objective})
@@ -323,7 +324,13 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			return
 		}
 		s.scoreboardMu.Lock()
-		seen := make(map[string]struct{})
+		seenHint := 0
+		for _, scores := range s.scores {
+			if len(scores) > seenHint {
+				seenHint = len(scores)
+			}
+		}
+		seen := make(map[string]struct{}, seenHint)
 		for _, scores := range s.scores {
 			for name := range scores {
 				seen[name] = struct{}{}
@@ -334,7 +341,7 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			names = append(names, name)
 		}
 		s.scoreboardMu.Unlock()
-		sort.Strings(names)
+		slices.Sort(names)
 		if len(names) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有分数记录。"))
 			return

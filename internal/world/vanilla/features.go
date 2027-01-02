@@ -503,7 +503,85 @@ type weightedInt struct {
 }
 
 func (p intProvider) sample(random *legacyRandom) int {
-	return p.sampleWith(random.nextIntBounded, random)
+	switch p.kind {
+	case "constant":
+		return p.constant
+	case "minecraft:uniform":
+		span := p.maximum - p.minimum + 1
+		if span <= 0 {
+			return p.minimum
+		}
+		return p.minimum + random.nextIntBounded(span)
+	case "minecraft:weighted_list":
+		total := 0
+		for _, entry := range p.entries {
+			total += entry.weight
+		}
+		if total <= 0 {
+			return 0
+		}
+		value := random.nextIntBounded(total)
+		for _, entry := range p.entries {
+			if value < entry.weight {
+				if entry.provider != nil {
+					return entry.provider.sample(random)
+				}
+				return entry.value
+			}
+			value -= entry.weight
+		}
+		return 0
+	case "minecraft:clamped":
+		value := p.minimum
+		if p.source != nil {
+			value = p.source.sample(random)
+		}
+		if value < p.minimum {
+			return p.minimum
+		}
+		if value > p.maximum {
+			return p.maximum
+		}
+		return value
+	case "minecraft:biased_to_bottom":
+		span := p.maximum - p.minimum + 1
+		if span <= 0 {
+			return p.minimum
+		}
+		return p.minimum + random.nextIntBounded(random.nextIntBounded(span)+1)
+	case "minecraft:very_biased_to_bottom":
+		if p.maximum-p.minimum-p.inner+1 <= 0 {
+			return p.minimum
+		}
+		upperSpan := p.maximum - (p.minimum + p.inner) + 1
+		if upperSpan <= 0 {
+			return p.minimum
+		}
+		upper := p.minimum + p.inner + random.nextIntBounded(upperSpan)
+		if upper-p.minimum <= 0 {
+			return p.minimum
+		}
+		lower := p.minimum + random.nextIntBounded(upper-p.minimum)
+		finalSpan := lower - 1 + p.inner - p.minimum + 1
+		if finalSpan <= 0 {
+			return p.minimum
+		}
+		return p.minimum + random.nextIntBounded(finalSpan)
+	case "minecraft:clamped_normal":
+		if random == nil {
+			return p.maximum
+		}
+		value := int(math.Round(float64(p.mean + float32(random.nextGaussian())*p.deviation)))
+		if value < p.minimum {
+			return p.minimum
+		}
+		if value > p.maximum {
+			return p.maximum
+		}
+		return value
+	default:
+		return p.constant
+	}
 }
 
 // sampleWith 与 sample 相同，但把 nextInt(bound) 作为回调，便于服务器用
@@ -1071,7 +1149,8 @@ func (p stateProvider) sampleNoiseProvider(x, y, z int) SurfaceBlock {
 	}
 	value := 0.0
 	if p.noise != nil {
-		value = p.noise.Value(float64(x)*float64(p.noiseScale), float64(y)*float64(p.noiseScale), float64(z)*float64(p.noiseScale))
+		scale := float64(p.noiseScale)
+		value = p.noise.Value(float64(x)*scale, float64(y)*scale, float64(z)*scale)
 	}
 	state, _ := p.noiseProviderStateAt(p.entries, value)
 	return state
@@ -1081,9 +1160,11 @@ func (p stateProvider) sampleDualNoiseProvider(x, y, z int) SurfaceBlock {
 	if len(p.entries) == 0 {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
+	slowScale := float64(p.slowScale)
+	ySlow := float64(y) * slowScale
 	slowValue := 0.0
 	if p.slowNoise != nil {
-		slowValue = p.slowNoise.Value(float64(x)*float64(p.slowScale), float64(y)*float64(p.slowScale), float64(z)*float64(p.slowScale))
+		slowValue = p.slowNoise.Value(float64(x)*slowScale, ySlow, float64(z)*slowScale)
 	}
 	minVariety, maxVariety := p.varietyMin, p.varietyMax
 	if minVariety <= 0 {
@@ -1107,19 +1188,21 @@ func (p stateProvider) sampleDualNoiseProvider(x, y, z int) SurfaceBlock {
 	}
 	var candidateBuf [65]weightedState
 	candidates := candidateBuf[:0]
+	slowNoise := p.slowNoise
 	for i := 0; i < variety; i++ {
 		value := 0.0
-		if p.slowNoise != nil {
+		if slowNoise != nil {
 			ox := x + i*54545
 			oz := z + i*34234
-			value = p.slowNoise.Value(float64(ox)*float64(p.slowScale), float64(y)*float64(p.slowScale), float64(oz)*float64(p.slowScale))
+			value = slowNoise.Value(float64(ox)*slowScale, ySlow, float64(oz)*slowScale)
 		}
 		state, _ := p.noiseProviderStateAt(p.entries, value)
 		candidates = append(candidates, weightedState{state: state, weight: 1})
 	}
 	value := 0.0
 	if p.noise != nil {
-		value = p.noise.Value(float64(x)*float64(p.noiseScale), float64(y)*float64(p.noiseScale), float64(z)*float64(p.noiseScale))
+		noiseScale := float64(p.noiseScale)
+		value = p.noise.Value(float64(x)*noiseScale, float64(y)*noiseScale, float64(z)*noiseScale)
 	}
 	state, _ := p.noiseProviderStateAt(candidates, value)
 	return state

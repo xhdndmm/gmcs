@@ -299,11 +299,11 @@ func (s *Server) reloadCustomRecipes() error {
 			ns := nsEntry.Name()
 			for _, dirKind := range r1610RecipeDirKinds {
 				recipeDir := filepath.Join(dataRoot, ns, dirKind)
-				if _, err := os.Stat(recipeDir); err != nil {
-					continue
-				}
 				err := filepath.WalkDir(recipeDir, func(path string, d fs.DirEntry, walkErr error) error {
 					if walkErr != nil {
+						if path == recipeDir && os.IsNotExist(walkErr) {
+							return nil
+						}
 						return walkErr
 					}
 					if d.Type()&fs.ModeSymlink != 0 {
@@ -533,10 +533,17 @@ func parseRecipeResult(raw json.RawMessage) (int32, int32, bool) {
 	if len(raw) == 0 {
 		return 0, 0, false
 	}
-	var asStr string
-	if err := json.Unmarshal(raw, &asStr); err == nil {
-		id, ok := resolveRecipeItemID(asStr)
-		return id, 1, ok
+	if raw[0] == '"' {
+		if asStr, ok := r1609ParseSimpleJSONString(raw); ok {
+			id, ok := resolveRecipeItemID(asStr)
+			return id, 1, ok
+		}
+		var asStr string
+		if err := json.Unmarshal(raw, &asStr); err == nil {
+			id, ok := resolveRecipeItemID(asStr)
+			return id, 1, ok
+		}
+		return 0, 0, false
 	}
 	var obj struct {
 		ID    string `json:"id"`
@@ -583,8 +590,13 @@ func resolveRecipeItemID(name string) (int32, bool) {
 
 func parseRecipeIngredient(raw json.RawMessage) registry.Ingredient {
 	if len(raw) > 0 && raw[0] == '"' {
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
+		s, ok := r1609ParseSimpleJSONString(raw)
+		if !ok {
+			if err := json.Unmarshal(raw, &s); err == nil {
+				ok = true
+			}
+		}
+		if ok {
 			s = r1610LowerASCII(r1610TrimSpace(s))
 			if s == "" {
 				return nil

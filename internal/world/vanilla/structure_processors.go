@@ -304,12 +304,19 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 	for _, processor := range list.processors {
 		switch processor.kind {
 		case "minecraft:block_rot":
+			var matchBuf [64]bool
+			var matches []bool
+			if len(clone.Palette) <= len(matchBuf) {
+				matches = matchBuf[:len(clone.Palette)]
+			} else {
+				matches = make([]bool, len(clone.Palette))
+			}
+			for i, block := range clone.Palette {
+				matches[i] = processorMatches(processor.rottable, block.Name)
+			}
 			for i := range clone.Blocks {
-				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
-					continue
-				}
-				block := clone.Palette[clone.Blocks[i].State]
-				if !processorMatches(processor.rottable, block.Name) {
+				state := clone.Blocks[i].State
+				if state < 0 || state >= len(matches) || !matches[state] {
 					continue
 				}
 				if random.nextFloat() > processor.integrity {
@@ -323,13 +330,22 @@ func (r *structureRuntime) applyProcessorList(template *structureTemplate, name 
 				clone.protectedBlocks = append(clone.protectedBlocks, processor.protected)
 			}
 		case "minecraft:block_ignore":
+			var matchBuf [64]bool
+			var matches []bool
+			if len(clone.Palette) <= len(matchBuf) {
+				matches = matchBuf[:len(clone.Palette)]
+			} else {
+				matches = make([]bool, len(clone.Palette))
+			}
+			for i, block := range clone.Palette {
+				matches[i] = processorMatches(processor.ignored, block.Name)
+			}
 			for i := range clone.Blocks {
-				if clone.Blocks[i].State < 0 || clone.Blocks[i].State >= len(clone.Palette) {
+				state := clone.Blocks[i].State
+				if state < 0 || state >= len(matches) || !matches[state] {
 					continue
 				}
-				if processorMatches(processor.ignored, clone.Palette[clone.Blocks[i].State].Name) {
-					clone.Blocks[i].State = -1
-				}
+				clone.Blocks[i].State = -1
 			}
 		case "minecraft:block_age":
 			for i := range clone.Blocks {
@@ -844,13 +860,12 @@ func processorLocationMatches(inputType, blockName, tag string, properties map[s
 // applyRules 应用 rule 处理器的规则；limit > 0 时最多改写 limit 个方块
 // （capped 的语义）。
 func applyRules(clone *structureTemplate, rules []encodedRule, random *legacyRandom, limit int) {
+	if len(clone.Blocks) == 0 || len(rules) == 0 {
+		return
+	}
 	applied := 0
 	for _, rule := range rules {
 		if rule.OutputState == nil {
-			continue
-		}
-		output, err := parseFeatureSurfaceBlock(rule.OutputState)
-		if err != nil {
 			continue
 		}
 		inputType := qualify(rule.InputPredicate.PredicateType)
@@ -858,8 +873,33 @@ func applyRules(clone *structureTemplate, rules []encodedRule, random *legacyRan
 			inputType = "minecraft:block_match"
 		}
 		inputBlock := qualify(rule.InputPredicate.Block)
-		inputTag := strings.TrimPrefix(rule.InputPredicate.Tag, "#")
+		inputTag := rule.InputPredicate.Tag
+		if len(inputTag) > 0 && inputTag[0] == '#' {
+			inputTag = inputTag[1:]
+		}
 		inputProperties := rule.InputPredicate.Properties
+		var r2103MatchBuf [64]bool
+		var r2103Matches []bool
+		if len(clone.Palette) <= len(r2103MatchBuf) {
+			r2103Matches = r2103MatchBuf[:len(clone.Palette)]
+		} else {
+			r2103Matches = make([]bool, len(clone.Palette))
+		}
+		anyMatch := false
+		for i, block := range clone.Palette {
+			matched := processorInputMatches(inputType, inputBlock, inputTag, inputProperties, block)
+			r2103Matches[i] = matched
+			if matched {
+				anyMatch = true
+			}
+		}
+		if !anyMatch {
+			continue
+		}
+		output, err := parseFeatureSurfaceBlock(rule.OutputState)
+		if err != nil {
+			continue
+		}
 		probability := rule.InputPredicate.Probability
 		stateIndex := -1
 		for i, block := range clone.Palette {
@@ -871,16 +911,6 @@ func applyRules(clone *structureTemplate, rules []encodedRule, random *legacyRan
 		if stateIndex < 0 {
 			clone.Palette = append(clone.Palette, output)
 			stateIndex = len(clone.Palette) - 1
-		}
-		var r2103MatchBuf [64]bool
-		var r2103Matches []bool
-		if len(clone.Palette) <= len(r2103MatchBuf) {
-			r2103Matches = r2103MatchBuf[:len(clone.Palette)]
-		} else {
-			r2103Matches = make([]bool, len(clone.Palette))
-		}
-		for i, block := range clone.Palette {
-			r2103Matches[i] = processorInputMatches(inputType, inputBlock, inputTag, inputProperties, block)
 		}
 		for i := range clone.Blocks {
 			if limit > 0 && applied >= limit {
@@ -924,6 +954,9 @@ func processorInputMatches(inputType, blockName, tag string, properties map[stri
 }
 
 func processorMatches(blocks map[string]struct{}, name string) bool {
+	if len(blocks) == 0 {
+		return false
+	}
 	if _, ok := blocks[name]; ok {
 		return true
 	}
@@ -931,7 +964,7 @@ func processorMatches(blocks map[string]struct{}, name string) bool {
 	var r2103StateLoaded bool
 	var r2103StateOK bool
 	for key := range blocks {
-		if strings.HasPrefix(key, "#") {
+		if len(key) > 0 && key[0] == '#' {
 			if !r2103StateLoaded {
 				r2103StateLoaded = true
 				var err error

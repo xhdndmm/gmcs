@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"math"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -268,8 +268,14 @@ func (r *structureRuntime) nearestRingOrigin(seed int64, setIndex int, set struc
 		}
 		candidates[i] = candidate{index: i, lower: dx*dx + dz*dz}
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].lower < candidates[j].lower
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if a.lower < b.lower {
+			return -1
+		}
+		if a.lower > b.lower {
+			return 1
+		}
+		return 0
 	})
 	bestDistance := int(^uint(0) >> 1)
 	var best [2]int
@@ -563,15 +569,26 @@ func (b *specialBlockBuilder) piece(name string, _ [3]int) structurePiece {
 	for _, placement := range b.blocks {
 		blocks = append(blocks, placement)
 	}
-	sort.Slice(blocks, func(i, j int) bool {
-		a, c := blocks[i].pos, blocks[j].pos
-		if a[0] != c[0] {
-			return a[0] < c[0]
+	slices.SortFunc(blocks, func(a, c structureBlockPlacement) int {
+		if a.pos[0] != c.pos[0] {
+			if a.pos[0] < c.pos[0] {
+				return -1
+			}
+			return 1
 		}
-		if a[1] != c[1] {
-			return a[1] < c[1]
+		if a.pos[1] != c.pos[1] {
+			if a.pos[1] < c.pos[1] {
+				return -1
+			}
+			return 1
 		}
-		return a[2] < c[2]
+		if a.pos[2] != c.pos[2] {
+			if a.pos[2] < c.pos[2] {
+				return -1
+			}
+			return 1
+		}
+		return 0
 	})
 	size := [3]int{
 		b.max[0] - b.min[0] + 1,
