@@ -565,12 +565,12 @@ type r1405StateLookupShard struct {
 	_  [40]byte
 }
 
-var r1405StateLookupShards = func() [r1405StateShardCount]r1405StateLookupShard {
+var r1405StateLookupShards = func() *[r1405StateShardCount]r1405StateLookupShard {
 	var shards [r1405StateShardCount]r1405StateLookupShard
 	for i := range shards {
 		shards[i].m = make(map[string]stateCacheEntry, 32)
 	}
-	return shards
+	return &shards
 }()
 
 func r1405HashBytes(b []byte) uint32 {
