@@ -85,6 +85,9 @@ func (r *structureRuntime) buildOceanMonument(seed int64, originX, originZ int, 
 }
 
 func monumentSurroundingsAllowed(biomes *BiomeSource, x, y, z int) bool {
+	if biomes == nil {
+		return false
+	}
 	const radius = 29
 	for qz := (z - radius) >> 2; qz <= (z+radius)>>2; qz++ {
 		for qx := (x - radius) >> 2; qx <= (x+radius)>>2; qx++ {
@@ -269,6 +272,9 @@ func monumentRoomGraph(random *legacyRandom) ([]*monumentRoom, *monumentRoom, *m
 }
 
 func (m *monumentLayout) addRoom(kind string, room *monumentRoom, sx, sy, sz, variant int) {
+	if room == nil {
+		return
+	}
 	x, z, y := room.id%5, room.id/5%5, room.id/25
 	box := fortPieceBounds(0, 0, 0, m.dir, sx*8, sy*4, sz*8)
 	dx, dz := x*8, z*8
@@ -453,7 +459,7 @@ func (e *monumentEmitter) elderGuardian(x, y, z int) {
 
 func placeMonumentPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom, seaLevel int) {
 	layout := piece.monument
-	if layout == nil {
+	if chunk == nil || layout == nil {
 		return
 	}
 	e := monumentEmitter{chunk: chunk, box: layout.box, dir: layout.dir, random: random, seaLevel: seaLevel}

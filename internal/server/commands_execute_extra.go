@@ -128,18 +128,25 @@ func (s *Server) executeRelatedEntities(current commandEntity, relation string, 
 		var result []commandEntity
 		switch current.kind {
 		case commandEntityVehicle:
-			if current.vehicle != nil && current.vehicle.Passenger != nil {
-				result = append(result, snapshotPlayerEntity(current.vehicle.Passenger))
+			s.entityMu.Lock()
+			var passenger *session
+			if v := s.vehicles[current.id]; v != nil && v == current.vehicle {
+				passenger = v.Passenger
+			}
+			s.entityMu.Unlock()
+			if passenger != nil {
+				result = append(result, snapshotPlayerEntity(passenger))
 			}
 		case commandEntityMob:
-			if current.mob != nil {
-				for _, passenger := range []*session{
-					current.mob.Passenger, current.mob.Passenger2,
-					current.mob.Passenger3, current.mob.Passenger4,
-				} {
-					if passenger != nil {
-						result = append(result, snapshotPlayerEntity(passenger))
-					}
+			s.entityMu.Lock()
+			var passengers [4]*session
+			if m := s.mobs[current.id]; m != nil && m == current.mob && !m.Dead {
+				passengers = [4]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4}
+			}
+			s.entityMu.Unlock()
+			for _, passenger := range passengers {
+				if passenger != nil {
+					result = append(result, snapshotPlayerEntity(passenger))
 				}
 			}
 		}
@@ -147,18 +154,36 @@ func (s *Server) executeRelatedEntities(current commandEntity, relation string, 
 	case "controller":
 		switch current.kind {
 		case commandEntityVehicle:
-			if current.vehicle != nil && current.vehicle.Passenger != nil {
-				return []commandEntity{snapshotPlayerEntity(current.vehicle.Passenger)}
+			s.entityMu.Lock()
+			var passenger *session
+			if v := s.vehicles[current.id]; v != nil && v == current.vehicle {
+				passenger = v.Passenger
+			}
+			s.entityMu.Unlock()
+			if passenger != nil {
+				return []commandEntity{snapshotPlayerEntity(passenger)}
 			}
 		case commandEntityMob:
-			if current.mob != nil && current.mob.Passenger != nil {
-				return []commandEntity{snapshotPlayerEntity(current.mob.Passenger)}
+			s.entityMu.Lock()
+			var passenger *session
+			if m := s.mobs[current.id]; m != nil && m == current.mob && !m.Dead {
+				passenger = m.Passenger
+			}
+			s.entityMu.Unlock()
+			if passenger != nil {
+				return []commandEntity{snapshotPlayerEntity(passenger)}
 			}
 		}
 		return nil
 	case "target":
-		if current.kind == commandEntityMob && current.mob != nil {
-			if entity, ok := findPlayer(current.mob.TargetName); ok {
+		if current.kind == commandEntityMob {
+			s.entityMu.Lock()
+			var targetName string
+			if m := s.mobs[current.id]; m != nil && m == current.mob && !m.Dead {
+				targetName = m.TargetName
+			}
+			s.entityMu.Unlock()
+			if entity, ok := findPlayer(targetName); ok {
 				return []commandEntity{entity}
 			}
 		}
@@ -188,12 +213,20 @@ func (s *Server) executeRelatedEntities(current commandEntity, relation string, 
 		var ownerName string
 		switch current.kind {
 		case commandEntityMob:
-			if current.mob != nil && current.mob.Tamed && current.mob.Owner != "" {
-				ownerName = current.mob.Owner
+			s.entityMu.Lock()
+			if m := s.mobs[current.id]; m != nil && m == current.mob && !m.Dead && m.Tamed && m.Owner != "" {
+				ownerName = m.Owner
 			}
+			s.entityMu.Unlock()
 		case commandEntityArrow:
-			if current.arrow != nil && current.arrow.OwnerID != 0 {
-				if entity, ok := s.executeFindEntityByID(current.arrow.OwnerID); ok {
+			s.entityMu.Lock()
+			var ownerID int32
+			if a := s.arrows[current.id]; a != nil && a == current.arrow {
+				ownerID = a.OwnerID
+			}
+			s.entityMu.Unlock()
+			if ownerID != 0 {
+				if entity, ok := s.executeFindEntityByID(ownerID); ok {
 					if relation == "origin" || entity.kind == commandEntityPlayer {
 						return []commandEntity{entity}
 					}
@@ -207,8 +240,14 @@ func (s *Server) executeRelatedEntities(current commandEntity, relation string, 
 		}
 		return nil
 	case "leasher":
-		if current.kind == commandEntityMob && current.mob != nil {
-			if entity, ok := s.executeFindEntityByUUID(current.mob.LeashHolder); ok {
+		if current.kind == commandEntityMob {
+			s.entityMu.Lock()
+			var leashHolder [16]byte
+			if m := s.mobs[current.id]; m != nil && m == current.mob && !m.Dead {
+				leashHolder = m.LeashHolder
+			}
+			s.entityMu.Unlock()
+			if entity, ok := s.executeFindEntityByUUID(leashHolder); ok {
 				return []commandEntity{entity}
 			}
 		}
@@ -256,19 +295,22 @@ func parseExecuteStoreDataValue(value float64, dataType string) (string, error) 
 	}
 	switch strings.ToLower(dataType) {
 	case "byte":
-		v := int8(clampFloatToInt64(math.Floor(value)))
+		v := max(min(clampFloatToInt64(math.Floor(value)), math.MaxInt8), math.MinInt8)
 		return strconv.Itoa(int(v)) + "b", nil
 	case "short":
-		v := int16(clampFloatToInt64(math.Floor(value)))
+		v := max(min(clampFloatToInt64(math.Floor(value)), math.MaxInt16), math.MinInt16)
 		return strconv.Itoa(int(v)) + "s", nil
 	case "int":
-		v := int32(clampFloatToInt64(math.Floor(value)))
+		v := max(min(clampFloatToInt64(math.Floor(value)), math.MaxInt32), math.MinInt32)
 		return strconv.Itoa(int(v)), nil
 	case "long":
 		v := clampFloatToInt64(math.Floor(value))
 		return strconv.FormatInt(v, 10) + "L", nil
 	case "float":
 		v := float32(value)
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return "", fmt.Errorf("execute store float 数值超出范围")
+		}
 		return strconv.FormatFloat(float64(v), 'g', -1, 32) + "f", nil
 	case "double":
 		return strconv.FormatFloat(value, 'g', -1, 64) + "d", nil
@@ -319,6 +361,12 @@ func (s *Server) applyExecuteStore(executor *session, ctx executeContext, store 
 		}
 		w := s.worldFor(ctx.source.dim)
 		if w == nil {
+			return
+		}
+		if !w.ChunkLoaded(x>>4, z>>4) {
+			if actor != nil {
+				actor.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+			}
 			return
 		}
 		entity, err := w.BlockEntityAt(x, y, z)

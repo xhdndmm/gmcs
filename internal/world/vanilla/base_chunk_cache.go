@@ -42,6 +42,9 @@ type baseChunkCache struct {
 const baseChunkCacheLimit = 160
 
 func newBaseChunkCache(limit int) *baseChunkCache {
+	if limit <= 0 {
+		limit = baseChunkCacheLimit
+	}
 	return &baseChunkCache{
 		entries: make(map[chunkCoord]*baseChunkEntry, limit),
 		limit:   limit,
@@ -101,6 +104,9 @@ func (c *baseChunkCache) moveToFrontLocked(entry *baseChunkEntry) {
 
 // getCompact 返回已经生成完成的紧凑快照；生成中的条目返回 nil。
 func (c *baseChunkCache) getCompact(key chunkCoord) *baseChunk {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry, ok := c.entries[key]; ok {
@@ -115,6 +121,9 @@ func (c *baseChunkCache) getCompact(key chunkCoord) *baseChunk {
 // getPlainCompact 返回可作为中心区块基础地形复用的 plain 快照；生成中或
 // 叠加过 Beardifier 的条目返回 nil。
 func (c *baseChunkCache) getPlainCompact(key chunkCoord) *baseChunk {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
@@ -134,6 +143,9 @@ func (c *baseChunkCache) get(key chunkCoord) *GeneratedChunk {
 // getOrGenerateCompact 返回基础地形紧凑快照；同一区块的并发调用共享一次生成。
 // generate 只在未命中时执行，且必须返回独立的、之后不会被地物修改的区块。
 func (c *baseChunkCache) getOrGenerateCompact(key chunkCoord, generate func() *GeneratedChunk) *baseChunk {
+	if c == nil || generate == nil {
+		return nil
+	}
 	c.mu.Lock()
 	entry, ok := c.entries[key]
 	if !ok {

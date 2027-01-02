@@ -62,12 +62,15 @@ type rareScanCache struct {
 //
 // match 必须与 kind 一一对应：缓存键只含 kind，不包含 match 函数本身。
 func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world.ChunkPos, match func(uint16) bool) [][3]int {
+	if s == nil || match == nil || kind >= rareScanKindCount {
+		return nil
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return nil
 	}
 	chunk, loaded := w.ChunkAt(pos)
-	if !loaded {
+	if !loaded || chunk == nil {
 		return nil
 	}
 	revision := chunk.Revision()
@@ -104,6 +107,9 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 // scanRareChunkOnce 与 scanRareChunk 相同，但同一 tick 内对同一
 // (kind, dim, pos) 只返回一次结果：已经被本 tick 处理过的区块返回 nil。
 func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos world.ChunkPos, match func(uint16) bool) [][3]int {
+	if s == nil || match == nil || kind >= rareScanKindCount {
+		return nil
+	}
 	tick := s.gameTicks.Load()
 	key := rareScanKey{kind: kind, dim: dim, pos: pos}
 	cache := &s.rareScans
@@ -120,7 +126,7 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 		return nil
 	}
 	chunk, loaded := w.ChunkAt(pos)
-	if !loaded {
+	if !loaded || chunk == nil {
 		return nil
 	}
 	revision := chunk.Revision()
@@ -162,6 +168,9 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 // forgetRareScan 丢弃一个区块的全部扫描缓存（区块卸载时调用；不调用也
 // 只是浪费少量内存，正确性由 chunk 指针比较保证）。
 func (s *Server) forgetRareScan(dim world.Dimension, pos world.ChunkPos) {
+	if s == nil {
+		return
+	}
 	cache := &s.rareScans
 	cache.mu.Lock()
 	if len(cache.entries) == 0 {

@@ -42,7 +42,10 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				return 0, fmt.Errorf("方块实体索引无效")
 			}
 			offset += size
-			index = int(uint32(value))
+			if value >= uint64(WorldHeight<<8) {
+				return 0, fmt.Errorf("方块实体索引 %d 越界", value)
+			}
+			index = int(value)
 		} else {
 			// v2：单字节 packed XZ（历史格式，Y 高位丢失）。
 			index = int(payload[offset])

@@ -10,7 +10,7 @@ package vanilla
 var adaptStoneState = SurfaceBlock{Name: "minecraft:stone"}
 
 func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
-	if piece.template == nil {
+	if chunk == nil || piece.template == nil {
 		return
 	}
 	adaptation := piece.terrainAdaptation

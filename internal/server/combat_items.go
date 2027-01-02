@@ -71,6 +71,13 @@ func crossbowChargeDuration(level int32) time.Duration {
 
 // releaseUseItem 处理释放使用键：弓发射箭矢，其余使用状态取消。
 func (s *Server) releaseUseItem(player *session) {
+	if s == nil || player == nil {
+		return
+	}
+	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		player.cancelUseItem()
+		return
+	}
 	if player.bowCharging {
 		s.firePlayerBow(player)
 	}
@@ -147,7 +154,7 @@ func consumeArrow(player *session, slot int) {
 // firePlayerBow 在释放使用键时按蓄力发射一支玩家箭矢。
 // 仅由会话读循环调用（直接访问物品栏与使用状态）。
 func (s *Server) firePlayerBow(player *session) {
-	if !s.arrowsEnabled {
+	if s == nil || player == nil || !s.arrowsEnabled || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	slot := player.bowSlot
@@ -192,7 +199,11 @@ func (s *Server) firePlayerBow(player *session) {
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
 	speed := float64(power) * bowArrowSpeed
 
-	damage := float32(math.Ceil(speed * (bowBaseDamage + 0.5*float64(enchantLevel(bow, ids.power)))))
+	powerLevel := min(max(enchantLevel(bow, ids.power), 0), 255)
+	damage := float32(math.Ceil(speed * (bowBaseDamage + 0.5*float64(powerLevel))))
+	if !isFiniteFloat32(damage) || damage < 0 {
+		return
+	}
 	// 原版 BowItem.releaseUsing 只在蓄力比例 f == 1.0F 时把箭标记为暴击
 	// （AbstractArrow.setCritArrow），与射手是否腾空无关；1.5 倍沿用 gmcs
 	// 既有近似（原版暴击箭是在基础伤害上追加随机伤害）。
@@ -232,7 +243,8 @@ func (s *Server) firePlayerBow(player *session) {
 // firePlayerTrident 在蓄力至少 tridentChargeTicks 后投掷三叉戟；
 // 忠诚/引雷/穿刺与激流附魔在下方分别结算，命中后由 arrows.go 恢复物品。
 func (s *Server) firePlayerTrident(player *session) {
-	if !s.arrowsEnabled || s.tridentTypeID == 0 {
+	if s == nil || player == nil || !s.arrowsEnabled || s.tridentTypeID == 0 ||
+		player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	slot := player.tridentSlot
@@ -248,6 +260,9 @@ func (s *Server) firePlayerTrident(player *session) {
 	}
 	// 激流：水中或雨中释放时直接把玩家沿视线方向弹射，不生成三叉戟实体。
 	if riptide := enchantLevel(trident, enchants().riptide); riptide > 0 {
+		if riptide > maxRiptideLevel {
+			riptide = maxRiptideLevel
+		}
 		x, y, z, _, _ := player.playerPosition()
 		yaw, pitch := player.useDirection()
 		w := s.worldFor(player.dimensionID())
@@ -259,6 +274,9 @@ func (s *Server) firePlayerTrident(player *session) {
 			dirY := -math.Sin(pitchRad)
 			dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
 			speed := 1.2 + 0.45*float64(riptide)
+			if speed > maxKnockbackStrength {
+				speed = maxKnockbackStrength
+			}
 			player.tryWrite(protocol.EncodeEntityVelocity(player.entityID,
 				dirX*speed, dirY*speed, dirZ*speed))
 			sound := s.soundTridentRiptide1
@@ -335,6 +353,9 @@ func (s *Server) firePlayerTrident(player *session) {
 func tridentEnchantmentMetadata(id int32, loyalty int32, foil bool) [][]byte {
 	packets := make([][]byte, 0, 2)
 	if loyalty > 0 {
+		if loyalty > 127 {
+			loyalty = 127
+		}
 		packets = append(packets, protocol.EncodeEntityMetadataByte(
 			id, protocol.EntityMetadataTridentLoyaltyIndex, byte(loyalty)))
 	}
@@ -370,6 +391,9 @@ func (s *Server) broadcastRiptideSplashParticles(player *session, x, y, z, dirX,
 // 写入弩的 charged_projectiles 组件（原版 CrossbowItem.releaseUsing）。
 // 装填本身不发射；下一次右键使用已装填的弩才触发 firePlayerCrossbow。
 func (s *Server) loadPlayerCrossbow(player *session) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	slot := player.crossbowSlot
 	crossbow := player.inventory.Get(slot)
 	if crossbow.IsEmpty() || crossbow.ItemID != player.crossbowItemID {
@@ -428,7 +452,7 @@ func (s *Server) loadPlayerCrossbow(player *session) {
 // 物品栏弹药（弹药在装填瞬间已消耗）。多重射击发射 3 支扇形箭；穿透按等级
 // 增加可命中实体数；烟花火箭装填后发射单个带 Firework 标记的投射物。
 func (s *Server) firePlayerCrossbow(player *session, slot int) {
-	if !s.arrowsEnabled {
+	if s == nil || player == nil || !s.arrowsEnabled || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	crossbow := player.inventory.Get(slot)
@@ -576,7 +600,10 @@ func isSwordItemName(name string) bool {
 // canBlockDamage 报告当前是否能用盾牌格挡这次伤害，但不消耗耐久；
 // tryBlockDamage 与爆炸击退减免共用。
 func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosition *[3]float64) bool {
-	if amount <= 0 || !s.blocking.Load() || s.isDead() || sourcePosition == nil {
+	if s == nil || !isFiniteFloat32(amount) || amount <= 0 || !s.blocking.Load() || s.isDead() || sourcePosition == nil {
+		return false
+	}
+	if !isFiniteFloat64(sourcePosition[0]) || !isFiniteFloat64(sourcePosition[2]) {
 		return false
 	}
 	if time.Now().UnixNano() < s.shieldDisabledUntil.Load() {
@@ -699,7 +726,7 @@ func isMaceItemName(name string) bool {
 // maceSmashBonusDamage 返回下落距离 fall 对应的下落攻击额外伤害。
 // 落距不大于 1.5 格时不构成下落攻击，返回 0。
 func maceSmashBonusDamage(fall float64) float32 {
-	if fall <= maceSmashMinFall {
+	if !isFiniteFloat64(fall) || fall <= maceSmashMinFall {
 		return 0
 	}
 	bonus := maceSmashTier1Damage * math.Min(fall, maceSmashTier1Blocks)
@@ -709,6 +736,12 @@ func maceSmashBonusDamage(fall float64) float32 {
 	}
 	if rest > maceSmashTier2Blocks {
 		bonus += maceSmashTier3Damage * (rest - maceSmashTier2Blocks)
+	}
+	if !isFiniteFloat64(bonus) || bonus < 0 {
+		return 0
+	}
+	if bonus > maxCommandDamage {
+		bonus = maxCommandDamage
 	}
 	return float32(bonus)
 }
@@ -755,19 +788,23 @@ func windBurstKnockbackMultiplier(level int32) float64 {
 	if level < 0 {
 		return 0
 	}
+	if level > 255 {
+		level = 255
+	}
 	return 1.5 + 0.35*float64(level-1)
 }
 
 // windBurstImpact 返回距离 distance 处的击退位移（格/tick）。
 func windBurstImpact(distance, multiplier, resistance float64) float64 {
-	if multiplier <= 0 || distance > windBurstRange {
+	if !isFiniteFloat64(distance) || !isFiniteFloat64(multiplier) || !isFiniteFloat64(resistance) ||
+		distance < 0 || multiplier <= 0 || distance > windBurstRange {
 		return 0
 	}
 	impact := (1 - distance/windBurstRange) * multiplier
 	if resistance > 0 {
 		impact *= 1 - resistance
 	}
-	if impact < 0 {
+	if !isFiniteFloat64(impact) || impact < 0 {
 		return 0
 	}
 	return impact
@@ -776,16 +813,25 @@ func windBurstImpact(distance, multiplier, resistance float64) float64 {
 // applyWindBurst 在重锤下落攻击命中后结算 Wind Burst。仅由会话读循环调用
 // （resetFallForSmash 同 goroutine），读物品栏与玩家位置。
 func (s *session) applyWindBurst() {
+	if s == nil || s.isDead() || s.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	server := s.server
 	if server == nil {
 		return
 	}
 	held := s.inventory.Get(s.selectedHotbarSlot())
 	multiplier := windBurstKnockbackMultiplier(enchantLevel(held, enchants().windBurst))
-	if multiplier <= 0 {
+	if !isFiniteFloat64(multiplier) || multiplier <= 0 {
 		return
 	}
+	if multiplier > maxKnockbackStrength {
+		multiplier = maxKnockbackStrength
+	}
 	x, y, z, _, _ := s.playerPosition()
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) || !isFiniteFloat64(z) {
+		return
+	}
 	dim := s.dimensionID()
 	// 攻击者自身：中心在脚部，push 方向取眼睛位置，得到纯竖直冲量。
 	s.tryWrite(protocol.EncodeEntityVelocity(s.entityID, 0, multiplier, 0))
@@ -885,11 +931,14 @@ func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
 // 并按附魔等级结算 Wind Burst 后效（applyWindBurst）。
 // 仅由会话读循环调用（与 updateFallState 同 goroutine）。
 func (s *session) resetFallForSmash(y float64) {
+	if s == nil || !isFiniteFloat64(y) {
+		return
+	}
 	s.physicsMu.Lock()
 	fall := s.fallStartY - y
 	s.fallStartY = y
 	s.physicsMu.Unlock()
-	if s.server != nil && fall > maceSmashMinFall {
+	if s.server != nil && isFiniteFloat64(fall) && fall > maceSmashMinFall {
 		s.server.playMaceSmashEffects(s, fall)
 		s.applyWindBurst()
 	}

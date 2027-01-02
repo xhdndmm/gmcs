@@ -295,7 +295,14 @@ func (r *Xoroshiro) NextBoolean() bool {
 // 半开区间实现会让恶地粘土带的 spread/厚度少一次取值（例如 [9,15] 变成
 // [9,14]），并错位后续随机流。
 func (r *Xoroshiro) NextIntBetween(origin, bound int) int {
-	return origin + r.NextInt(bound-origin+1)
+	if r == nil {
+		return origin
+	}
+	span := int64(bound) - int64(origin) + 1
+	if span <= 0 || span > math.MaxInt32 {
+		return origin
+	}
+	return origin + r.NextInt(int(span))
 }
 
 // positionalRandomFactory 等价原版

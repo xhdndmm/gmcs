@@ -136,7 +136,7 @@ func (s *session) handleConfigurationAcknowledged(packet []byte) {
 // 当玩家当前打开合成器（Crafter）窗口且槽位 0–8 合法时，更新合成器的禁用
 // 槽位位掩码并向该合成器的所有观察者广播 Container Set Data（0=启用，1=禁用）。
 func (s *session) handleSetSlotState(slotID, windowID int32, active bool) {
-	if s.gameModeID() == uint8(config.GameModeSpectator) {
+	if s.isDead() || s.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	if windowID != s.windowID {
@@ -185,7 +185,7 @@ func (s *session) handlePickItemFromBlock(packet []byte) {
 	if err != nil {
 		return
 	}
-	if s.gameModeID() == uint8(config.GameModeSpectator) {
+	if s.isDead() || s.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	px, py, pz, _, _ := s.playerPosition()
@@ -219,7 +219,7 @@ func (s *session) handlePickItemFromEntity(packet []byte) {
 	if err != nil {
 		return
 	}
-	if s.gameModeID() == uint8(config.GameModeSpectator) {
+	if s.isDead() || s.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	stack, ok := s.server.pickItemForEntity(s, entityID)

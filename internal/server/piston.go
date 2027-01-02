@@ -297,6 +297,9 @@ func (s *Server) checkPistonAt(w *world.World, dim world.Dimension, pos [3]int) 
 		return
 	}
 	facing := props["facing"]
+	if pistonDirIndex(facing) < 0 {
+		return
+	}
 	extended := props["extended"] == "true"
 	powered := s.pistonNeighborSignal(w, pos, facing)
 	if powered == extended {
@@ -318,6 +321,9 @@ func (s *Server) tickPiston(w *world.World, dim world.Dimension, pos [3]int, sta
 		return
 	}
 	facing := props["facing"]
+	if pistonDirIndex(facing) < 0 {
+		return
+	}
 	extended := props["extended"] == "true"
 	powered := s.pistonNeighborSignal(w, pos, facing)
 	if powered == extended {
@@ -475,7 +481,8 @@ func (r *pistonResolver) addBlockLine(pos [3]int, dir string) bool {
 		if r.s.isAirState(state) ||
 			!r.s.canStickToEachOther(previous, state) ||
 			!r.s.pistonIsPushable(r.w, state, next, r.pushDirection, false, oppositeDir(r.pushDirection)) ||
-			next == r.pistonPos {
+			next == r.pistonPos ||
+			r.containsPush(next) {
 			break
 		}
 		count++
@@ -500,7 +507,7 @@ func (r *pistonResolver) addBlockLine(pos [3]int, dir string) bool {
 		}
 		if idx := r.indexOfPush(next); idx > -1 {
 			r.reorderListAtCollision(added, idx)
-			for i := 0; i <= idx+added; i++ {
+			for i := 0; i <= idx+added && i < len(r.toPush); i++ {
 				cell := r.toPush[i]
 				if r.s.isStickyState(r.s.blockIfLoaded(r.w, cell)) && !r.addBranchingBlocks(cell) {
 					return false
@@ -985,7 +992,8 @@ func (s *Server) handlePistonBreak(dim world.Dimension, player *session, w *worl
 		headPos := offsetDir(pos, facing)
 		var changedBuf [2][3]int
 		changed := changedBuf[:0]
-		if w.SetBlock(x, y, z, world.AirBlock) {
+		baseRemoved := w.SetBlock(x, y, z, world.AirBlock)
+		if baseRemoved {
 			changed = append(changed, pos)
 		}
 		if s.isPistonHeadState(s.blockIfLoaded(w, headPos)) {
@@ -993,7 +1001,7 @@ func (s *Server) handlePistonBreak(dim world.Dimension, player *session, w *worl
 			changed = append(changed, headPos)
 		}
 		s.pistonFinish(dim, changed)
-		if survival {
+		if survival && baseRemoved {
 			s.dropBlockItem(dim, state, x, y, z, item.Empty())
 		}
 		return true

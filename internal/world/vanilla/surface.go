@@ -231,6 +231,9 @@ type noiseThresholdCondition struct {
 }
 
 func (cond noiseThresholdCondition) test(c *surfaceContext) bool {
+	if cond.noise == nil || c == nil {
+		return false
+	}
 	value := cond.noise.Value(float64(c.blockX), 0, float64(c.blockZ))
 	return value >= cond.minimum && value <= cond.maximum
 }
@@ -238,7 +241,12 @@ func (cond noiseThresholdCondition) test(c *surfaceContext) bool {
 // notCondition 等价 evh$m：条件取反。
 type notCondition struct{ inner surfaceCondition }
 
-func (cond notCondition) test(c *surfaceContext) bool { return !cond.inner.test(c) }
+func (cond notCondition) test(c *surfaceContext) bool {
+	if cond.inner == nil {
+		return false
+	}
+	return !cond.inner.test(c)
+}
 
 // stoneDepthCondition 等价 evh$t：
 //
@@ -418,7 +426,16 @@ var surfaceConditionSchemas = map[string]surfaceNodeSchema{
 // parseSurfaceRule 解析一条地表规则。
 // biomes 是当前数据包的群系注册名集合，用于校验 biome 条件的引用；nil 表示
 // 调用方没有群系注册表（仅局部构造），此时跳过引用校验。
+const maxSurfaceRuleDepth = 64
+
 func parseSurfaceRule(noises *NoiseRegistry, biomes map[string]struct{}, where string, raw json.RawMessage) (surfaceRule, []Problem) {
+	return parseSurfaceRuleDepth(noises, biomes, where, raw, 0)
+}
+
+func parseSurfaceRuleDepth(noises *NoiseRegistry, biomes map[string]struct{}, where string, raw json.RawMessage, depth int) (surfaceRule, []Problem) {
+	if depth > maxSurfaceRuleDepth {
+		return nil, []Problem{{Where: where, Detail: fmt.Sprintf("地表规则嵌套深度超过上限 %d", maxSurfaceRuleDepth)}}
+	}
 	kind, body, problems := surfaceNodeHeader(where, raw)
 	if len(problems) > 0 {
 		return nil, problems
@@ -442,7 +459,7 @@ func parseSurfaceRule(noises *NoiseRegistry, biomes map[string]struct{}, where s
 		}
 		rules := make([]surfaceRule, 0, len(entries))
 		for i, entry := range entries {
-			rule, entryProblems := parseSurfaceRule(noises, biomes, fmt.Sprintf("%s/sequence[%d]", where, i), entry)
+			rule, entryProblems := parseSurfaceRuleDepth(noises, biomes, fmt.Sprintf("%s/sequence[%d]", where, i), entry, depth+1)
 			if len(entryProblems) > 0 {
 				return nil, entryProblems
 			}
@@ -450,11 +467,11 @@ func parseSurfaceRule(noises *NoiseRegistry, biomes map[string]struct{}, where s
 		}
 		return sequenceRule{rules: rules}, nil
 	case "condition":
-		condition, problems := parseSurfaceCondition(noises, biomes, where+"/if_true", body["if_true"])
+		condition, problems := parseSurfaceConditionDepth(noises, biomes, where+"/if_true", body["if_true"], depth+1)
 		if len(problems) > 0 {
 			return nil, problems
 		}
-		then, problems := parseSurfaceRule(noises, biomes, where+"/then_run", body["then_run"])
+		then, problems := parseSurfaceRuleDepth(noises, biomes, where+"/then_run", body["then_run"], depth+1)
 		if len(problems) > 0 {
 			return nil, problems
 		}
@@ -468,6 +485,13 @@ func parseSurfaceRule(noises *NoiseRegistry, biomes map[string]struct{}, where s
 // biome 条件的 biome_is 引用必须是当前数据包已有的群系，否则解析期报错
 // （原版 codec 在解析时就解析 Biome 注册表引用，未知群系直接失败）。
 func parseSurfaceCondition(noises *NoiseRegistry, biomes map[string]struct{}, where string, raw json.RawMessage) (surfaceCondition, []Problem) {
+	return parseSurfaceConditionDepth(noises, biomes, where, raw, 0)
+}
+
+func parseSurfaceConditionDepth(noises *NoiseRegistry, biomes map[string]struct{}, where string, raw json.RawMessage, depth int) (surfaceCondition, []Problem) {
+	if depth > maxSurfaceRuleDepth {
+		return nil, []Problem{{Where: where, Detail: fmt.Sprintf("地表条件嵌套深度超过上限 %d", maxSurfaceRuleDepth)}}
+	}
 	kind, body, problems := surfaceNodeHeader(where, raw)
 	if len(problems) > 0 {
 		return nil, problems
@@ -531,7 +555,7 @@ func parseSurfaceCondition(noises *NoiseRegistry, biomes map[string]struct{}, wh
 		}
 		return noiseThresholdCondition{noise: noises.Noise(name), minimum: minimum, maximum: maximum}, nil
 	case "not":
-		inner, problems := parseSurfaceCondition(noises, biomes, where+"/invert", body["invert"])
+		inner, problems := parseSurfaceConditionDepth(noises, biomes, where+"/invert", body["invert"], depth+1)
 		if len(problems) > 0 {
 			return nil, problems
 		}
@@ -712,6 +736,9 @@ func surfaceNumber(body map[string]json.RawMessage, name, where string, fallback
 	var value float64
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return 0, []Problem{{Where: where + "/" + name, Detail: "非法数字：" + err.Error()}}
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, []Problem{{Where: where + "/" + name, Detail: "数字不能为 NaN 或 Inf"}}
 	}
 	return value, nil
 }

@@ -87,6 +87,9 @@ func ParseQueryBlockNBT(packet []byte) (transactionID int32, x, y, z int, err er
 	if transactionID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("query block nbt transaction id: %w", err)
 	}
+	if transactionID < 0 {
+		return 0, 0, 0, 0, fmt.Errorf("query block nbt transaction id %d must be non-negative", transactionID)
+	}
 	var position int64
 	if position, offset, err = DecodeInt64(packet, offset); err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("query block nbt position: %w", err)
@@ -144,8 +147,14 @@ func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err e
 	if slotID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state slot id: %w", err)
 	}
+	if slotID < 0 {
+		return 0, 0, false, fmt.Errorf("set slot state slot id %d must be non-negative", slotID)
+	}
 	if windowID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state window id: %w", err)
+	}
+	if windowID < 0 {
+		return 0, 0, false, fmt.Errorf("set slot state window id %d must be non-negative", windowID)
 	}
 	if state, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state value: %w", err)
@@ -167,8 +176,14 @@ func ParseQueryEntityNBT(packet []byte) (transactionID, entityID int32, err erro
 	if transactionID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, fmt.Errorf("query entity nbt transaction id: %w", err)
 	}
+	if transactionID < 0 {
+		return 0, 0, fmt.Errorf("query entity nbt transaction id %d must be non-negative", transactionID)
+	}
 	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, fmt.Errorf("query entity nbt entity id: %w", err)
+	}
+	if entityID < 0 {
+		return 0, 0, fmt.Errorf("query entity nbt entity id %d must be non-negative", entityID)
 	}
 	if offset != len(packet) {
 		return 0, 0, fmt.Errorf("query entity nbt packet has %d trailing bytes", len(packet)-offset)
@@ -237,6 +252,9 @@ func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, e
 	offset := 1
 	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity id: %w", err)
+	}
+	if entityID < 0 {
+		return 0, false, fmt.Errorf("pick item from entity id %d must be non-negative", entityID)
 	}
 	if includeData, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity include data: %w", err)

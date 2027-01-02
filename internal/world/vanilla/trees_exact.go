@@ -975,7 +975,8 @@ func (r *Router) cherryBranch(chunk *GeneratedChunk, world *featureWorld, random
 		bz += direction[1]
 		r.placeTreeLogAxis(chunk, world, configuration, random, bx, by, bz, axis)
 	}
-	for {
+	maxSteps := absInt(endX-bx) + absInt(endY-by) + absInt(endZ-bz)
+	for step := 0; step < maxSteps; step++ {
 		distance := absInt(endX-bx) + absInt(endY-by) + absInt(endZ-bz)
 		if distance == 0 {
 			break
@@ -1037,9 +1038,15 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 	// FoliagePlacer.createFoliage 无条件为每个 attachment 采样一次 offset；
 	// RandomSpreadFoliagePlacer 不使用 offset 值，但仍消耗随机数。
 	_ = configuration.foliageOffset.sample(random)
+	if radius <= 0 || foliageHeight <= 0 {
+		return
+	}
 	attempts := configuration.leafPlacementAttempts
 	if attempts <= 0 {
 		attempts = 1
+	}
+	if attempts > 512 {
+		attempts = 512
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
 		dx1, dx2 := random.nextIntBounded(radius), random.nextIntBounded(radius)

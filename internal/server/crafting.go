@@ -983,16 +983,17 @@ func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 	s.containerMu.Unlock()
 	w := s.worldFor(dim)
 	if w != nil {
-		if !hasActive {
-			if entity, err := w.BlockEntityAt(x, y, z); err != nil {
-				slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
-			} else {
-				for _, slot := range entity.Items {
-					if !slot.IsEmpty() {
-						dropped = append(dropped, stackFromContainer(slot))
-					}
+		if entity, err := w.BlockEntityAt(x, y, z); err != nil {
+			slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
+		} else if !hasActive {
+			for _, slot := range entity.Items {
+				if !slot.IsEmpty() {
+					dropped = append(dropped, stackFromContainer(slot))
 				}
 			}
+		} else if len(entity.Items) > crafterOutputSlot && !entity.Items[crafterOutputSlot].IsEmpty() {
+			// 打开中的合成器窗口只持有 9 个输入槽，输出槽仍保存在方块实体中。
+			dropped = append(dropped, stackFromContainer(entity.Items[crafterOutputSlot]))
 		}
 		if err := w.RemoveBlockEntity(x, y, z); err != nil {
 			slog.Error("清除合成器方块实体失败", "x", x, "y", y, "z", z, "error", err)
@@ -1192,6 +1193,9 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 // 校验当前打开的合成器窗口与槽位范围，禁用槽位时按原版规则要求槽位为空，
 // 更新 crafterState.disabled 位掩码并向所有观察者广播 Container Set Data。
 func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID int32, active bool) {
+	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if slotID < 0 || slotID >= crafterInputSlots {
 		return
 	}
@@ -1207,12 +1211,26 @@ func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID
 		container.mu.Unlock()
 		return
 	}
+	dim, pos := container.dim, container.pos
+	if player.dimensionID() != dim || !player.withinContainerReach(pos[0], pos[1], pos[2]) {
+		container.mu.Unlock()
+		s.closeContainer(player, true)
+		return
+	}
+	if w := s.worldFor(dim); w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
+		container.mu.Unlock()
+		s.closeContainer(player, true)
+		return
+	} else if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); !ok || blockName != "minecraft:crafter" {
+		container.mu.Unlock()
+		s.closeContainer(player, true)
+		return
+	}
 	// 原版 CrafterBlockEntity.setSlotState：非空槽位不能设为禁用。
 	if !active && int(slotID) < len(container.slots) && !container.slots[slotID].IsEmpty() {
 		container.mu.Unlock()
 		return
 	}
-	dim, pos := container.dim, container.pos
 	var viewersBuf [8]*session
 	viewers := viewersBuf[:0]
 	if len(container.viewers) > len(viewersBuf) {

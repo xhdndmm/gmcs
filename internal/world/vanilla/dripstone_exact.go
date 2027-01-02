@@ -225,16 +225,22 @@ func boolString(v bool) string {
 
 // dripstoneGetHeight 对应 DripstoneUtils.getDripstoneHeight。
 func dripstoneGetHeight(distance, radius, density, bluntness float64) float64 {
+	if radius <= 0 || math.IsNaN(radius) || math.IsInf(radius, 0) {
+		return 0
+	}
 	if distance < bluntness {
 		distance = bluntness
 	}
 	const k = 0.384
 	x := distance / radius * k
+	if x <= 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+		return 0
+	}
 	a := 0.75 * math.Pow(x, 1.3333333333333333)
 	b := math.Pow(x, 0.6666666666666666)
 	c := 0.3333333333333333 * math.Log(x)
 	value := density * (a - b - c)
-	if value < 0 {
+	if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 		value = 0
 	}
 	return value / k * radius
@@ -242,6 +248,9 @@ func dripstoneGetHeight(distance, radius, density, bluntness float64) float64 {
 
 // dripstoneCircleEmbedded 对应 DripstoneUtils.isCircleMostlyEmbeddedInStone。
 func dripstoneCircleEmbedded(view dripstoneBlockAccess, x, y, z, radius int) bool {
+	if view == nil || radius <= 0 {
+		return false
+	}
 	if dripstoneIsAirOrWaterOrLava(view.BlockAt(x, y, z)) {
 		return false
 	}
@@ -624,6 +633,9 @@ func parseDripstoneClusterConfiguration(raw json.RawMessage) dripstoneClusterCon
 }
 
 func clampedMapFloat(value, fromMin, fromMax, toMin, toMax float32) float32 {
+	if fromMax == fromMin {
+		return toMin
+	}
 	alpha := (value - fromMin) / (fromMax - fromMin)
 	if alpha < 0 {
 		return toMin

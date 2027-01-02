@@ -49,7 +49,7 @@ func wolfTailAngle(m *mob) float32 {
 		return float32(wolfTailAngleDefault)
 	}
 	maxHealth := float64(wolfMaxHealth(m))
-	if maxHealth <= 0 {
+	if !isFiniteFloat64(maxHealth) || maxHealth <= 0 || !isFiniteFloat32(m.Health) {
 		return float32(wolfTailAngleDefault)
 	}
 	missing := (maxHealth - float64(m.Health)) / maxHealth
@@ -65,7 +65,7 @@ func wolfTailAngle(m *mob) float32 {
 // 原版客户端依赖该值计算尾巴角度；gmcs 只对狼同步它，不改变其它生物的
 // 现有带宽策略。
 func wolfHealthMetadata(m *mob) []byte {
-	if m == nil || m.Kind != mobWolf {
+	if m == nil || m.Kind != mobWolf || !isFiniteFloat32(m.Health) {
 		return nil
 	}
 	return protocol.EncodeEntityMetadataFloat(m.ID, protocol.EntityMetadataLivingHealthIndex, m.Health)
@@ -74,7 +74,7 @@ func wolfHealthMetadata(m *mob) []byte {
 // wolfHealthUpdateLocked 在生命值变化时返回 health 元数据包，保证原版
 // 客户端的尾巴角度能随伤害/治疗更新；未变化时返回 nil。
 func wolfHealthUpdateLocked(m *mob) []byte {
-	if m == nil || m.Kind != mobWolf {
+	if m == nil || m.Kind != mobWolf || !isFiniteFloat32(m.Health) {
 		return nil
 	}
 	if m.Health == m.WolfHealthSynced {

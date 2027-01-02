@@ -145,7 +145,8 @@ func ipMatchesBanKey(candidateIP net.IP, key string) bool {
 		_, ipNet, err := net.ParseCIDR(key)
 		return err == nil && ipNet != nil && ipNet.Contains(candidateIP)
 	}
-	return candidateIP.String() == key
+	keyIP := net.ParseIP(key)
+	return keyIP != nil && keyIP.Equal(candidateIP)
 }
 
 func (s *Server) isIPBanned(ip string) bool {
@@ -232,9 +233,9 @@ func (s *Server) handleBanIPCommand(player *session, action, argument string) {
 		s.banIPMu.Unlock()
 		if err := s.saveBanIPs(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("IP 封禁已应用，但保存失败：" + err.Error()))
-			return
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("已封禁 IP " + ip))
 		}
-		player.tryWrite(protocol.EncodeSystemChat("已封禁 IP " + ip))
 		for _, victim := range s.playerSnapshot() {
 			if victim == nil {
 				continue

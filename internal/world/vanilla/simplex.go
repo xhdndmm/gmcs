@@ -154,6 +154,9 @@ func newPerlinSimplexNoise(random *legacyRandom, octaves []int) *PerlinSimplexNo
 		}
 	}
 	count := maxOctave - minOctave + 1
+	if count <= 0 || count > 64 {
+		panic("vanilla: PerlinSimplexNoise 八度跨度超出合理范围")
+	}
 	base := newBiomeSimplexNoise(random)
 	noise := &PerlinSimplexNoise{levels: make([]*SimplexNoise, count)}
 	if maxOctave >= 0 && maxOctave < count && present[0] {

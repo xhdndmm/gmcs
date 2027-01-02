@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -142,7 +143,7 @@ func ParseRecipeResultComponents(raw json.RawMessage) (*ResultComponents, error)
 				return nil, fmt.Errorf("parse %s: %w", key, err)
 			}
 			pid, ok := PotionIDByName(potionName)
-			if !ok {
+			if !ok || pid < 0 || pid == math.MaxInt32 {
 				return nil, fmt.Errorf("unknown potion %q", potionName)
 			}
 			out.PotionID = pid + 1

@@ -26,7 +26,7 @@ func (s *SurfaceSystem) BuildSurface(chunk *GeneratedChunk, biomes *BiomeSource)
 }
 
 func (s *SurfaceSystem) buildSurfaceWithPreliminary(chunk *GeneratedChunk, biomes *BiomeSource, preliminaryFn func(x, z int) int) {
-	if s.rule == nil {
+	if s == nil || s.rule == nil || chunk == nil || biomes == nil {
 		return
 	}
 	ctx := &surfaceContext{system: s, chunk: chunk, biomes: biomes, preliminaryFn: preliminaryFn}

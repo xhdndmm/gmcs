@@ -102,12 +102,12 @@ func EncodeUpdateAttributes(entityID int32, attributes []AttributeSnapshot) []by
 	for i := range attributes {
 		attribute := &attributes[i]
 		packet = AppendVarInt(packet, attribute.AttributeID)
-		packet = AppendFloat64(packet, attribute.Base)
+		packet = AppendFloat64(packet, sanitizeFiniteFloat64(attribute.Base))
 		packet = AppendVarInt(packet, int32(len(attribute.Modifiers)))
 		for j := range attribute.Modifiers {
 			modifier := &attribute.Modifiers[j]
 			packet = AppendString(packet, modifier.ID)
-			packet = AppendFloat64(packet, modifier.Amount)
+			packet = AppendFloat64(packet, sanitizeFiniteFloat64(modifier.Amount))
 			packet = AppendVarInt(packet, modifier.Operation)
 		}
 	}

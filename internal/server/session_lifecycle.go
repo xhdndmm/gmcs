@@ -833,6 +833,10 @@ func (s *session) runConfiguration() bool {
 		}
 		switch packetID {
 		case protocol.ConfigServerboundPacketIDKnownPacks:
+			if pendingPack != nil {
+				// Known Packs 已协商且注册表已发送，忽略重复包以防带宽放大。
+				continue
+			}
 			packs, err := protocol.ParseKnownPacksResponse(packet)
 			if err != nil {
 				slog.Debug("malformed known packs response", "name", s.name, "error", err)

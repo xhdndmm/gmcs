@@ -143,7 +143,11 @@ func (s *Server) flushHopper(state *hopperState) {
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
 
-	if err := s.worldFor(dim).SetBlockEntityItems(pos[0], pos[1], pos[2], typeID, items[:], cooldown, true); err != nil {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return
+	}
+	if err := gameWorld.SetBlockEntityItems(pos[0], pos[1], pos[2], typeID, items[:], cooldown, true); err != nil {
 		slog.Error("写回漏斗内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 	}
 }

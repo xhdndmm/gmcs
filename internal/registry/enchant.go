@@ -43,7 +43,7 @@ func init() {
 func sortedContains(list []int32, value int32) bool {
 	low, high := 0, len(list)-1
 	for low <= high {
-		mid := int(uint(low+high) >> 1)
+		mid := low + (high-low)/2
 		if list[mid] == value {
 			return true
 		}
@@ -154,10 +154,10 @@ func EnchantmentAnvilCost(id int32) (int32, bool) {
 // EnchantmentCostRange 返回附魔在指定等级（1 起）的成本区间
 // （min_cost / max_cost 的 linear 展开）。
 func EnchantmentCostRange(id, level int32) (minCost, maxCost int32, ok bool) {
-	if id < 0 || int(id) >= len(EnchantmentMinCosts) {
+	if id < 0 || int(id) >= len(EnchantmentMinCosts) || int(id) >= len(EnchantmentMaxCosts) {
 		return 0, 0, false
 	}
-	if level < 1 || int(level) > len(EnchantmentMinCosts[id]) {
+	if level < 1 || int(level) > len(EnchantmentMinCosts[id]) || int(level) > len(EnchantmentMaxCosts[id]) {
 		return 0, 0, false
 	}
 	return EnchantmentMinCosts[id][level-1], EnchantmentMaxCosts[id][level-1], true

@@ -92,6 +92,9 @@ func (c *GeneratedChunk) cloneTerrain() *GeneratedChunk {
 
 // ForEachEntity 遍历生成阶段产生的实体。
 func (c *GeneratedChunk) ForEachEntity(fn func(entity GeneratedEntity)) {
+	if c == nil || fn == nil {
+		return
+	}
 	for _, entity := range c.entities {
 		fn(entity)
 	}
@@ -99,6 +102,9 @@ func (c *GeneratedChunk) ForEachEntity(fn func(entity GeneratedEntity)) {
 
 // AddEntity 追加一个生成阶段实体。
 func (c *GeneratedChunk) AddEntity(entity GeneratedEntity) {
+	if c == nil {
+		return
+	}
 	c.entities = append(c.entities, entity)
 }
 
@@ -178,7 +184,7 @@ func (c *GeneratedChunk) index(x, y, z int) int {
 
 // InRange 报告坐标是否落在该区块内。
 func (c *GeneratedChunk) InRange(x, y, z int) bool {
-	return x >= c.MinX && x < c.MinX+16 &&
+	return c != nil && x >= c.MinX && x < c.MinX+16 &&
 		z >= c.MinZ && z < c.MinZ+16 &&
 		y >= c.MinY && y < c.MinY+c.Height
 }
@@ -188,7 +194,11 @@ func (c *GeneratedChunk) BlockAt(x, y, z int) SurfaceBlock {
 	if !c.InRange(x, y, z) {
 		return SurfaceBlock{Name: "minecraft:air"}
 	}
-	return SurfaceBlockByID(c.blocks[c.index(x, y, z)])
+	idx := c.index(x, y, z)
+	if idx < 0 || idx >= len(c.blocks) {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	return SurfaceBlockByID(c.blocks[idx])
 }
 
 // BlockIDAt 返回驻留方块 ID；越界返回 blockIDAir。
@@ -196,11 +206,18 @@ func (c *GeneratedChunk) BlockIDAt(x, y, z int) uint16 {
 	if !c.InRange(x, y, z) {
 		return blockIDAir
 	}
-	return c.blocks[c.index(x, y, z)]
+	idx := c.index(x, y, z)
+	if idx < 0 || idx >= len(c.blocks) {
+		return blockIDAir
+	}
+	return c.blocks[idx]
 }
 
 // SetBlockID 以驻留方块 ID 写入方块，跳过热路径上的 internBlock 查找。
 func (c *GeneratedChunk) SetBlockID(x, y, z int, id uint16) {
+	if c == nil {
+		return
+	}
 	inRange := c.InRange(x, y, z)
 	if c.capture != nil && (!c.captureOutside || !inRange) {
 		*c.capture = append(*c.capture, featureWrite{x: x, y: y, z: z, block: SurfaceBlockByID(id)})
@@ -221,6 +238,9 @@ func (c *GeneratedChunk) SetBlockID(x, y, z int, id uint16) {
 
 // SetBlock 写入方块并同步高度图（WORLD_SURFACE_WG：最高非空气方块）。
 func (c *GeneratedChunk) SetBlock(x, y, z int, block SurfaceBlock) {
+	if c == nil {
+		return
+	}
 	inRange := c.InRange(x, y, z)
 	if c.capture != nil && (!c.captureOutside || !inRange) {
 		*c.capture = append(*c.capture, featureWrite{x: x, y: y, z: z, block: block})
@@ -242,6 +262,9 @@ func (c *GeneratedChunk) SetBlock(x, y, z int, block SurfaceBlock) {
 
 func (c *GeneratedChunk) setBlockIDInRange(x, y, z int, id uint16) {
 	idx := c.index(x, y, z)
+	if idx < 0 || idx >= len(c.blocks) {
+		return
+	}
 	c.blocks[idx] = id
 	entry := blockEntryByID(id)
 	slot := (z-c.MinZ)*16 + (x - c.MinX)
@@ -315,6 +338,9 @@ func (c *GeneratedChunk) OceanFloorHeight(x, z int) int {
 }
 
 func (c *GeneratedChunk) HeightAt(x, z int) int {
+	if c == nil {
+		return 0
+	}
 	if x < c.MinX || x >= c.MinX+16 || z < c.MinZ || z >= c.MinZ+16 {
 		return c.MinY - 1
 	}
@@ -323,13 +349,24 @@ func (c *GeneratedChunk) HeightAt(x, z int) int {
 
 // ForEachBlock 按 y→z→x 顺序遍历区块内全部方块。
 func (c *GeneratedChunk) ForEachBlock(fn func(x, y, z int, block SurfaceBlock)) {
+	if c == nil || fn == nil || c.Height <= 0 || len(c.blocks) < c.Height*256 {
+		return
+	}
 	snap := blockInternSnap.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return
+	}
 	idx := 0
 	for y := c.MinY; y < c.MinY+c.Height; y++ {
 		for z := c.MinZ; z < c.MinZ+16; z++ {
 			for x := c.MinX; x < c.MinX+16; x++ {
-				fn(x, y, z, snap.entries[c.blocks[idx]].block)
+				id := c.blocks[idx]
 				idx++
+				if int(id) >= len(snap.entries) {
+					fn(x, y, z, snap.entries[blockIDAir].block)
+					continue
+				}
+				fn(x, y, z, snap.entries[id].block)
 			}
 		}
 	}
@@ -338,14 +375,20 @@ func (c *GeneratedChunk) ForEachBlock(fn func(x, y, z int, block SurfaceBlock)) 
 // ForEachNonAir 按 y→z→x 顺序遍历非空气方块。接线层用它在写入区块时跳过
 // 大量空气，避免每个空气方块都查一次注册表并写一次存储。
 func (c *GeneratedChunk) ForEachNonAir(fn func(x, y, z int, block SurfaceBlock)) {
+	if c == nil || fn == nil || c.Height <= 0 || len(c.blocks) < c.Height*256 {
+		return
+	}
 	snap := blockInternSnap.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return
+	}
 	idx := 0
 	for y := c.MinY; y < c.MinY+c.Height; y++ {
 		for z := c.MinZ; z < c.MinZ+16; z++ {
 			for x := c.MinX; x < c.MinX+16; x++ {
 				id := c.blocks[idx]
 				idx++
-				if id == blockIDAir {
+				if id == blockIDAir || int(id) >= len(snap.entries) {
 					continue
 				}
 				entry := snap.entries[id]
@@ -361,14 +404,20 @@ func (c *GeneratedChunk) ForEachNonAir(fn func(x, y, z int, block SurfaceBlock))
 // ForEachNonAirID 按 y→z→x 顺序遍历非空气方块的内部 uint16 ID，供接线层做
 // O(1) 的 ID→方块状态缓存，避免每方块查询注册表。
 func (c *GeneratedChunk) ForEachNonAirID(fn func(x, y, z int, id uint16)) {
+	if c == nil || fn == nil || c.Height <= 0 || len(c.blocks) < c.Height*256 {
+		return
+	}
 	snap := blockInternSnap.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return
+	}
 	idx := 0
 	for y := c.MinY; y < c.MinY+c.Height; y++ {
 		for z := c.MinZ; z < c.MinZ+16; z++ {
 			for x := c.MinX; x < c.MinX+16; x++ {
 				id := c.blocks[idx]
 				idx++
-				if id == blockIDAir {
+				if id == blockIDAir || int(id) >= len(snap.entries) {
 					continue
 				}
 				if snap.entries[id].isAir {
@@ -382,7 +431,13 @@ func (c *GeneratedChunk) ForEachNonAirID(fn func(x, y, z int, id uint16)) {
 
 // RecalculateHeights 按当前方块重新计算高度图。
 func (c *GeneratedChunk) RecalculateHeights() {
+	if c == nil || c.Height <= 0 || len(c.blocks) < c.Height*256 {
+		return
+	}
 	snap := blockInternSnap.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return
+	}
 	for x := 0; x < 16; x++ {
 		for z := 0; z < 16; z++ {
 			top := c.MinY - 1
@@ -391,7 +446,7 @@ func (c *GeneratedChunk) RecalculateHeights() {
 			for y := c.MinY + c.Height - 1; y >= c.MinY; y-- {
 				id := c.blocks[pos]
 				pos -= 256
-				if id == blockIDAir {
+				if id == blockIDAir || int(id) >= len(snap.entries) {
 					continue
 				}
 				entry := snap.entries[id]
@@ -413,6 +468,9 @@ func (c *GeneratedChunk) RecalculateHeights() {
 
 // GenerateChunk 生成地形并完成装饰和液体后处理。
 func (r *Router) GenerateChunk(chunkX, chunkZ int) (*GeneratedChunk, error) {
+	if r == nil {
+		return nil, fmt.Errorf("路由器未初始化")
+	}
 	return r.generateChunkInternal(chunkX, chunkZ, true)
 }
 

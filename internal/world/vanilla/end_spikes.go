@@ -83,6 +83,9 @@ func endSpikesForSeed(seed int64) []endSpike {
 }
 
 func (r *Router) placeEndSpikeInChunk(chunk *GeneratedChunk, spike endSpike) {
+	if r == nil || chunk == nil {
+		return
+	}
 	minX, maxX := spike.centerX-spike.radius, spike.centerX+spike.radius
 	minZ, maxZ := spike.centerZ-spike.radius, spike.centerZ+spike.radius
 	if maxX < chunk.MinX || minX >= chunk.MinX+16 || maxZ < chunk.MinZ || minZ >= chunk.MinZ+16 {

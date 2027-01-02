@@ -53,8 +53,12 @@ func init() {
 }
 
 func silverfishIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
-	if ctx.random()%100 == 0 && ctx.s.silverfishCanHide(ctx.w, m) {
+	if ctx.w != nil && isFiniteFloat64(m.X) && isFiniteFloat64(m.Y) && isFiniteFloat64(m.Z) &&
+		ctx.random()%100 == 0 && ctx.s.silverfishCanHide(ctx.w, m) {
 		ctx.q.removals = append(ctx.q.removals, m.ID)
 		return
 	}

@@ -42,7 +42,8 @@ var ironGolemRepairSoundID = sync.OnceValue(func() int32 {
 // 返回 consumed=false 表示生命已满、本次交互不应消耗铁锭。调用方必须持有
 // entityMu（读写 m.Health）。
 func repairIronGolem(m *mob, maxHealth float32) (packets [][]byte, consumed bool) {
-	if m == nil || m.Dead || m.Health >= maxHealth {
+	if m == nil || m.Dead || !isFiniteFloat32(maxHealth) || maxHealth <= 0 ||
+		!isFiniteFloat32(m.Health) || m.Health <= 0 || m.Health >= maxHealth {
 		return nil, false
 	}
 	m.Health = min(maxHealth, m.Health+ironGolemRepairHealth)

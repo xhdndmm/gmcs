@@ -286,8 +286,11 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 // tryUseFlintAndSteel 处理打火石点击黑曜石：点燃下界传送门（仅主世界/下界）。
 // 返回 true 表示已处理（调用方跳过常规放置流程）。
 func (s *Server) tryUseFlintAndSteel(player *session, w *world.World, x, y, z int, current uint16) bool {
+	if w == nil || current != world.ObsidianBlock {
+		return false
+	}
 	dim := w.Dimension()
-	if dim == world.DimensionEnd || current != world.ObsidianBlock {
+	if dim == world.DimensionEnd {
 		return false
 	}
 	axis, interior, ok := "", portalInterior{}, false
@@ -353,6 +356,9 @@ var endPortalFrameOffsets = [12][2]int{
 // 齐备时激活传送门（中心 3×3 填为末地传送门方块）。
 // 返回 true 表示已处理（调用方跳过常规放置流程）。
 func (s *Server) tryPlaceEnderEye(player *session, w *world.World, x, y, z int, current uint16) bool {
+	if w == nil {
+		return false
+	}
 	name, props, ok := registry.StateProps(current)
 	if !ok || name != "minecraft:end_portal_frame" {
 		return false
@@ -543,6 +549,9 @@ func (s *Server) tickPlayerPortal(player *session) {
 // travelThroughNetherPortal 执行下界传送门的维度切换（坐标 1:8 缩放，
 // 目标维度没有已存在传送门时构建传送门与平台）。
 func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw, pitch float32) {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
 		return
 	}
@@ -782,6 +791,9 @@ func (s *Server) applyEntityNetherPortalTravel(travel pendingEntityPortal) {
 // 构建一个小的黑曜石平台。原版折跃门的 ExitPortal NBT 尚未接入，因此
 // 目标点不等同于原版逐门保存的联动坐标。
 func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, pitch float32) {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if player.dimensionID() != world.DimensionEnd {
 		return
 	}
@@ -846,6 +858,12 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 // travelThroughEndPortal 执行末地传送门传送：进入末地使用 (100, 50, 0) 平台，
 // 离开末地回到主世界出生点。
 func (s *Server) travelThroughEndPortal(player *session, x, y, z float64, yaw, pitch float32) {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	from := player.dimensionID()
 	if from == world.DimensionEnd {
 		sx, sy, sz := s.spawnPositionFor(world.DimensionOverworld)
@@ -1012,8 +1030,11 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 		return float64(x) + 0.5, float64(y), float64(z) + 0.5
 	}
 	feetY := s.portalFeetY(w, dim, x, y, z)
-	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 {
+	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 && !math.IsNaN(centerX) && !math.IsInf(centerX, 0) && !math.IsNaN(centerZ) && !math.IsInf(centerZ, 0) && !math.IsInf(half, 0) {
 		limit := half - 4
+		if limit < 0 {
+			limit = 0
+		}
 		x = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(x))))
 		z = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(z))))
 	}

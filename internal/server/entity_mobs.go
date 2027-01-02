@@ -21,6 +21,9 @@ import (
 
 // mobDoorAt 查找 (x,z) 列上靠近 fromY 的门，返回门下格坐标与状态。
 func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	if w == nil || !finiteFloat(fromY) {
+		return [3]int{}, 0, "", false
+	}
 	start := int(math.Floor(fromY)) + 2
 	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
@@ -31,6 +34,9 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 		half, _ := doorHalfOf(name, state)
 		if half == 1 {
 			y--
+			if y < world.WorldMinY {
+				return [3]int{}, 0, "", false
+			}
 			state = w.BlockAtNoLoad(x, y, z)
 		}
 		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
@@ -480,6 +486,9 @@ func (s *Server) mobGround3DPassable(w *world.World, kind mobKind, x, y, z int) 
 // targetY 仅在目标列不可站立（如玩家悬空）时作为到达判定的参考高度。
 // 调用方必须持有 entityMu。
 func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, speed float64) bool {
+	if w == nil || m == nil || !finiteFloat(targetX) || !finiteFloat(targetY) || !finiteFloat(targetZ) || !finiteFloat(speed) {
+		return false
+	}
 	if m.PathCooldown > 0 {
 		m.PathCooldown--
 	}
@@ -576,6 +585,9 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 // 空气/水/岩浆先判并携带“上方方块是空气”的结果：常见落地路径只需 2 次
 // 列读取，且不再对空气逐格做方块名二分查找（门判定只在非流体候选上做）。
 func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (float64, bool) {
+	if w == nil || m == nil || !finiteFloat(fromY) {
+		return 0, false
+	}
 	// 气泡柱内的生物由柱体垂直推动（mobBubbleColumnStep）决定高度：AI 水平
 	// 移动（fromY 就是生物当前高度）沿用该高度，避免地面吸附把上浮/下拽中的
 	// 生物重新拉回柱底或柱顶而抵消推动。气泡柱方块不阻挡移动，但周围实心
@@ -706,6 +718,9 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 // （允许上跳 1 格、下落最多 3 格），成功时更新位置。
 // 调用方必须持有 entityMu。
 func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
+	if w == nil || m == nil || !finiteFloat(newX) || !finiteFloat(newZ) {
+		return false
+	}
 	if !s.insideBorder(newX, newZ) {
 		return false
 	}
@@ -960,6 +975,9 @@ func attackPathClear(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64)
 // 击退附魔每级 +0.5 格）。调用方必须持有 entityMu；
 // 返回位置同步包（无法移动时为 nil）。
 func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
+	if s == nil || m == nil || !finiteFloat(fromX) || !finiteFloat(fromZ) || !finiteFloat(distance) {
+		return nil
+	}
 	// 原版 LivingEntity.knockback：strength *= 1 - knockback_resistance，
 	// 衰减到 0 时完全不移动（铁傀儡/监守者免疫普通击退）。
 	if resistance := mobKinds[m.Kind].knockbackResistance; resistance > 0 {
@@ -980,6 +998,9 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 		return nil
 	}
 	w := s.worldFor(m.Dim)
+	if w == nil {
+		return nil
+	}
 	blockX, blockZ := int(math.Floor(newX)), int(math.Floor(newZ))
 	groundY, ok := s.mobGroundY(w, m, blockX, blockZ, m.Y)
 	if !ok || math.Abs(groundY-m.Y) > 1.1 {
@@ -992,6 +1013,9 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 // playerLooksAtMob 报告玩家视线（yaw/pitch）是否对准生物：用于末影人的
 // “被注视”判定（近似原版：视线夹角小于约 8°，距离 ≤ 24 格，视线无遮挡）。
 func playerLooksAtMob(player *session, m *mob) bool {
+	if player == nil || m == nil || player.server == nil {
+		return false
+	}
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dx := m.X - px
 	dy := (m.Y + mobEyeHeight) - (py + player.eyeHeight())
@@ -2212,7 +2236,7 @@ func (s *Server) breakArmorStandLocked(m *mob, dropStandItem, dropEquipment bool
 // armorStandCauseDamageLocked 对应 ArmorStand.causeDamage：伤害把生命值降到
 // 0.5 或以下时按玩家破坏处理，否则只扣生命值。
 func (s *Server) armorStandCauseDamageLocked(m *mob, amount float32, packets *[][]byte) bool {
-	if m == nil || amount <= 0 || m.Dead {
+	if m == nil || !finiteFloat(float64(amount)) || amount <= 0 || m.Dead {
 		return true
 	}
 	if m.Health-amount <= 0.5 {
@@ -3144,6 +3168,9 @@ func (s *Server) addMobSpawnFull(dim world.Dimension, kind mobKind, x, y, z floa
 // 经验球发送给新加入的玩家，并把这些实体登记进该玩家的跟踪集
 // （范围外的实体在玩家靠近时由 tickEntityTracking 补发）。
 func (s *Server) sendExistingEntities(player *session) error {
+	if s == nil || player == nil {
+		return nil
+	}
 	dim := player.dimensionID()
 	px, _, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
@@ -3238,7 +3265,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 
 // handleAttack 处理玩家攻击实体（Interact 包的 attack 动作）。
 func (s *Server) handleAttack(player *session, targetID int32) {
-	if player.isDead() {
+	if s == nil || player == nil || player.isDead() {
 		return
 	}
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -3415,6 +3442,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
+	if !finiteFloat(float64(damage)) || damage < 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	m.Health -= damage
 	// 玩家攻击村民时写入 MINOR_NEGATIVE gossip；下一次 tickMobs 检查村庄条件。
 	if m.Kind == mobVillager {
@@ -3643,6 +3674,9 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		ratio = float32(level) / float32(level+1)
 	}
 	damage := (1 + baseDamage*ratio) * charge
+	if !finiteFloat(float64(damage)) || damage <= 0 {
+		return
+	}
 	type sweepResult struct {
 		kind    mobKind
 		packets [][]byte

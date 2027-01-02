@@ -65,6 +65,12 @@ func seaPickleState(pickles int, waterlogged bool) (uint16, bool) {
 
 // applySeaPickleBoneMeal 对海泡菜使用骨粉，成功增加一枚时返回 true。
 func (s *Server) applySeaPickleBoneMeal(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	pickles, waterlogged, ok := seaPickleInfo(state)
 	if !ok || !waterlogged || pickles >= 4 {
 		return false

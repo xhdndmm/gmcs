@@ -118,6 +118,9 @@ func (b *BlendedNoise) MaxValue() float64 {
 // 先用 main（8 个八度）算出 0..1 的混合系数，再用 minLimit/maxLimit（各 16 个八度）
 // 在两者之间做夹取插值，最后除以 128。
 func (b *BlendedNoise) Value(x, y, z int) float64 {
+	if b == nil || b.xzScaleFactor == 0 || b.yScaleFactor == 0 {
+		return 0
+	}
 	scaledX := float64(x) * b.xzMultiplier
 	scaledY := float64(y) * b.yMultiplier
 	scaledZ := float64(z) * b.xzMultiplier

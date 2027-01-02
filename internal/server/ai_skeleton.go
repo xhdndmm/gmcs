@@ -35,7 +35,10 @@ func skeletonBowKind(kind mobKind) bool {
 // speed*skeletonStrafeSpeedMultiplier。目标重合、超出射击距离或非弓骷髅
 // 时返回零位移。调用方必须持有 entityMu。
 func skeletonStrafeStep(m *mob, px, pz, speed float64) (dx, dz float64) {
-	if m == nil || m.Dead || !skeletonBowKind(m.Kind) || speed <= 0 {
+	if m == nil || m.Dead || !skeletonBowKind(m.Kind) || !isFiniteFloat64(speed) || speed <= 0 {
+		return 0, 0
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Z) || !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
 		return 0, 0
 	}
 	vx, vz := px-m.X, pz-m.Z
@@ -44,7 +47,7 @@ func skeletonStrafeStep(m *mob, px, pz, speed float64) (dx, dz float64) {
 		return 0, 0
 	}
 	distance := math.Hypot(vx, vz)
-	if distance < skeletonMinRange || distance > skeletonMaxRange || distance < 1e-6 {
+	if !isFiniteFloat64(distance) || distance < skeletonMinRange || distance > skeletonMaxRange || distance < 1e-6 {
 		return 0, 0
 	}
 	// 目标方向的单位垂直向量；ID 奇偶决定绕行方向。

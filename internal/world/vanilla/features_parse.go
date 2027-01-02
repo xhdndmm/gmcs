@@ -130,7 +130,16 @@ func parsePlacementModifier(raw json.RawMessage) (placementModifier, error) {
 	return modifier, nil
 }
 
+const maxFeatureParseDepth = 64
+
 func parseBlockPredicate(raw json.RawMessage) (*blockPredicate, error) {
+	return parseBlockPredicateDepth(raw, 0)
+}
+
+func parseBlockPredicateDepth(raw json.RawMessage, depth int) (*blockPredicate, error) {
+	if depth > maxFeatureParseDepth {
+		return nil, fmt.Errorf("block_predicate 嵌套深度超过上限 %d", maxFeatureParseDepth)
+	}
 	var encoded struct {
 		Type       string            `json:"type"`
 		State      json.RawMessage   `json:"state"`
@@ -149,14 +158,14 @@ func parseBlockPredicate(raw json.RawMessage) (*blockPredicate, error) {
 		predicate.offset = [3]int{encoded.Offset[0], encoded.Offset[1], encoded.Offset[2]}
 	}
 	for _, child := range encoded.Predicates {
-		parsed, err := parseBlockPredicate(child)
+		parsed, err := parseBlockPredicateDepth(child, depth+1)
 		if err != nil {
 			return nil, err
 		}
 		predicate.children = append(predicate.children, parsed)
 	}
 	if len(encoded.Predicate) != 0 {
-		child, err := parseBlockPredicate(encoded.Predicate)
+		child, err := parseBlockPredicateDepth(encoded.Predicate, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -283,6 +292,13 @@ func parseSimpleBlockConfiguration(raw json.RawMessage) (*simpleBlockConfigurati
 }
 
 func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
+	return parseStateProviderDepth(raw, 0)
+}
+
+func parseStateProviderDepth(raw json.RawMessage, depth int) (stateProvider, error) {
+	if depth > maxFeatureParseDepth {
+		return stateProvider{}, fmt.Errorf("state_provider 嵌套深度超过上限 %d", maxFeatureParseDepth)
+	}
 	var encoded struct {
 		Type     string          `json:"type"`
 		State    json.RawMessage `json:"state"`
@@ -325,7 +341,7 @@ func parseStateProvider(raw json.RawMessage) (stateProvider, error) {
 			provider.entries = append(provider.entries, weightedState{state: state, weight: entry.Weight})
 		}
 	case "minecraft:randomized_int_state_provider":
-		source, err := parseStateProvider(encoded.Source)
+		source, err := parseStateProviderDepth(encoded.Source, depth+1)
 		if err != nil {
 			return stateProvider{}, err
 		}
@@ -1147,6 +1163,13 @@ var (
 )
 
 func parseIntProvider(raw json.RawMessage) (intProvider, error) {
+	return parseIntProviderDepth(raw, 0)
+}
+
+func parseIntProviderDepth(raw json.RawMessage, depth int) (intProvider, error) {
+	if depth > maxFeatureParseDepth {
+		return intProvider{}, fmt.Errorf("int_provider 嵌套深度超过上限 %d", maxFeatureParseDepth)
+	}
 	var constant int
 	if err := json.Unmarshal(raw, &constant); err == nil {
 		return intProvider{kind: "constant", constant: constant}, nil
@@ -1176,7 +1199,7 @@ func parseIntProvider(raw json.RawMessage) (intProvider, error) {
 	case "minecraft:uniform":
 		return intProvider{kind: "minecraft:uniform", minimum: encoded.Minimum, maximum: encoded.Maximum}, nil
 	case "minecraft:clamped":
-		source, err := parseIntProvider(encoded.Source)
+		source, err := parseIntProviderDepth(encoded.Source, depth+1)
 		if err != nil {
 			return intProvider{}, err
 		}
@@ -1190,7 +1213,7 @@ func parseIntProvider(raw json.RawMessage) (intProvider, error) {
 	case "minecraft:weighted_list":
 		provider := intProvider{kind: "minecraft:weighted_list"}
 		for _, entry := range encoded.Distribution {
-			parsed, err := parseIntProvider(entry.Data)
+			parsed, err := parseIntProviderDepth(entry.Data, depth+1)
 			if err != nil {
 				return intProvider{}, err
 			}

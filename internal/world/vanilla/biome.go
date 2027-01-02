@@ -418,7 +418,8 @@ func loadBiomeParameters(fileName string) ([]biomeParameterPoint, error) {
 		return nil, fmt.Errorf("解压 %s 失败：%w", fileName, err)
 	}
 	defer reader.Close()
-	payload, err := io.ReadAll(reader)
+	const maxWorldgenJSONBytes = 64 << 20
+	payload, err := io.ReadAll(io.LimitReader(reader, maxWorldgenJSONBytes))
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 内容失败：%w", fileName, err)
 	}
@@ -505,6 +506,9 @@ const biomeCacheLimit = 200000
 // ResetCache 在缓存过大时清空群系采样缓存。不同区块并行生成时为每个
 // 会话调用；已缓存的值本身是确定性的，清空不影响结果。
 func (b *BiomeSource) ResetCache() {
+	if b == nil {
+		return
+	}
 	limit := b.cacheLimit
 	if limit <= 0 {
 		limit = biomeCacheLimit
@@ -519,6 +523,9 @@ func (b *BiomeSource) ResetCache() {
 
 // Climate 返回指定群系的气候数据。未登记的群系返回零值（温度 0、无降水）。
 func (b *BiomeSource) Climate(name string) biomeClimate {
+	if b == nil || b.climates == nil {
+		return biomeClimate{}
+	}
 	return b.climates[qualify(name)]
 }
 
@@ -1069,6 +1076,9 @@ func (t *biomeTree) globalMinDistance(target *climateTarget) int64 {
 }
 
 func (t *biomeTree) queryWithHint(target *climateTarget, hint int) int {
+	if t == nil || target == nil || len(t.nodes) == 0 {
+		return 0
+	}
 	best := 0
 	bestDistance := int64(math.MaxInt64)
 	if hint >= 0 && hint < len(t.points) {
@@ -1121,6 +1131,9 @@ func (t *biomeTree) query(node int, target *climateTarget, best *int, bestDistan
 }
 
 func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, bestDistance *int64) {
+	if t == nil || nodeIdx < 0 || nodeIdx >= len(t.nodes) {
+		return
+	}
 	entry := &t.nodes[nodeIdx]
 	if entry.packed < 0 {
 		pointIdx := int(^entry.packed)
@@ -1133,6 +1146,9 @@ func (t *biomeTree) queryLower(nodeIdx int, target *climateTarget, best *int, be
 	}
 	start := int(entry.packed >> 4)
 	count := int(entry.packed & 0xF)
+	if start < 0 || count < 0 || start+count > len(t.nodes) {
+		return
+	}
 	children := t.nodes[start : start+count]
 
 	var childDist [rTreeBranch]int64

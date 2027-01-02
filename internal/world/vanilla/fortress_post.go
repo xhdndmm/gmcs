@@ -298,7 +298,7 @@ func fortBoolString(b bool) string {
 
 // placeFortressPiece 在一个区块上执行指定要塞片段的 postProcess。
 func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece structurePiece) {
-	if piece.fortress == nil {
+	if chunk == nil || piece.fortress == nil {
 		return
 	}
 	data := *piece.fortress

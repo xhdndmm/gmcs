@@ -387,9 +387,13 @@ func (s *Server) deleteRedstoneTickLocked(key scheduledTickKey) {
 	}
 }
 
+const maxRedstoneTickDelay = 20 * 60 * 60 * 24 // 1 real day in ticks; prevents int64 due overflow
+
 func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
 	if ticks < 1 {
 		ticks = 1
+	} else if ticks > maxRedstoneTickDelay {
+		ticks = maxRedstoneTickDelay
 	}
 	key := scheduledTickKey{
 		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
@@ -406,6 +410,8 @@ func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, t
 func (s *Server) refreshRedstoneTick(dim world.Dimension, pos [3]int, ticks int) {
 	if ticks < 1 {
 		ticks = 1
+	} else if ticks > maxRedstoneTickDelay {
+		ticks = maxRedstoneTickDelay
 	}
 	priority := s.redstoneBlockPriority(dim, pos)
 	key := scheduledTickKey{

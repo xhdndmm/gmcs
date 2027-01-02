@@ -295,6 +295,9 @@ func (g *shGenerator) generatePieceFromSmallDoor(random *legacyRandom, x, y, z i
 		}
 	}
 	for attempt := 0; attempt < 5; attempt++ {
+		if g.totalWeight <= 0 {
+			break
+		}
 		n := random.nextIntBounded(g.totalWeight)
 		for i := 0; i < len(g.weights); i++ {
 			w := g.weights[i]
@@ -445,7 +448,8 @@ func (r *structureRuntime) buildStronghold(seed int64, originX, originZ int, rou
 	}
 	random := newLegacyRandom(0)
 	var gen *shGenerator
-	for attempt := 0; ; attempt++ {
+	const maxStrongholdAttempts = 1024
+	for attempt := 0; attempt < maxStrongholdAttempts; attempt++ {
 		random.setLargeFeatureSeed(seed+int64(attempt), originX, originZ)
 		gen = newShGenerator()
 		dir := fortDir(random.nextIntBounded(4))
@@ -803,7 +807,7 @@ func (e *shEmitter) generateSmallDoor(door shDoorType, x, y, z int) {
 }
 
 func placeStrongholdPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom) {
-	if piece.stronghold == nil {
+	if chunk == nil || piece.stronghold == nil {
 		return
 	}
 	if random == nil {

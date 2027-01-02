@@ -158,6 +158,11 @@ func ParseSignedChatMessage(packet []byte) (SignedChatMessage, error) {
 	if len(text) > MaxChatMessageLength {
 		return message, fmt.Errorf("chat message too long: %d", len(text))
 	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < 0x20 || text[i] == 0x7f {
+			return message, fmt.Errorf("chat message contains control character")
+		}
+	}
 	message.Message = text
 	if message.Timestamp, offset, err = DecodeInt64(packet, offset); err != nil {
 		return message, err

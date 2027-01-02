@@ -69,6 +69,9 @@ func newFeatureResultCache(limit int) *featureResultCache {
 }
 
 func newFeatureResultCacheWithLimits(limit, preparedLimit int) *featureResultCache {
+	if limit < 0 {
+		limit = 0
+	}
 	if preparedLimit <= 0 {
 		preparedLimit = preparedCacheLimit
 	}

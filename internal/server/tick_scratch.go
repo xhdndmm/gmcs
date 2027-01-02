@@ -172,3 +172,89 @@ type xpGain struct {
 	player *session
 	amount int32
 }
+
+const (
+	tickScratchSliceMaxCap = 4096
+	tickScratchMapMaxLen   = 4096
+)
+
+func trimSliceCap[T any](s []T, maxCap int) []T {
+	if cap(s) > maxCap {
+		return nil
+	}
+	return s[:0]
+}
+
+// trimOversized 在单 tick 峰值过后释放严重膨胀的临时切片与空间索引映射，
+// 防止一次性实体/爆炸尖峰导致堆内存长期驻留。
+func (sc *tickScratch) trimOversized() {
+	if sc == nil {
+		return
+	}
+	sc.attacks = trimSliceCap(sc.attacks, tickScratchSliceMaxCap)
+	sc.arrows = trimSliceCap(sc.arrows, tickScratchSliceMaxCap)
+	sc.potions = trimSliceCap(sc.potions, tickScratchSliceMaxCap)
+	sc.sonicBooms = trimSliceCap(sc.sonicBooms, tickScratchSliceMaxCap)
+	sc.shulkerShots = trimSliceCap(sc.shulkerShots, tickScratchSliceMaxCap)
+	sc.summons = trimSliceCap(sc.summons, tickScratchSliceMaxCap)
+	sc.fangs = trimSliceCap(sc.fangs, tickScratchSliceMaxCap)
+	sc.priming = trimSliceCap(sc.priming, tickScratchSliceMaxCap)
+	sc.explosions = trimSliceCap(sc.explosions, tickScratchSliceMaxCap)
+	sc.moves = trimSliceCap(sc.moves, tickScratchSliceMaxCap)
+	sc.heads = trimSliceCap(sc.heads, tickScratchSliceMaxCap)
+	sc.removals = trimSliceCap(sc.removals, tickScratchSliceMaxCap)
+	sc.insides = trimSliceCap(sc.insides, tickScratchSliceMaxCap)
+	sc.envs = trimSliceCap(sc.envs, tickScratchSliceMaxCap)
+	sc.ageUps = trimSliceCap(sc.ageUps, tickScratchSliceMaxCap)
+	sc.births = trimSliceCap(sc.births, tickScratchSliceMaxCap)
+	sc.eggs = trimSliceCap(sc.eggs, tickScratchSliceMaxCap)
+	sc.splits = trimSliceCap(sc.splits, tickScratchSliceMaxCap)
+	sc.equipmentDrops = trimSliceCap(sc.equipmentDrops, tickScratchSliceMaxCap)
+	sc.riderDismounts = trimSliceCap(sc.riderDismounts, tickScratchSliceMaxCap)
+
+	sc.itemMoves = trimSliceCap(sc.itemMoves, tickScratchSliceMaxCap)
+	sc.itemRemovals = trimSliceCap(sc.itemRemovals, tickScratchSliceMaxCap)
+	sc.itemUpdates = trimSliceCap(sc.itemUpdates, tickScratchSliceMaxCap)
+	sc.itemPickups = trimSliceCap(sc.itemPickups, tickScratchSliceMaxCap)
+	sc.itemInsides = trimSliceCap(sc.itemInsides, tickScratchSliceMaxCap)
+	if len(sc.itemBuckets) > tickScratchMapMaxLen {
+		sc.itemBuckets = nil
+	}
+
+	sc.orbMoves = trimSliceCap(sc.orbMoves, tickScratchSliceMaxCap)
+	sc.orbRemovals = trimSliceCap(sc.orbRemovals, tickScratchSliceMaxCap)
+	sc.orbPickups = trimSliceCap(sc.orbPickups, tickScratchSliceMaxCap)
+	sc.orbInsides = trimSliceCap(sc.orbInsides, tickScratchSliceMaxCap)
+	sc.orbGains = trimSliceCap(sc.orbGains, tickScratchSliceMaxCap)
+	if len(sc.orbBuckets) > tickScratchMapMaxLen {
+		sc.orbBuckets = nil
+	}
+
+	for i := range sc.mobTargetsByDim {
+		sc.mobTargetsByDim[i] = trimSliceCap(sc.mobTargetsByDim[i], tickScratchSliceMaxCap)
+	}
+	sc.aiBatch = trimSliceCap(sc.aiBatch, tickScratchSliceMaxCap)
+	sc.aiResults = trimSliceCap(sc.aiResults, tickScratchSliceMaxCap)
+	sc.activePre = nil
+
+	sc.trackAdds = trimSliceCap(sc.trackAdds, tickScratchSliceMaxCap)
+	sc.trackRemoves = trimSliceCap(sc.trackRemoves, tickScratchSliceMaxCap)
+	sc.trackPlayers = trimSliceCap(sc.trackPlayers, tickScratchSliceMaxCap)
+	sc.trackMobs = trimSliceCap(sc.trackMobs, tickScratchSliceMaxCap)
+	sc.trackItems = trimSliceCap(sc.trackItems, tickScratchSliceMaxCap)
+	sc.trackArrows = trimSliceCap(sc.trackArrows, tickScratchSliceMaxCap)
+	sc.trackTnts = trimSliceCap(sc.trackTnts, tickScratchSliceMaxCap)
+	sc.trackOrbs = trimSliceCap(sc.trackOrbs, tickScratchSliceMaxCap)
+	sc.trackFrames = trimSliceCap(sc.trackFrames, tickScratchSliceMaxCap)
+	sc.trackDisplays = trimSliceCap(sc.trackDisplays, tickScratchSliceMaxCap)
+	sc.trackDragons = trimSliceCap(sc.trackDragons, tickScratchSliceMaxCap)
+	sc.trackCrystals = trimSliceCap(sc.trackCrystals, tickScratchSliceMaxCap)
+	sc.trackVehicles = trimSliceCap(sc.trackVehicles, tickScratchSliceMaxCap)
+	sc.trackFalling = trimSliceCap(sc.trackFalling, tickScratchSliceMaxCap)
+	sc.trackPaintings = trimSliceCap(sc.trackPaintings, tickScratchSliceMaxCap)
+	sc.vehicleUpdates = trimSliceCap(sc.vehicleUpdates, tickScratchSliceMaxCap)
+	sc.trackRemoveIDs = trimSliceCap(sc.trackRemoveIDs, tickScratchSliceMaxCap)
+	if len(sc.trackPlayerBuckets) > tickScratchMapMaxLen {
+		sc.trackPlayerBuckets = nil
+	}
+}

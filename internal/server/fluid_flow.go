@@ -469,7 +469,11 @@ func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ flo
 	sumY /= float64(count)
 	sumZ /= float64(count)
 	// 非玩家实体：归一化（玩家保留平均流向，由客户端移动逻辑处理）。
-	if length := math.Sqrt(sumX*sumX + sumY*sumY + sumZ*sumZ); length > 0 {
+	length := math.Sqrt(sumX*sumX + sumY*sumY + sumZ*sumZ)
+	if math.IsNaN(length) || math.IsInf(length, 0) {
+		return 0, 0, 0
+	}
+	if length > 0 {
 		sumX /= length
 		sumY /= length
 		sumZ /= length
@@ -478,6 +482,9 @@ func (s *Server) itemWaterFlowPush(w *world.World, box world.Box, velX, velZ flo
 	sumY *= fluidFlowMotionScale
 	sumZ *= fluidFlowMotionScale
 	flowLength := math.Sqrt(sumX*sumX + sumY*sumY + sumZ*sumZ)
+	if math.IsNaN(flowLength) || math.IsInf(flowLength, 0) {
+		return 0, 0, 0
+	}
 	if math.Abs(velX) < fluidMinMotion && math.Abs(velZ) < fluidMinMotion && flowLength < fluidMinFlow && flowLength > 0 {
 		scale := fluidMinFlow / flowLength
 		sumX *= scale

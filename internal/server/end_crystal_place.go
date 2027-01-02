@@ -27,7 +27,14 @@ func isEndCrystalBaseState(state uint16) bool {
 // 在点击面外侧生成实体并消耗一个物品。水晶同时加入 dragonCrystals，
 // 因此原版末影龙会把它当作治疗水晶；在非末地维度只作为实体存在。
 func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
-	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+	if s == nil || player == nil || w == nil || player.isDead() {
+		return false
+	}
+	gameMode := player.gameModeID()
+	if gameMode == uint8(config.GameModeSpectator) || gameMode == uint8(config.GameModeAdventure) {
+		return false
+	}
+	if player.dimensionID() != dim {
 		return false
 	}
 	if !isEndCrystalBaseState(clicked) {
@@ -44,6 +51,9 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 	if _, ok := world.SectionIndex(by); !ok {
 		return false
 	}
+	if s.spawnProtected(player, bx, bz) {
+		return false
+	}
 	x := float64(bx) + 0.5
 	y := float64(by)
 	z := float64(bz) + 0.5
@@ -51,7 +61,7 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 		return false
 	}
 	slot := player.selectedHotbarSlot()
-	creative := player.gameModeID() == uint8(config.GameModeCreative)
+	creative := gameMode == uint8(config.GameModeCreative)
 	var crystalItemID int32
 	if !creative {
 		id, err := registry.ItemID("minecraft:end_crystal")
@@ -70,6 +80,7 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 		X: x, Y: y, Z: z,
 	}
 	packet := protocol.EncodeAddEntity(crystal.ID, crystal.UUID, s.endCrystalTypeID, x, y, z, 0, 0, 0, 0, 0)
+	var consumedSlot []byte
 	s.entityMu.Lock()
 	if len(s.dragonCrystals) >= maxEndCrystals {
 		s.entityMu.Unlock()
@@ -93,13 +104,19 @@ func (s *Server) placeEndCrystal(player *session, w *world.World, dim world.Dime
 		s.entityMu.Unlock()
 		return false
 	}
+	if !creative {
+		after, ok := player.inventory.ConsumeMatching(slot, crystalItemID, 1)
+		if !ok {
+			s.entityMu.Unlock()
+			return false
+		}
+		consumedSlot = after.AppendSlot(nil)
+	}
 	s.dragonCrystals = append(s.dragonCrystals, crystal)
 	resetDragon := dim == world.DimensionEnd && s.shouldRespawnDragonFightLocked()
 	s.entityMu.Unlock()
 	if !creative {
-		if after, ok := player.inventory.ConsumeMatching(slot, crystalItemID, 1); ok {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
-		}
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), consumedSlot))
 	}
 	s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 	if resetDragon {

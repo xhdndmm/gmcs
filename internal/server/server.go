@@ -1187,7 +1187,9 @@ func (s *Server) registerPlayer(player *session) []*session {
 		old.kickWithComponent("multiplayer.disconnect.duplicate_login")
 		if !old.waitDone(5 * time.Second) {
 			slog.Warn("等待旧会话退出超时，强制关闭", "name", old.name, "uuid", uuidString(old.uuid))
-			_ = old.conn.Close()
+			if old.conn != nil {
+				_ = old.conn.Close()
+			}
 			_ = old.waitDone(time.Second)
 		}
 	}

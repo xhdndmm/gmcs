@@ -627,6 +627,12 @@ func (s *Server) updateFluidsAround(dim world.Dimension, x, y, z int) {
 // 水平的流体水时凝固为黑曜石（源）/圆石（流动），灵魂土旁的蓝冰转为玄武岩；
 // 返回 false 表示本次已转换、不再安排扩散。水恒返回 true（正常调度扩散）。
 func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]int, state uint16, info fluidInfo) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	if info.name != lavaBlockName {
 		return true
 	}
@@ -685,11 +691,17 @@ func (s *Server) fluidShouldSpread(w *world.World, dim world.Dimension, pos [3]i
 
 // setFluidBlock 把位置的流体替换为普通方块（转换用）；成功返回 true。
 func (s *Server) setFluidBlock(w *world.World, dim world.Dimension, pos [3]int, name string) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	state, ok := registry.BlockStateIDs[name]
 	if !ok {
 		return false
 	}
-	if !w.SetBlock(pos[0], pos[1], pos[2], state) {
+	if !w.SetBlockLoaded(pos[0], pos[1], pos[2], state) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, pos[0], pos[1], pos[2], int32(state))
@@ -1175,7 +1187,10 @@ func (s *Server) fluidSpreadTo(w *world.World, dim world.Dimension, pos [3]int, 
 	if targetState == newState {
 		return
 	}
-	newInfo, _ := fluidInfoOf(newState)
+	newInfo, ok := fluidInfoOf(newState)
+	if !ok {
+		return
+	}
 	if !s.fluidCanBeReplacedWith(targetState, newInfo.name, "down") &&
 		targetState != world.AirBlock {
 		// 仅当可替换时写入（callers 已判定；双保险）。

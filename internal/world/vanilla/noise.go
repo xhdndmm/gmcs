@@ -553,11 +553,17 @@ func (p *PerlinNoise) MaxValue() float64 {
 // OctaveNoise 返回第 i 个八度的 ImprovedNoise（原版 getOctaveNoise：
 // 下标从最高频开始，即 levels[len-1-i]；缺席的八度返回 nil）。
 func (p *PerlinNoise) OctaveNoise(i int) *ImprovedNoise {
+	if p == nil || i < 0 || i >= len(p.levels) {
+		return nil
+	}
 	return p.levels[len(p.levels)-1-i]
 }
 
 // Value 返回 (x, y, z) 处的叠加噪声（原版 PerlinNoise.getValue(x,y,z)）。
 func (p *PerlinNoise) Value(x, y, z float64) float64 {
+	if p == nil {
+		return 0
+	}
 	result := 0.0
 	// 当最大缩放后的坐标全部落在 ±33554432 内时，wrap 是恒等变换，跳过每八度 3 次判断。
 	limit := 33554432.0
@@ -639,10 +645,21 @@ func NewNormalNoiseLegacy(random *Xoroshiro, firstOctave int, amplitudes []float
 // newNormalNoise 完成两份 PerlinNoise 的归一化（原版构造函数的尾部）。
 func newNormalNoise(first, second *PerlinNoise, firstOctave int, amplitudes []float64) *NormalNoise {
 	minIndex, maxIndex := math.MaxInt32, math.MinInt32
+	found := false
 	for i, amplitude := range amplitudes {
 		if amplitude != 0 {
 			minIndex = min(minIndex, i)
 			maxIndex = max(maxIndex, i)
+			found = true
+		}
+	}
+	if !found {
+		return &NormalNoise{
+			zero:        true,
+			first:       first,
+			second:      second,
+			firstOctave: firstOctave,
+			amplitudes:  append([]float64(nil), amplitudes...),
 		}
 	}
 	valueFactor := 0.16666666666666666 / expectedDeviation(maxIndex-minIndex)
@@ -658,7 +675,7 @@ func newNormalNoise(first, second *PerlinNoise, firstOctave int, amplitudes []fl
 
 // MaxValue 返回归一化后的理论上界（原版 maxValue()）。
 func (n *NormalNoise) MaxValue() float64 {
-	if n.zero {
+	if n == nil || n.zero {
 		return 0
 	}
 	return n.maxValue
@@ -666,7 +683,7 @@ func (n *NormalNoise) MaxValue() float64 {
 
 // Value 返回 (x, y, z) 处的噪声值（原版 NormalNoise.getValue(x,y,z)）。
 func (n *NormalNoise) Value(x, y, z float64) float64 {
-	if n.zero {
+	if n == nil || n.zero || n.first == nil || n.second == nil {
 		return 0
 	}
 	scaledX := x * normalNoiseInputFactor
@@ -678,5 +695,8 @@ func (n *NormalNoise) Value(x, y, z float64) float64 {
 // expectedDeviation 等价原版 NormalNoise.expectedDeviation(int)：
 // 振幅跨度越小，叠加后的方差越接近单八度，需要更小的归一化分母。
 func expectedDeviation(octaveSpan int) float64 {
+	if octaveSpan <= -1 {
+		return 0.1
+	}
 	return 0.1 * (1 + 1/float64(octaveSpan+1))
 }

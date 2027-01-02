@@ -347,6 +347,9 @@ func (s *Server) syncLecternWindowBook(dim world.Dimension, pos [3]int, book ite
 
 // handleLecternButton 处理讲台按钮（翻页/跳页/取书）。
 func (s *Server) handleLecternButton(player *session, buttonID int32) {
+	if player.isDead() {
+		return
+	}
 	state := player.getLectern()
 	if state == nil {
 		return
@@ -789,8 +792,18 @@ func (s *Server) closeLoom(player *session, sendClose bool) {
 
 // handleLoomButton 处理图案选择按钮。
 func (s *Server) handleLoomButton(player *session, buttonID int32) {
+	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	state := player.getLoom()
-	if state == nil || !state.selectPattern(buttonID) {
+	if state == nil {
+		return
+	}
+	if !s.loomStillValid(player, state) {
+		s.closeLoom(player, true)
+		return
+	}
+	if !state.selectPattern(buttonID) {
 		return
 	}
 	s.syncLoomSelection(player, state)
@@ -1918,6 +1931,9 @@ func signFormattingCode(r rune) bool {
 // 方块仍存在且是告示牌、区块已加载、编辑者 UUID 匹配、未蜡封、没有走远；
 // 然后写入正面/背面文本并 markUpdated（Block Update + Block Entity Data）。
 func (s *Server) handleSignUpdate(player *session, update protocol.SignUpdate) {
+	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
 	if w == nil || !w.ChunkLoaded(update.X, update.Z) {

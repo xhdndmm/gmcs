@@ -42,6 +42,7 @@ const (
 	msmpMaxClients            = 16
 	msmpMaxPlayersLimit       = 10000
 	msmpMaxMOTDBytes          = 1024
+	msmpMaxSystemMessageBytes = 4096
 	msmpWriteTimeout          = 10 * time.Second
 	msmpReadIdleTimeout       = 5 * time.Minute
 	msmpJSONRPCVersion        = "2.0"
@@ -285,7 +286,7 @@ func isAllowedMSMPOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
 	return strings.EqualFold(u.Host, r.Host)
@@ -352,7 +353,7 @@ func (s *Server) handleMSMPWebSocket(w http.ResponseWriter, r *http.Request) {
 	reader := rw.Reader
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(msmpReadIdleTimeout))
-		opcode, payload, err := readWSFrame(reader)
+		opcode, payload, err := readWSFrameChecked(reader, true)
 		if err != nil {
 			return
 		}
@@ -440,12 +441,23 @@ func (s *Server) broadcastMSMPNotification(method string, params any) {
 
 // readWSFrame 读取单帧 RFC 6455 WebSocket 载荷（支持客户端掩码解包与 7/16/64 位长度）。
 func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
+	return readWSFrameChecked(r, false)
+}
+
+func readWSFrameChecked(r *bufio.Reader, requireMask bool) (byte, []byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
+	fin := (hdr[0] & 0x80) != 0
+	if hdr[0]&0x70 != 0 {
+		return 0, nil, errors.New("websocket reserved bits must be zero")
+	}
 	opcode := hdr[0] & 0x0F
 	masked := (hdr[1] & 0x80) != 0
+	if requireMask && !masked {
+		return 0, nil, errors.New("websocket client frame must be masked")
+	}
 	length := uint64(hdr[1] & 0x7F)
 	switch length {
 	case 126:
@@ -461,8 +473,13 @@ func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
 		}
 		length = binary.BigEndian.Uint64(ext[:])
 	}
-	if opcode&0x08 != 0 && length > 125 {
-		return 0, nil, fmt.Errorf("websocket control frame too large: %d", length)
+	if opcode&0x08 != 0 {
+		if !fin {
+			return 0, nil, errors.New("websocket control frame must not be fragmented")
+		}
+		if length > 125 {
+			return 0, nil, fmt.Errorf("websocket control frame too large: %d", length)
+		}
 	}
 	if length > msmpMaxFrameBytes {
 		return 0, nil, fmt.Errorf("websocket frame too large: %d", length)
@@ -808,6 +825,9 @@ func (s *Server) msmpSystemMessage(params json.RawMessage) (any, *msmpRPCError) 
 	if text == "" {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "message must not be empty"}
 	}
+	if len(text) > msmpMaxSystemMessageBytes {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("message exceeds maximum length (%d bytes)", msmpMaxSystemMessageBytes)}
+	}
 	pkt := protocol.EncodeSystemChatComponent(protocol.AppendNBTString(nil, text), body.Overlay)
 	var targetSet map[string]struct{}
 	if len(body.ReceivingPlayers) > 0 {
@@ -891,10 +911,7 @@ func (s *Server) msmpKickPlayers(params json.RawMessage) (any, *msmpRPCError) {
 		}
 		s.mu.Unlock()
 		if matched != nil {
-			matched.tryWrite(protocol.EncodePlayDisconnect(t.reason))
-			if matched.conn != nil {
-				_ = matched.conn.Close()
-			}
+			matched.kickWithMessage(t.reason)
 			kicked = append(kicked, msmpPlayerDTO{ID: formatUUIDDashed(matchedUUID), Name: matched.name})
 		}
 	}

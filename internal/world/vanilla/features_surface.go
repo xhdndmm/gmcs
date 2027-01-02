@@ -264,13 +264,32 @@ func (s springConfiguration) matches(block SurfaceBlock) bool {
 }
 
 func (r *Router) placePatch(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, patch patchConfiguration, x, y, z int) {
-	for attempt := 0; attempt < patch.tries; attempt++ {
+	if patch.feature == nil || patch.tries <= 0 {
+		return
+	}
+	tries := patch.tries
+	if tries > 1024 {
+		tries = 1024
+	}
+	xzSpread := patch.xzSpread
+	if xzSpread < 0 {
+		xzSpread = 0
+	} else if xzSpread > 32 {
+		xzSpread = 32
+	}
+	yzSpread := patch.yzSpread
+	if yzSpread < 0 {
+		yzSpread = 0
+	} else if yzSpread > 32 {
+		yzSpread = 32
+	}
+	for attempt := 0; attempt < tries; attempt++ {
 		// RandomPatchFeature 对每个轴调用两次 nextInt(spread+1) 并相减；
 		// 不是一次 nextInt(2*spread+1) 再减 spread。两者范围相同，但随机流
 		// 消费和分布不同，会从结构中的下一个 feature piece 开始整体错位。
-		offsetX := x + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
-		offsetY := y + random.nextIntBounded(patch.yzSpread+1) - random.nextIntBounded(patch.yzSpread+1)
-		offsetZ := z + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
+		offsetX := x + random.nextIntBounded(xzSpread+1) - random.nextIntBounded(xzSpread+1)
+		offsetY := y + random.nextIntBounded(yzSpread+1) - random.nextIntBounded(yzSpread+1)
+		offsetZ := z + random.nextIntBounded(xzSpread+1) - random.nextIntBounded(xzSpread+1)
 		r.applyFeatureRef(chunk, world, random, patch.feature, offsetX, offsetY, offsetZ)
 	}
 }

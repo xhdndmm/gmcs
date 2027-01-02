@@ -284,8 +284,14 @@ func (s *SurfaceSystem) surfaceDepth(x, z int) float64 {
 
 // band 等价原版 SurfaceSystem.getBand(x, y, z)。
 func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
-	offset := int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
 	n := len(s.clayBands)
+	if n == 0 {
+		return SurfaceBlock{Name: "minecraft:terracotta"}
+	}
+	offset := 0
+	if s.noiseClayBandsOffset != nil {
+		offset = int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
+	}
 	index := (y + offset + n) % n
 	if index < 0 {
 		index += n

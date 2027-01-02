@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os/signal"
@@ -29,7 +30,9 @@ func main() {
 
 	// 禁止在大厅破坏方块
 	srv.Events().OnBlockBreak(func(e *gmcs.BlockBreakEvent) {
-		e.Cancel()
+		if e != nil {
+			e.Cancel()
+		}
 	})
 
 	// 注册自定义 /lobby 命令
@@ -39,7 +42,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := srv.ListenAndServe(ctx); err != nil {
+	if err := srv.ListenAndServe(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatalf("server exited: %v", err)
 	}
 }

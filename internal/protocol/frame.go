@@ -328,6 +328,11 @@ func WritePacketWithCompression(writer io.Writer, packet []byte, threshold int32
 	}
 	compressed := buffer.Bytes()
 	payloadLength := varIntLen(int32(len(packet))) + len(compressed)
+	if payloadLength > MaxPacketSize {
+		compressBufferPool.Put(buffer)
+		varintPrefixPool.Put(prefixPtr)
+		return fmt.Errorf("compressed packet length %d exceeds the maximum %d", payloadLength, MaxPacketSize)
+	}
 	encoded := AppendVarInt(prefixPtr[:0], int32(payloadLength))
 	encoded = AppendVarInt(encoded, int32(len(packet)))
 	err = writeAll(writer, encoded)
@@ -416,6 +421,9 @@ func compressPacketIntoWriter(w *frameSliceWriter, packet []byte, threshold int3
 	compressedLen := len(w.buf) - maxCompressedHeaderLen
 	dataLenSize := varIntLen(int32(len(packet)))
 	payloadLength := dataLenSize + compressedLen
+	if payloadLength > MaxPacketSize {
+		return 0, fmt.Errorf("compressed packet length %d exceeds the maximum %d", payloadLength, MaxPacketSize)
+	}
 	headerLen := varIntLen(int32(payloadLength)) + dataLenSize
 	start = maxCompressedHeaderLen - headerLen
 	hdr := AppendVarInt(w.buf[start:start], int32(payloadLength))

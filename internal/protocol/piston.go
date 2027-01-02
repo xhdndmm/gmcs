@@ -111,6 +111,9 @@ func appendNamedCompound(dst []byte, name string) []byte {
 }
 
 func appendNamedString(dst []byte, name, value string) []byte {
+	if len(value) > math.MaxUint16 {
+		value = value[:math.MaxUint16]
+	}
 	dst = append(dst, 0x08)
 	dst = appendNBTName(dst, name)
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(value)))
@@ -120,7 +123,7 @@ func appendNamedString(dst []byte, name, value string) []byte {
 func appendNamedFloat(dst []byte, name string, value float32) []byte {
 	dst = append(dst, 0x05)
 	dst = appendNBTName(dst, name)
-	return binary.BigEndian.AppendUint32(dst, math.Float32bits(value))
+	return binary.BigEndian.AppendUint32(dst, math.Float32bits(sanitizeFiniteFloat32(value)))
 }
 
 func appendNamedByte(dst []byte, name string, value byte) []byte {
@@ -130,6 +133,9 @@ func appendNamedByte(dst []byte, name string, value byte) []byte {
 }
 
 func appendNBTName(dst []byte, name string) []byte {
+	if len(name) > math.MaxUint16 {
+		name = name[:math.MaxUint16]
+	}
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(name)))
 	return append(dst, name...)
 }

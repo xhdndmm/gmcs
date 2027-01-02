@@ -78,6 +78,10 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 			player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
 			return
 		}
+		if !w.ChunkLoaded(x>>4, z>>4) {
+			player.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+			return
+		}
 		entity, err := w.BlockEntityAt(x, y, z)
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("读取方块实体失败：" + err.Error()))

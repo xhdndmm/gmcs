@@ -50,6 +50,9 @@ func ParseSelectTrade(packet []byte) (int32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("select trade index: %w", err)
 	}
+	if value < 0 {
+		return 0, fmt.Errorf("select trade index %d must be non-negative", value)
+	}
 	if offset != len(packet) {
 		return 0, fmt.Errorf("select trade packet has %d trailing bytes", len(packet)-offset)
 	}

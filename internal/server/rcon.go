@@ -262,6 +262,9 @@ func (s *Server) handleRCONConn(ctx context.Context, conn net.Conn) {
 				return
 			}
 		default:
+			if !authed {
+				return
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(rconWriteTimeout))
 			if err := writeRCONPacket(conn, rconPacket{
 				ID:      pkt.ID,

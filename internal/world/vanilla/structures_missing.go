@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"maps"
+	"math"
 	"strings"
 )
 
@@ -145,7 +146,7 @@ func (r *structureRuntime) buildIgloo(seed int64, originX, originZ int, router *
 
 func placeIglooPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom) {
 	data := piece.igloo
-	if data == nil || piece.template == nil {
+	if chunk == nil || data == nil || piece.template == nil {
 		return
 	}
 	placedPos := [3]int{data.pos[0], data.placedY, data.pos[2]}
@@ -205,10 +206,14 @@ func placeIglooPiece(chunk *GeneratedChunk, piece structurePiece, random *legacy
 			chunk.SetBlock(m.pos[0], m.pos[1], m.pos[2], airState)
 			belowY := m.pos[1] - 1
 			if chunk.InRange(m.pos[0], belowY, m.pos[2]) {
+				var lootSeed int64
+				if random != nil {
+					lootSeed = random.nextLong()
+				}
 				chunk.SetBlockEntity(m.pos[0], belowY, m.pos[2], GeneratedBlockEntity{
 					Type:      "minecraft:chest",
 					LootTable: "minecraft:chests/igloo_chest",
-					Data:      nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/igloo_chest", "LootTableSeed": random.nextLong()},
+					Data:      nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/igloo_chest", "LootTableSeed": lootSeed},
 				})
 			}
 		}
@@ -327,10 +332,21 @@ func oceanRuinColdIntegrity(large bool, layer int) float32 {
 
 // oceanRuinNextIntBetween 对应 Mth.nextInt(random, min, max)。
 func oceanRuinNextIntBetween(random *legacyRandom, lo, hi int) int {
-	if lo >= hi {
+	if random == nil || lo >= hi {
 		return lo
 	}
-	return random.nextIntBounded(hi-lo+1) + lo
+	span := int64(hi) - int64(lo) + 1
+	if span <= 0 {
+		return lo
+	}
+	if span <= math.MaxInt32 {
+		return random.nextIntBounded(int(span)) + lo
+	}
+	v := random.nextLong() % span
+	if v < 0 {
+		v += span
+	}
+	return int(v) + lo
 }
 
 // buildOceanRuin 保留旧入口，默认按 warm 群系生成。
@@ -494,7 +510,7 @@ func (r *structureRuntime) buildOceanRuinWithDefinition(def structureDefinition,
 
 func placeOceanRuinPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom, seaLevel int) {
 	data := piece.oceanRuin
-	if data == nil || piece.template == nil {
+	if chunk == nil || data == nil || piece.template == nil {
 		return
 	}
 	type pendingBlock struct {
@@ -629,10 +645,14 @@ func placeOceanRuinPiece(chunk *GeneratedChunk, piece structurePiece, random *le
 			if data.isLarge {
 				loot = "minecraft:chests/underwater_ruin_big"
 			}
+			var lootSeed int64
+			if random != nil {
+				lootSeed = random.nextLong()
+			}
 			chunk.SetBlockEntity(m.wx, m.wy, m.wz, GeneratedBlockEntity{
 				Type:      "minecraft:chest",
 				LootTable: loot,
-				Data:      nbtCompound{"id": "minecraft:chest", "LootTable": loot, "LootTableSeed": random.nextLong()},
+				Data:      nbtCompound{"id": "minecraft:chest", "LootTable": loot, "LootTableSeed": lootSeed},
 			})
 		case "drowned":
 			if m.wy > seaLevel {

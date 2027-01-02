@@ -9,6 +9,9 @@ import "math"
 // absInt 返回整数绝对值。世界生成中的包围盒/树冠半径计算共用此实现，
 // 避免各 feature 文件重复定义。
 func absInt(value int) int {
+	if value == math.MinInt {
+		return math.MaxInt
+	}
 	if value < 0 {
 		return -value
 	}

@@ -118,25 +118,44 @@ func (p PerformanceProfile) ScaleForCPU(procs int) PerformanceProfile {
 
 // normalize 把缺省或非法的 profile 字段补回默认值，避免外部调用方传入
 // 零值时关闭缓存/并行。
+const (
+	maxBaseChunkCacheLimit     = 4096
+	maxFeatureResultCacheLimit = 1024
+	maxPreparedChunkCacheLimit = 1024
+	maxBiomeCacheLimit         = 2_000_000
+)
+
 func (p PerformanceProfile) normalize() PerformanceProfile {
 	defaults := DefaultPerformanceProfile()
 	if p.BaseChunkCacheLimit <= 0 {
 		p.BaseChunkCacheLimit = defaults.BaseChunkCacheLimit
+	} else if p.BaseChunkCacheLimit > maxBaseChunkCacheLimit {
+		p.BaseChunkCacheLimit = maxBaseChunkCacheLimit
 	}
 	if p.FeatureResultCacheLimit <= 0 {
 		p.FeatureResultCacheLimit = defaults.FeatureResultCacheLimit
+	} else if p.FeatureResultCacheLimit > maxFeatureResultCacheLimit {
+		p.FeatureResultCacheLimit = maxFeatureResultCacheLimit
 	}
 	if p.PreparedChunkCacheLimit <= 0 {
 		p.PreparedChunkCacheLimit = defaults.PreparedChunkCacheLimit
+	} else if p.PreparedChunkCacheLimit > maxPreparedChunkCacheLimit {
+		p.PreparedChunkCacheLimit = maxPreparedChunkCacheLimit
 	}
 	if p.FeatureRegionWorkers <= 0 {
 		p.FeatureRegionWorkers = defaults.FeatureRegionWorkers
+	} else if p.FeatureRegionWorkers > maxRegionWorkers {
+		p.FeatureRegionWorkers = maxRegionWorkers
 	}
 	if p.BasePrefetchWorkers <= 0 {
 		p.BasePrefetchWorkers = defaults.BasePrefetchWorkers
+	} else if p.BasePrefetchWorkers > maxRegionWorkers {
+		p.BasePrefetchWorkers = maxRegionWorkers
 	}
 	if p.BiomeCacheLimit <= 0 {
 		p.BiomeCacheLimit = defaults.BiomeCacheLimit
+	} else if p.BiomeCacheLimit > maxBiomeCacheLimit {
+		p.BiomeCacheLimit = maxBiomeCacheLimit
 	}
 	return p
 }

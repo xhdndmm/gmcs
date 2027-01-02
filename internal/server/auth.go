@@ -107,6 +107,9 @@ func (s *Server) verifySession(username, serverHash string) (*playerProfile, err
 	if payload.Name == "" || len(payload.Name) > maxSessionUsernameLen || hasControlChar(payload.Name) {
 		return nil, fmt.Errorf("会话服务器返回无效玩家名：%q", payload.Name)
 	}
+	if !strings.EqualFold(payload.Name, username) {
+		return nil, fmt.Errorf("会话服务器返回不匹配的玩家名：%q", payload.Name)
+	}
 	if len(payload.Properties) > maxSessionProperties {
 		return nil, fmt.Errorf("会话服务器返回过多属性：%d", len(payload.Properties))
 	}

@@ -212,7 +212,11 @@ func (c *GeneratedChunk) HeightmapY(x, z int, heightmap string) (int, bool) {
 	minY := c.MinY
 	blocks := c.blocks
 	for y := top; y >= minY; y-- {
-		id := blocks[(y-minY)*256+col]
+		idx := (y-minY)*256 + col
+		if idx < 0 || idx >= len(blocks) {
+			continue
+		}
+		id := blocks[idx]
 		if id == blockIDAir {
 			continue
 		}
@@ -254,6 +258,9 @@ func templateGravityHeight(world templateWorld, x, z int, heightmap string) (int
 func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror, mirrorZ bool, random, structureRandom *legacyRandom,
 	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
+	if chunk == nil || template == nil {
+		return
+	}
 	if world == nil {
 		world = chunk
 	}
@@ -483,6 +490,9 @@ func templateEntityPos(value any) ([3]float64, bool) {
 		case int64:
 			result[i] = float64(number)
 		default:
+			return [3]float64{}, false
+		}
+		if math.IsNaN(result[i]) || math.IsInf(result[i], 0) {
 			return [3]float64{}, false
 		}
 	}

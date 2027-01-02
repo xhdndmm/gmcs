@@ -19,6 +19,9 @@ func templateWaterSource(state SurfaceBlock) bool {
 }
 
 func updateTemplateWater(chunk *GeneratedChunk, world templateWorld, pending [][3]int, placedSources map[[3]int]bool) {
+	if chunk == nil || world == nil {
+		return
+	}
 	for len(pending) > 0 {
 		remaining := pending[:0]
 		for _, pos := range pending {
@@ -153,6 +156,9 @@ func templateConnects(state, neighbor SurfaceBlock, dir int) bool {
 }
 
 func templateStairShape(state SurfaceBlock, world templateWorld, x, y, z int) string {
+	if world == nil {
+		return "straight"
+	}
 	dir := templateFacing(state.Properties["facing"])
 	if dir < 0 {
 		return "straight"
@@ -179,7 +185,7 @@ func templateStairShape(state SurfaceBlock, world templateWorld, x, y, z int) st
 }
 
 func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z int) {
-	if !chunk.InRange(x, y, z) {
+	if chunk == nil || world == nil || !chunk.InRange(x, y, z) {
 		return
 	}
 	state := chunk.BlockAt(x, y, z)

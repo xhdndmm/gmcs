@@ -501,6 +501,9 @@ func netherCaveThickness(random *worldgenRandom) float32 {
 // carveCaveTunnel 对应原版 CaveWorldCarver.createTunnel。
 // 注意：隧道内部的随机流是 RandomSource.create(seed)，即 LegacyRandomSource。
 func (c *carvingContext) carveCaveTunnel(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, pitch float32, horizontal, vertical, yScale float64, length, start int, nether bool, skipFilter carveSkipFilter) {
+	if c == nil || c.chunk == nil || length < 2 {
+		return
+	}
 	random := newLegacyRandom(seed)
 	branchStep := random.nextIntBounded(length/2) + length/4
 	branch := random.nextIntBounded(6) == 0
@@ -581,6 +584,9 @@ func (c *carvingContext) carveCanyon(definition carverDefinition, sourceX, sourc
 }
 
 func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, x, y, z float64, thickness, yaw, verticalRotation float32, length int, yScale float32) {
+	if c == nil || c.chunk == nil || c.router == nil || c.router.setting.Height <= 0 || length <= 0 {
+		return
+	}
 	random := newLegacyRandom(seed)
 	// 原版 CanyonWorldCarver 的宽度因子数组长度是生成器高度
 	// （ChunkGenerator.getGenDepth() = noise_settings.height），
@@ -590,8 +596,9 @@ func (c *carvingContext) doCarveCanyon(definition carverDefinition, seed int64, 
 	}
 	widthFactors := c.canyonWidths[:c.router.setting.Height]
 	factor := float32(1)
+	widthSmoothness := definition.shape.widthSmoothness
 	for index := range widthFactors {
-		if index == 0 || random.nextIntBounded(definition.shape.widthSmoothness) == 0 {
+		if index == 0 || (widthSmoothness > 0 && random.nextIntBounded(widthSmoothness) == 0) {
 			factor = 1 + random.nextFloat()*random.nextFloat()
 		}
 		widthFactors[index] = factor * factor
@@ -645,6 +652,9 @@ func canyonTunnelRadii(definition carverDefinition, random *legacyRandom, radius
 }
 
 func canyonVerticalRadius(definition carverDefinition, random *legacyRandom, baseRadius float64, length, step float32) float64 {
+	if length == 0 {
+		return 0
+	}
 	// 原版 CanyonWorldCarver.updateVerticalRadius 使用 Mth.floor 的分段函数：
 	//   f = 1.0F - floor(0.5F - step / length) * 2.0F
 	// 因此 f 在隧道前半段为 1，后半段突然变为 3，而不是线性插值。
@@ -690,7 +700,16 @@ func (c *carvingContext) resolveReplaceables(definition carverDefinition, nether
 }
 
 func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radiusY, radiusZ float64, definition carverDefinition, nether bool, skipFilter carveSkipFilter) {
-	if radiusX <= 0 || radiusY <= 0 || radiusZ <= 0 {
+	if c == nil || c.chunk == nil || c.router == nil {
+		return
+	}
+	if radiusX <= 0 || radiusY <= 0 || radiusZ <= 0 ||
+		math.IsNaN(centerX) || math.IsInf(centerX, 0) ||
+		math.IsNaN(centerY) || math.IsInf(centerY, 0) ||
+		math.IsNaN(centerZ) || math.IsInf(centerZ, 0) ||
+		math.IsNaN(radiusX) || math.IsInf(radiusX, 0) ||
+		math.IsNaN(radiusY) || math.IsInf(radiusY, 0) ||
+		math.IsNaN(radiusZ) || math.IsInf(radiusZ, 0) {
 		return
 	}
 	// 注意：不能按“椭球中心到区块中心的距离”整体剔除。原版 carveEllipsoid
@@ -702,8 +721,8 @@ func (c *carvingContext) carveEllipsoid(centerX, centerY, centerZ, radiusX, radi
 	// 雕刻。这里必须用噪声设置高度（ChunkGenerator.getGenDepth()），不能
 	// 用区块高度：下界/末地区块是 256 高，但雕刻只覆盖 0..127。
 	setting := c.router.setting
-	minY := max(int(math.Floor(centerY-radiusY))-1, setting.MinY+1)
-	maxY := min(int(math.Floor(centerY+radiusY))+1, setting.MinY+setting.Height-1-7)
+	minY := max(int(math.Floor(centerY-radiusY))-1, max(setting.MinY+1, c.chunk.MinY))
+	maxY := min(int(math.Floor(centerY+radiusY))+1, min(setting.MinY+setting.Height-1-7, c.chunk.MinY+c.chunk.Height-1))
 	minZ := max(c.chunk.MinZ, int(math.Floor(centerZ-radiusZ))-1)
 	maxZ := min(c.chunk.MinZ+15, int(math.Floor(centerZ+radiusZ)))
 	if minX > maxX || minZ > maxZ || maxY <= minY {

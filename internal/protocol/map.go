@@ -80,7 +80,7 @@ func EncodeMapItemData(mapID int32, scale int8, locked bool, icons []MapIcon, pa
 			}
 		}
 	}
-	if patch == nil {
+	if patch == nil || patch.Columns == 0 || patch.Rows == 0 || len(patch.Colors) != int(patch.Columns)*int(patch.Rows) {
 		// 颜色补丁的 Optional 没有独立 present 布尔：首个 width 字节为 0
 		// 表示不存在（官方 fmw$c codec）。
 		return append(packet, 0)

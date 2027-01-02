@@ -33,6 +33,9 @@ func (s Stack) PotDecorations() [4]int32 {
 // SetPotDecorations 设置装饰罐四个面的图案物品 ID；全为 0 时移除组件。
 // 传入切片按 back、left、right、front 排列，最多读取四个值。
 func (s *Stack) SetPotDecorations(decorations []int32) {
+	if s == nil {
+		return
+	}
 	var values [4]int32
 	for i := 0; i < len(decorations) && i < len(values); i++ {
 		if decorations[i] > 0 {

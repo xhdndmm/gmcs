@@ -383,13 +383,25 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 				maxZ = max(maxZ, log.z)
 			}
 			radius := max(decorator.radius, 0)
+			if radius > 16 {
+				radius = 16
+			}
 			vertical := max(decorator.height, 0)
+			if vertical > 16 {
+				vertical = 16
+			}
 			tries := decorator.tries
 			if tries <= 0 {
 				tries = 128
 			}
+			if tries > 1024 {
+				tries = 1024
+			}
 			width := maxX - minX + 2*radius + 1
 			depth := maxZ - minZ + 2*radius + 1
+			if width <= 0 || depth <= 0 {
+				continue
+			}
 			for attempt := 0; attempt < tries; attempt++ {
 				// 原版 PlaceOnGroundDecorator：随机点 pos 是地面，
 				// target = pos.above() 必须是空气/可替换，pos 必须
@@ -430,8 +442,17 @@ func (r *Router) applyTreeDecorators(chunk *GeneratedChunk, world *featureWorld,
 			shuffleFeaturePositions(random, orderedLeaves)
 			excluded := make(map[[3]int]struct{})
 			radiusXZ := max(decorator.exclusionRadiusXZ, 0)
+			if radiusXZ > 8 {
+				radiusXZ = 8
+			}
 			radiusY := max(decorator.exclusionRadiusY, 0)
+			if radiusY > 8 {
+				radiusY = 8
+			}
 			requiredEmpty := max(decorator.requiredEmptyBlocks, 0)
+			if requiredEmpty > 16 {
+				requiredEmpty = 16
+			}
 			for _, leaf := range orderedLeaves {
 				direction := decorator.directions[random.nextIntBounded(len(decorator.directions))]
 				dx, dy, dz := 0, 0, 0

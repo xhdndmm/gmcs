@@ -4,7 +4,10 @@
 
 package registry
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // 原版 1.21.11 方块碰撞形状精确覆盖。
 //
@@ -20,6 +23,9 @@ func registerExactShape(boxes []ShapeBox) uint16 {
 	key := shapeBoxesKey(boxes)
 	if id, ok := exactShapeIDs[key]; ok {
 		return id
+	}
+	if len(blockShapeSpans) >= math.MaxUint16 || len(blockShapeBoxes)+len(boxes) > math.MaxUint16 {
+		return 0
 	}
 	id := uint16(len(blockShapeSpans))
 	start := len(blockShapeBoxes)
@@ -57,6 +63,9 @@ func init() {
 	exactShapeIDs = make(map[string]uint16, 64)
 	// 复用来避免把生成表里的既有形状重复追加：先登记现有形状。
 	for id, span := range blockShapeSpans {
+		if span[0] > span[1] || int(span[1]) > len(blockShapeBoxes) {
+			continue
+		}
 		key := shapeBoxesKey(blockShapeBoxes[span[0]:span[1]])
 		if _, exists := exactShapeIDs[key]; !exists {
 			exactShapeIDs[key] = uint16(id)

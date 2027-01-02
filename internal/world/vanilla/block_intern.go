@@ -259,10 +259,21 @@ func internBlockSlowExact(b SurfaceBlock, h uint64) uint16 {
 }
 
 func blockEntryByID(id uint16) internedBlock {
-	return blockInternSnap.Load().entries[id]
+	snap := blockInternSnap.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return internedBlock{block: SurfaceBlock{Name: "minecraft:air"}, isAir: true}
+	}
+	if int(id) >= len(snap.entries) {
+		return snap.entries[blockIDAir]
+	}
+	return snap.entries[id]
 }
 
 // SurfaceBlockByID 根据内部方块状态 ID 返回对应的 SurfaceBlock（供接线层做 ID→状态缓存）。
 func SurfaceBlockByID(id uint16) SurfaceBlock {
-	return blockInternSnap.Load().entries[id].block
+	snap := blockInternSnap.Load()
+	if snap == nil || int(id) >= len(snap.entries) {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	return snap.entries[id].block
 }

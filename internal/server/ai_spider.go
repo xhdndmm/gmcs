@@ -41,6 +41,16 @@ func (s *Server) spiderClimbStep(w *world.World, m *mob) bool {
 	if w == nil || m == nil || m.Dead || !spiderClimbKind(m.Kind) {
 		return false
 	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) || !isFiniteFloat32(m.Yaw) {
+		return false
+	}
+	nextY := math.Round((m.Y+spiderClimbSpeed)*1_000_000) / 1_000_000
+	if _, ok := world.SectionIndex(int(math.Floor(m.Y))); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(int(math.Floor(nextY))); !ok {
+		return false
+	}
 	// 水中走游泳/漂浮分支，不触发 onClimbable 的攀爬加速。
 	if mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
 		return false
@@ -58,6 +68,6 @@ func (s *Server) spiderClimbStep(w *world.World, m *mob) bool {
 	}
 	// 量化到 1e-6 格：0.2 不是二进制精确值，多次累加会让墙顶判定出现
 	// 浮点漂移（可能多爬一格）；量化后整数起点的攀爬高度稳定落在格边界。
-	m.Y = math.Round((m.Y+spiderClimbSpeed)*1_000_000) / 1_000_000
+	m.Y = nextY
 	return true
 }

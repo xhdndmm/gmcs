@@ -50,12 +50,15 @@ func (g *goalPiglinCore) Start(ctx *aiContext)      { g.step(ctx) }
 func (g *goalPiglinCore) Tick(ctx *aiContext)       { g.step(ctx) }
 
 func (g *goalPiglinCore) step(ctx *aiContext) {
-	if !passiveStepGuard(ctx) {
+	if !passiveStepGuard(ctx) || ctx.s == nil {
 		return
 	}
 	ensureNeutralTargets(ctx)
 	neutralSetTargetName(ctx)
 	m := ctx.m
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return
+	}
 	// 1. 端详金锭期间（未发怒）暂停追击与游荡，专注以物易物。
 	if m.Kind == mobPiglin && !m.Baby && m.PiglinBarterTicks > 0 && !m.Angry {
 		passiveResetDoor(ctx)
@@ -94,8 +97,15 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 		return
 	}
 	attemptedMove, moved := false, false
-	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+	if ctx.playerTarget != nil && !ctx.playerTarget.isDead() &&
+		isFiniteFloat64(ctx.playerTargetDistance) && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			passiveResetDoor(ctx)
+			attemptedMove, moved = passiveDefaultStep(ctx)
+			passiveTail(ctx, attemptedMove, moved)
+			return
+		}
 		// 3. 持长矛猪灵/僵尸猪灵按长矛冲锋 AI 靠近并按长矛攻击距离与冷却攻击。
 		mainHand := m.Equipment[protocol.EquipmentMainHand]
 		if (m.Kind == mobPiglin || m.Kind == mobZombifiedPiglin) && !m.Baby &&
@@ -107,7 +117,9 @@ func (g *goalPiglinCore) step(ctx *aiContext) {
 		if m.Kind == mobPiglin && !m.Baby && !mainHand.IsEmpty() && mainHand.ItemID == piglinCrossbowItemID() &&
 			ctx.playerTargetDistance <= piglinCrossbowRange &&
 			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz) {
-			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+			if yaw := float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi); isFiniteFloat32(yaw) {
+				m.Yaw = yaw
+			}
 			if m.ShootCooldown > 0 {
 				m.ShootCooldown--
 			}

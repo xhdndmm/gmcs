@@ -1451,6 +1451,9 @@ func (r *Router) placeFossilInWorld(chunk *GeneratedChunk, world *featureWorld, 
 	if err != nil {
 		return
 	}
+	if len(configuration.fossilStructures) == 0 {
+		return
+	}
 	rotation := templateRotation(random.nextIntBounded(4))
 	index := random.nextIntBounded(len(configuration.fossilStructures))
 	template, err := data.ParsedTemplate(configuration.fossilStructures[index])
@@ -1889,8 +1892,20 @@ func (r *Router) placeDiskInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 		world = r.newFeatureWorld(chunk)
 	}
 	radius := configuration.radius.sample(random)
-	top := y + configuration.halfHeight
-	bottom := y - configuration.halfHeight - 1
+	if radius < 0 {
+		return
+	}
+	if radius > 32 {
+		radius = 32
+	}
+	halfHeight := configuration.halfHeight
+	if halfHeight < 0 {
+		halfHeight = 0
+	} else if halfHeight > 32 {
+		halfHeight = 32
+	}
+	top := y + halfHeight
+	bottom := y - halfHeight - 1
 	for dx := -radius; dx <= radius; dx++ {
 		for dz := -radius; dz <= radius; dz++ {
 			if dx*dx+dz*dz > radius*radius {
@@ -1959,6 +1974,15 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 	}
 	radiusX := configuration.radius.sample(random) + 1
 	radiusZ := configuration.radius.sample(random) + 1
+	if radiusX <= 0 || radiusZ <= 0 {
+		return
+	}
+	if radiusX > 32 {
+		radiusX = 32
+	}
+	if radiusZ > 32 {
+		radiusZ = 32
+	}
 	// CaveSurface 的 direction：floor=DOWN、ceiling=UP（原版 fei）。
 	direction := -1
 	if configuration.surface == "ceiling" {

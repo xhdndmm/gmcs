@@ -172,6 +172,9 @@ func (s *Server) serverCommands(player *session) []protocol.CommandDef {
 
 // canUseCommand 报告玩家是否可以使用该命令（等级或权限节点任一满足）。
 func (s *Server) canUseCommand(player *session, command commandSpec) bool {
+	if s == nil || player == nil {
+		return false
+	}
 	// 服务器自身的函数执行来源（#minecraft:load / tick 与 /schedule）
 	// 与原版控制台一样不受玩家权限限制。
 	if player.system {
@@ -205,13 +208,15 @@ func (s *Server) hasNode(name, node string) bool {
 	return false
 }
 
-// nodeMatches 报告授权节点 granted 是否覆盖目标节点 node。
+// nodeMatches 报告授权节点 granted 是否覆盖目标节点 node（大小写不敏感）。
 func nodeMatches(granted, node string) bool {
-	if granted == "*" || granted == node {
+	g := strings.ToLower(granted)
+	n := strings.ToLower(node)
+	if g == "*" || g == n {
 		return true
 	}
-	if prefix, ok := strings.CutSuffix(granted, "*"); ok {
-		return strings.HasPrefix(node, prefix)
+	if prefix, ok := strings.CutSuffix(g, "*"); ok {
+		return strings.HasPrefix(n, prefix)
 	}
 	return false
 }
@@ -285,6 +290,9 @@ func rawCommandArgument(commandLine string) string {
 // 命令来源（位置/朝向/维度）与 actor（默认操作对象）。
 // executor 用于权限、审计和命令树过滤；actor 是命令默认作用对象。
 func (s *Server) handleCommandWithSource(executor, player *session, source commandSource, commandLine string) {
+	if s == nil || executor == nil || player == nil {
+		return
+	}
 	fields, err := splitCommandTokens(commandLine)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
@@ -549,7 +557,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 			return
 		}
 		reason := strings.Join(fields[1:], " ")
-		callerLevel := s.callerOpLevel(player)
+		callerLevel := s.callerOpLevel(executor)
 		for _, victim := range victims {
 			if s.opLevel(victim.name) > callerLevel {
 				player.tryWrite(protocol.EncodeSystemChat("权限不足：不能踢出高于自身等级的管理员 " + victim.name))
@@ -561,13 +569,13 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 				message += ": " + reason
 			}
 			victim.kickWithMessage(message)
-			broadcast := victim.name + " was kicked by " + player.name
+			broadcast := victim.name + " was kicked by " + executor.name
 			if reason != "" {
 				broadcast += ": " + reason
 			}
 			s.broadcastPacket(protocol.EncodeSystemChat(broadcast))
-			slog.Info("player kicked", "name", victim.name, "by", player.name, "reason", reason)
-			s.auditLog("kick", "player", victim.name, "by", player.name, "reason", reason)
+			slog.Info("player kicked", "name", victim.name, "by", executor.name, "reason", reason)
+			s.auditLog("kick", "player", victim.name, "by", executor.name, "reason", reason)
 		}
 	}
 }

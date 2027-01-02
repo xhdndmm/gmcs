@@ -1774,7 +1774,7 @@ func loomResultSlotClick(backing slotBacking, click protocol.ContainerClick) boo
 // handleContainerClick 处理窗口点击（Container Click 包）。
 // 由会话读循环调用。
 func (s *Server) handleContainerClick(player *session, click protocol.ContainerClick) {
-	if player.dead.Load() {
+	if player.dead.Load() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	var (
@@ -1787,16 +1787,31 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		backing = craftSlotBacking{player: player, state: player.invCraftState(), windowZero: true}
 		windowID = protocol.PlayerInventoryWindowID
 	case player.getOpenCraft() != nil && click.WindowID == player.windowID:
-		backing = craftSlotBacking{player: player, state: player.getOpenCraft()}
+		state := player.getOpenCraft()
+		if !s.craftStillValid(player, state) {
+			s.closeCrafting(player, true)
+			return
+		}
+		backing = craftSlotBacking{player: player, state: state}
 		windowID = player.windowID
 	case player.getOpenEnder() && click.WindowID == player.windowID:
 		backing = enderSlotBacking{player: player}
 		windowID = player.windowID
 	case player.getStonecutter() != nil && click.WindowID == player.windowID:
-		backing = stonecutterSlotBacking{player: player, state: player.getStonecutter()}
+		state := player.getStonecutter()
+		if !s.stonecutterStillValid(player, state) {
+			s.closeStonecutter(player, true)
+			return
+		}
+		backing = stonecutterSlotBacking{player: player, state: state}
 		windowID = player.windowID
 	case player.getSmithing() != nil && click.WindowID == player.windowID:
-		backing = smithingSlotBacking{player: player, state: player.getSmithing()}
+		state := player.getSmithing()
+		if !s.smithingStillValid(player, state) {
+			s.closeSmithing(player, true)
+			return
+		}
+		backing = smithingSlotBacking{player: player, state: state}
 		windowID = player.windowID
 	case player.getAnvil() != nil && click.WindowID == player.windowID:
 		state := player.getAnvil()
@@ -1864,10 +1879,15 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			s.closeContainer(player, true)
 			return
 		}
+		if container.merchant != nil && !s.merchantStillValid(player, container.merchant) {
+			s.closeContainer(player, true)
+			return
+		}
 		// 箱子船/箱子矿车/箱子驴没有方块；窗口只要求实体仍存在。方块容器
-		// 继续做距离校验。
+		// 继续做维度与距离校验。
 		if container.vehicle == nil && container.mob == nil && container.merchant == nil &&
-			!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
+			(player.dimensionID() != container.dim ||
+				!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2])) {
 			s.closeContainer(player, true)
 			return
 		}

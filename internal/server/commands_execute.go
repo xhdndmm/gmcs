@@ -150,7 +150,9 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if idx > 0 {
 					conditionTokens = tokens[i : i+consumed]
 				}
-				matched, used, err := s.parseExecuteCondition(ctx.actor, ctx.source, conditionTokens, negate)
+				condSource := ctx.source
+				condSource.executeDepth = source.executeDepth + 1
+				matched, used, err := s.parseExecuteConditionWithExecutor(executor, ctx.actor, condSource, conditionTokens, negate)
 				if err != nil {
 					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 					return

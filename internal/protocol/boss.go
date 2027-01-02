@@ -4,6 +4,8 @@
 
 package protocol
 
+import "math"
+
 // Boss Event（1.21.11 clientbound 0x09）编码。
 //
 // 字段（官方 ClientboundBossEventPacket）：
@@ -152,7 +154,7 @@ func EncodeBossBarProperties(uuid [16]byte, flags uint8) []byte {
 }
 
 func clampBossBarHealth(value float32) float32 {
-	if value < 0 {
+	if math.IsNaN(float64(value)) || value < 0 {
 		return 0
 	}
 	if value > 1 {

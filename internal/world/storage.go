@@ -596,6 +596,9 @@ func saveRegionSlots(path string, slots []regionSlotPayload) error {
 			return fmt.Errorf("区域文件 %s 槽位 %d 的区块负载过大（压缩后 %d 字节）", path, slot, len(slots[i].payload))
 		}
 		totalWriteBytes += sectorCount * sectorSize
+		if int64(totalWriteBytes) > maxRegionJournalSize {
+			return fmt.Errorf("区域文件 %s 待写入数据过大（超过日志上限 %d 字节）", path, maxRegionJournalSize)
+		}
 	}
 	sortRegionSlots(slots)
 

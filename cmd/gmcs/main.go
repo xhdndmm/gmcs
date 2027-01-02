@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -86,7 +87,13 @@ func run() error {
 	memoryMode, memoryLimitMiB := resolveMemoryMode(cfg, freeBytes, memoryDetected)
 	world.SetPerformanceLevel(performanceLevelForMode(memoryMode))
 	if memoryLimitMiB > 0 && os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(int64(memoryLimitMiB) << 20)
+		limitBytes := int64(memoryLimitMiB)
+		if limitBytes > math.MaxInt64>>20 {
+			limitBytes = math.MaxInt64
+		} else {
+			limitBytes <<= 20
+		}
+		debug.SetMemoryLimit(limitBytes)
 		slog.Info("memory mode enabled", "mode", memoryMode, "free_mib", freeBytes>>20,
 			"detected", memoryDetected, "limit_mib", memoryLimitMiB,
 			"performance_level", world.CurrentPerformanceLevel(),

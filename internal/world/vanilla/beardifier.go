@@ -34,10 +34,30 @@ func (b beardBox) contains(x, y, z int) bool {
 		z >= b.MinZ && z <= b.MaxZ
 }
 
+func satAddInt(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
+}
+
+func satSubInt(a, b int) int {
+	if b > 0 && a < math.MinInt+b {
+		return math.MinInt
+	}
+	if b < 0 && a > math.MaxInt+b {
+		return math.MaxInt
+	}
+	return a - b
+}
+
 func (b beardBox) expand(amount int) beardBox {
 	return beardBox{
-		MinX: b.MinX - amount, MinY: b.MinY - amount, MinZ: b.MinZ - amount,
-		MaxX: b.MaxX + amount, MaxY: b.MaxY + amount, MaxZ: b.MaxZ + amount,
+		MinX: satSubInt(b.MinX, amount), MinY: satSubInt(b.MinY, amount), MinZ: satSubInt(b.MinZ, amount),
+		MaxX: satAddInt(b.MaxX, amount), MaxY: satAddInt(b.MaxY, amount), MaxZ: satAddInt(b.MaxZ, amount),
 	}
 }
 
@@ -261,6 +281,9 @@ func beardKernelInRange(v int) bool {
 // invSqrtApprox 精确复刻 Mth.invsqrt(double)：位级初始猜测 + 一次牛顿迭代。
 // Beardifier 的核函数使用该近似，而不是 math.Sqrt 的倒数。
 func invSqrtApprox(value float64) float64 {
+	if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	half := 0.5 * value
 	bits := math.Float64bits(value)
 	bits = 6910469410427058090 - (bits >> 1)

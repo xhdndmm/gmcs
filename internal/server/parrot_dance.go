@@ -16,5 +16,9 @@ package server
 // parrotDancing 报告鹦鹉是否正在跳舞：周围 mobDanceMusicRadius 格内有正在播放的
 // 唱片机（has_record=true）。服务端只用它判断跳舞条件，不下发任何元数据。
 func (s *Server) parrotDancing(m *mob) bool {
+	if s == nil || m == nil || m.Dead ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return false
+	}
 	return s.jukeboxPlayingNear(m.Dim, m.X, m.Y, m.Z, mobDanceMusicRadius)
 }

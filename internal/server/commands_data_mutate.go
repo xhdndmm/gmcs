@@ -181,6 +181,10 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
 		return true
 	}
+	if !w.ChunkLoaded(x>>4, z>>4) {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+		return true
+	}
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("读取方块实体失败：" + err.Error()))
@@ -503,6 +507,9 @@ func (s *Server) commandDataModifySource(player *session, source commandSource, 
 		w := s.worldFor(source.dim)
 		if w == nil {
 			return "", fmt.Errorf("目标维度不可用。")
+		}
+		if !w.ChunkLoaded(x>>4, z>>4) {
+			return "", fmt.Errorf("目标区块未加载。")
 		}
 		entity, err := w.BlockEntityAt(x, y, z)
 		if err != nil {
@@ -1332,6 +1339,11 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		if err != nil || parsed < 0 {
 			return fmt.Errorf("items 数量无效：%s", value)
 		}
+		if limit := registry.MaxStackSize(entity.Items[index].ItemID); limit > 0 && parsed > limit {
+			parsed = limit
+		} else if limit <= 0 && parsed > 64 {
+			parsed = 64
+		}
 		entity.Items[index].Count = parsed
 	case "id":
 		_, name, ok := resolveItemName(r1101TrimQuotesASCII(value))
@@ -1343,6 +1355,11 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 			return fmt.Errorf("items 物品无效：%s", value)
 		}
 		entity.Items[index].ItemID = id
+		if limit := registry.MaxStackSize(id); limit > 0 && entity.Items[index].Count > limit {
+			entity.Items[index].Count = limit
+		} else if limit <= 0 && entity.Items[index].Count > 64 {
+			entity.Items[index].Count = 64
+		}
 	case "damage":
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 {
@@ -1379,7 +1396,11 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		entity.Items[index] = containerItemFromStack(stack)
 	case "slot":
 		parsed, err := parseCommandInt32(value)
-		if err != nil || parsed < 0 || parsed > 255 {
+		capacity := blockEntityItemCapacity(entity)
+		if capacity <= 0 || capacity > maxCommandContainerSlots {
+			capacity = maxCommandContainerSlots
+		}
+		if err != nil || parsed < 0 || int(parsed) >= capacity {
 			return fmt.Errorf("items 槽位无效：%s", value)
 		}
 		moveBlockEntityItem(entity, index, int(parsed))
@@ -1645,6 +1666,13 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
+		limit := stack.MaxStack()
+		if limit <= 0 {
+			limit = 64
+		}
+		if stack.Count > limit {
+			stack.Count = limit
+		}
 		if rawComponents, ok := snbtField(fields, "components"); ok {
 			applySNBTItemComponents(&stack, rawComponents)
 		}
@@ -1849,11 +1877,15 @@ func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value,
 		if err != nil {
 			return err
 		}
+		f32 := float32(number)
+		if math.IsNaN(float64(f32)) || math.IsInf(float64(f32), 0) {
+			return fmt.Errorf("Rotation 数值超出范围：%s", value)
+		}
 		yaw, pitch := entity.yaw, entity.pitch
 		if index == 0 {
-			yaw = float32(number)
+			yaw = f32
 		} else {
-			pitch = float32(number)
+			pitch = f32
 		}
 		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, yaw, pitch)
 	case "inventory":
@@ -2039,6 +2071,11 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 			return fmt.Errorf("Inventory 物品无效：%s", value)
 		}
 		stack.ItemID = id
+		if limit := stack.MaxStack(); limit > 0 && stack.Count > limit {
+			stack.Count = limit
+		} else if limit <= 0 && stack.Count > 64 {
+			stack.Count = 64
+		}
 		s.setCommandInventorySlot(player, slot, stack)
 	case "slot":
 		parsed, err := parseCommandInt32(value)
@@ -2413,9 +2450,15 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		}
 		entity.player.stateMu.Lock()
 		if strings.EqualFold(key, "foodlevel") {
-			entity.player.food = min(max(int32(number), 0), maxPlayerFood)
+			clamped := min(max(number, 0), float64(maxPlayerFood))
+			entity.player.food = int32(clamped)
 		} else {
-			entity.player.saturation = max(0, float32(number))
+			sat := float32(number)
+			if math.IsNaN(float64(sat)) || math.IsInf(float64(sat), 0) {
+				entity.player.stateMu.Unlock()
+				return fmt.Errorf("%s 数值超出范围：%s", key, value)
+			}
+			entity.player.saturation = max(0, sat)
 		}
 		h, f, sat := entity.player.health, entity.player.food, entity.player.saturation
 		entity.player.stateMu.Unlock()
@@ -2432,7 +2475,12 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		if err != nil {
 			return err
 		}
-		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, float32(values[0]), float32(values[1]))
+		yaw, pitch := float32(values[0]), float32(values[1])
+		if math.IsNaN(float64(yaw)) || math.IsInf(float64(yaw), 0) ||
+			math.IsNaN(float64(pitch)) || math.IsInf(float64(pitch), 0) {
+			return fmt.Errorf("Rotation 数值超出范围：%s", value)
+		}
+		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, yaw, pitch)
 	}
 	if strings.Contains(key, ".") || strings.Contains(key, "[") {
 		return s.setCommandEntityNestedPath(entity, key, value, action, insertIndex)
@@ -2700,10 +2748,10 @@ func parseMobEquipmentStack(value string) (item.Stack, error) {
 			stack.Damage = parsed
 		}
 	}
-	if rawCount, ok := snbtField(fields, "Count"); ok {
-		if parsed, err := parseCommandInt(rawCount); err == nil && parsed > 0 {
-			stack.Count = int32(parsed)
-		}
+	if limit := registry.MaxStackSize(stack.ItemID); limit > 0 && stack.Count > limit {
+		stack.Count = limit
+	} else if limit <= 0 && stack.Count > 64 {
+		stack.Count = 64
 	}
 	return stack, nil
 }
@@ -3110,7 +3158,13 @@ func parseArmorStandPoseRotation(value string) ([3]float32, error) {
 	if err != nil {
 		return [3]float32{}, err
 	}
-	return [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}, nil
+	rot := [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}
+	for _, v := range rot {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return [3]float32{}, fmt.Errorf("Pose 数值超出范围：%s", value)
+		}
+	}
+	return rot, nil
 }
 
 // parseArmorStandPoseUpdates 解析 Pose 复合值；只返回显式出现的分量。

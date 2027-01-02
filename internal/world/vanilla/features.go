@@ -293,6 +293,9 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 		for _, entry := range p.entries {
 			total += entry.weight
 		}
+		if total <= 0 {
+			return state
+		}
 		value := random.nextIntBounded(total)
 		state = p.entries[len(p.entries)-1].state
 		for _, entry := range p.entries {
@@ -510,7 +513,11 @@ func (p intProvider) sampleWith(nextInt func(int) int, random *legacyRandom) int
 	case "constant":
 		return p.constant
 	case "minecraft:uniform":
-		return p.minimum + nextInt(p.maximum-p.minimum+1)
+		span := p.maximum - p.minimum + 1
+		if span <= 0 {
+			return p.minimum
+		}
+		return p.minimum + nextInt(span)
 	case "minecraft:weighted_list":
 		total := 0
 		for _, entry := range p.entries {
@@ -543,15 +550,30 @@ func (p intProvider) sampleWith(nextInt func(int) int, random *legacyRandom) int
 		}
 		return value
 	case "minecraft:biased_to_bottom":
-		value := p.minimum + nextInt(nextInt(p.maximum-p.minimum+1)+1)
+		span := p.maximum - p.minimum + 1
+		if span <= 0 {
+			return p.minimum
+		}
+		value := p.minimum + nextInt(nextInt(span)+1)
 		return value
 	case "minecraft:very_biased_to_bottom":
 		if p.maximum-p.minimum-p.inner+1 <= 0 {
 			return p.minimum
 		}
-		upper := p.minimum + p.inner + nextInt(p.maximum-(p.minimum+p.inner)+1)
+		upperSpan := p.maximum - (p.minimum + p.inner) + 1
+		if upperSpan <= 0 {
+			return p.minimum
+		}
+		upper := p.minimum + p.inner + nextInt(upperSpan)
+		if upper-p.minimum <= 0 {
+			return p.minimum
+		}
 		lower := p.minimum + nextInt(upper-p.minimum)
-		return p.minimum + nextInt(lower-1+p.inner-p.minimum+1)
+		finalSpan := lower - 1 + p.inner - p.minimum + 1
+		if finalSpan <= 0 {
+			return p.minimum
+		}
+		return p.minimum + nextInt(finalSpan)
 	case "minecraft:clamped_normal":
 		if random == nil {
 			return p.maximum

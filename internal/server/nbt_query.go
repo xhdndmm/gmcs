@@ -158,6 +158,9 @@ func blockEntityToNBT(x, y, z int, entity world.BlockEntity) mcnbt.Compound {
 // queryBlockNBTAt 在已加载区块中查询方块实体 NBT；区块未加载或无方块实体
 // 时返回 nil（不触发磁盘加载或区块生成）。
 func (s *Server) queryBlockNBTAt(dim world.Dimension, x, y, z int) mcnbt.Compound {
+	if s == nil {
+		return nil
+	}
 	if _, ok := world.SectionIndex(y); !ok {
 		return nil
 	}
@@ -179,6 +182,9 @@ func (s *Server) queryBlockNBTAt(dim world.Dimension, x, y, z int) mcnbt.Compoun
 // queryEntityNBTByID 在指定维度按实体 ID 查询网络 NBT 复合标签；未找到时
 // 返回 nil。为保持锁序安全，不在持有 entityMu 时读取记分板/标签锁。
 func (s *Server) queryEntityNBTByID(dim world.Dimension, entityID int32) mcnbt.Compound {
+	if s == nil {
+		return nil
+	}
 	var root mcnbt.Compound
 	var entityUUID [16]byte
 

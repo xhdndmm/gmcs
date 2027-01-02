@@ -15,7 +15,7 @@ func (r *Router) BeardifierForChunk(chunk *GeneratedChunk, biomes *BiomeSource) 
 }
 
 func (r *Router) beardifierForCoords(chunkX, chunkZ int, biomes *BiomeSource) *Beardifier {
-	if !r.structuresEnabled {
+	if r == nil || !r.structuresEnabled {
 		return nil
 	}
 	runtime, err := loadStructureRuntime()

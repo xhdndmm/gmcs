@@ -21,6 +21,9 @@ type endCityLayout struct {
 }
 
 func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router *Router) *structureStart {
+	if r == nil {
+		return nil
+	}
 	random := newLegacyRandom(0)
 	random.setLargeFeatureSeed(seed, originX, originZ)
 	rotation := templateRotation(random.nextIntBounded(4))
@@ -51,6 +54,9 @@ func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router
 }
 
 func placeEndCityMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, rotation templateRotation, random *legacyRandom) {
+	if chunk == nil {
+		return
+	}
 	mode, _ := nbtStringValue(data["mode"])
 	if mode != "DATA" && mode != "data" {
 		return
@@ -99,7 +105,7 @@ func (g *endCityLayout) add(pieces *[]endCityPiece, parent endCityPiece, name st
 type endCityBranch func(*[]endCityPiece, endCityPiece, int, [3]int) bool
 
 func (g *endCityLayout) recursive(pieces *[]endCityPiece, parent endCityPiece, depth int, offset [3]int, build endCityBranch) bool {
-	if depth > 8 || g.failed {
+	if pieces == nil || depth > 8 || g.failed {
 		return false
 	}
 	var nextBuf [8]endCityPiece

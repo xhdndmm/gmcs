@@ -45,6 +45,9 @@ func isOperatorBlockEntityType(typeID int32) bool {
 }
 
 func (s *Server) applyPlacedBlockEntityData(player *session, w *world.World, dim world.Dimension, pos [3]int, stack item.Stack) {
+	if s == nil || w == nil {
+		return
+	}
 	typeID, nbtPayload, present, ok := stack.BlockEntityData()
 	if !present || !ok || len(nbtPayload) == 0 {
 		return
@@ -56,8 +59,9 @@ func (s *Server) applyPlacedBlockEntityData(player *session, w *world.World, dim
 	if entity.TypeID != 0 && entity.TypeID != typeID {
 		return
 	}
+	isOpCreative := player != nil && (player.system || (s.opLevel(player.name) >= 2 && player.gameModeID() == uint8(config.GameModeCreative)))
 	if isCommandBlockState(w.BlockAt(pos[0], pos[1], pos[2])) || isOperatorBlockEntityType(typeID) {
-		if player == nil || (!player.system && (s.opLevel(player.name) < 2 || player.gameModeID() != uint8(config.GameModeCreative))) {
+		if !isOpCreative {
 			return
 		}
 	}
@@ -81,7 +85,7 @@ func (s *Server) applyPlacedBlockEntityData(player *session, w *world.World, dim
 		return
 	}
 	entity.TypeID = typeID
-	applyBlockEntityNBTFields(&entity, root)
+	applyBlockEntityNBTFieldsWithPrivilege(&entity, root, isOpCreative)
 	if !entity.Empty() {
 		_ = w.SetBlockEntity(pos[0], pos[1], pos[2], entity)
 	}
@@ -220,7 +224,19 @@ func nbtContainerItem(value any) (world.ContainerItem, int, bool) {
 	return containerItemFromStack(stack), slot, true
 }
 
+const (
+	maxBlockEntityStoredNameLen    = 0xFFFF
+	maxBlockEntityStoredCommandLen = 32767
+)
+
 func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
+	applyBlockEntityNBTFieldsWithPrivilege(entity, root, true)
+}
+
+func applyBlockEntityNBTFieldsWithPrivilege(entity *world.BlockEntity, root mcnbt.Compound, allowPrivileged bool) {
+	if entity == nil || root == nil {
+		return
+	}
 	if raw, ok := root["Items"]; ok {
 		if list, ok := nbtListValue(raw); ok {
 			items := make([]world.ContainerItem, 0, min(len(list), 256))
@@ -259,34 +275,36 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 			entity.Items[0] = stack
 		}
 	}
-	if raw, ok := root["LootTable"]; ok {
-		if value, ok := nbtStringValue(raw); ok {
-			entity.LootTable = value
+	if allowPrivileged {
+		if raw, ok := root["LootTable"]; ok {
+			if value, ok := nbtStringValue(raw); ok && len(value) <= maxBlockEntityStoredNameLen {
+				entity.LootTable = value
+			}
 		}
-	}
-	if raw, ok := root["Command"]; ok {
-		if value, ok := nbtStringValue(raw); ok {
-			entity.Command = value
+		if raw, ok := root["Command"]; ok {
+			if value, ok := nbtStringValue(raw); ok && len(value) <= maxBlockEntityStoredCommandLen {
+				entity.Command = value
+			}
 		}
-	}
-	if raw, ok := root["SuccessCount"]; ok {
-		if value, ok := nbtIntValue(raw); ok {
-			entity.SuccessCount = value
+		if raw, ok := root["SuccessCount"]; ok {
+			if value, ok := nbtIntValue(raw); ok {
+				entity.SuccessCount = value
+			}
 		}
-	}
-	if raw, ok := root["TrackOutput"]; ok {
-		if value, ok := nbtBoolValue(raw); ok {
-			entity.TrackOutput = value
+		if raw, ok := root["TrackOutput"]; ok {
+			if value, ok := nbtBoolValue(raw); ok {
+				entity.TrackOutput = value
+			}
 		}
-	}
-	if raw, ok := root["powered"]; ok {
-		if value, ok := nbtBoolValue(raw); ok {
-			entity.CommandBlockPowered = value
+		if raw, ok := root["powered"]; ok {
+			if value, ok := nbtBoolValue(raw); ok {
+				entity.CommandBlockPowered = value
+			}
 		}
-	}
-	if raw, ok := root["auto"]; ok {
-		if value, ok := nbtBoolValue(raw); ok {
-			entity.CommandBlockAuto = value
+		if raw, ok := root["auto"]; ok {
+			if value, ok := nbtBoolValue(raw); ok {
+				entity.CommandBlockAuto = value
+			}
 		}
 	}
 	if raw, ok := root["Page"]; ok {
@@ -327,14 +345,22 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 	if raw, ok := root["CookingTimes"]; ok {
 		if values, ok := nbtIntListValue(raw); ok {
 			var target [4]int32
-			copy(target[:], values)
+			for i := 0; i < len(values) && i < len(target); i++ {
+				if values[i] >= 0 {
+					target[i] = values[i]
+				}
+			}
 			entity.CampfireCookProgress = target
 		}
 	}
 	if raw, ok := root["CookingTotalTimes"]; ok {
 		if values, ok := nbtIntListValue(raw); ok {
 			var target [4]int32
-			copy(target[:], values)
+			for i := 0; i < len(values) && i < len(target); i++ {
+				if values[i] >= 0 {
+					target[i] = values[i]
+				}
+			}
 			entity.CampfireCookTotal = target
 		}
 	}
@@ -348,7 +374,7 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 			entity.ProfileName = ""
 			entity.ProfileUUID = [16]byte{}
 			entity.ProfileProperties = nil
-			if name, ok := nbtStringValue(compound["name"]); ok {
+			if name, ok := nbtStringValue(compound["name"]); ok && len(name) <= maxBlockEntityStoredNameLen {
 				entity.ProfileName = name
 			}
 			if uuidArray, ok := compound["id"].([]int32); ok && len(uuidArray) == 4 {
@@ -370,13 +396,13 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 						continue
 					}
 					prop := world.BlockEntityProfileProperty{}
-					if value, ok := nbtStringValue(propCompound["name"]); ok {
+					if value, ok := nbtStringValue(propCompound["name"]); ok && len(value) <= maxBlockEntityStoredNameLen {
 						prop.Name = value
 					}
-					if value, ok := nbtStringValue(propCompound["value"]); ok {
+					if value, ok := nbtStringValue(propCompound["value"]); ok && len(value) <= maxBlockEntityStoredNameLen {
 						prop.Value = value
 					}
-					if value, ok := nbtStringValue(propCompound["signature"]); ok {
+					if value, ok := nbtStringValue(propCompound["signature"]); ok && len(value) <= maxBlockEntityStoredNameLen {
 						prop.Signature = value
 					}
 					if prop.Name != "" && prop.Value != "" {
@@ -448,7 +474,10 @@ func applyBlockEntityNBTFields(entity *world.BlockEntity, root mcnbt.Compound) {
 		var lines [4]string
 		for i := 0; i < len(messages) && i < len(lines); i++ {
 			if line, ok := nbtStringValue(messages[i]); ok {
-				lines[i] = parseSNBTItemText(line)
+				parsed := parseSNBTItemText(line)
+				if len(parsed) <= maxBlockEntityStoredNameLen {
+					lines[i] = parsed
+				}
 			}
 		}
 		*target = lines

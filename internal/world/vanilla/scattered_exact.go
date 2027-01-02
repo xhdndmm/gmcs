@@ -501,7 +501,7 @@ func scatteredAverageGroundHeight(chunk *GeneratedChunk, box fortBox, offset int
 
 func placeScatteredPiece(chunk *GeneratedChunk, piece structurePiece, random *legacyRandom) {
 	data := piece.scattered
-	if data == nil {
+	if chunk == nil || data == nil {
 		return
 	}
 	box := data.box
@@ -665,13 +665,17 @@ func placeDesertPyramidExact(chunk *GeneratedChunk, data *scatteredPieceData, ra
 		if !found {
 			return
 		}
-		h := minY - random.nextIntBounded(3)
+		offset := 0
+		if random != nil {
+			offset = random.nextIntBounded(3)
+		}
+		h := minY - offset
 		box.minY = h
 		box.maxY = h + data.height - 1
 	}
 	// 如果当前区块是起点区块，消费与官方 updateHeightPositionToLowestGroundHeight 相同的 nextInt(3)
 	//（其余区块在官方中 HPos>=0 直接返回，不消费 nextInt(3)）。
-	if chunk.ChunkX == data.originX && chunk.ChunkZ == data.originZ && data.hPos >= 0 {
+	if chunk.ChunkX == data.originX && chunk.ChunkZ == data.originZ && data.hPos >= 0 && random != nil {
 		_ = random.nextIntBounded(3)
 	}
 

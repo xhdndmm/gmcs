@@ -821,6 +821,9 @@ func (s *session) playReadLoop() {
 				s.handlePlayerCommandPacket(entityID, action, data)
 			}
 		case protocol.PlayServerboundPacketIDMoveVehicle:
+			if s.dead.Load() {
+				continue
+			}
 			if !s.moveBudget.allow(time.Now(), moveRate, moveBurst) {
 				continue // 载具移动洪泛：与玩家移动共用限流桶
 			}
@@ -828,6 +831,9 @@ func (s *session) playReadLoop() {
 				s.server.handleMoveVehicle(s, move)
 			}
 		case protocol.PlayServerboundPacketIDPaddleBoat:
+			if s.dead.Load() {
+				continue
+			}
 			if !s.moveBudget.allow(time.Now(), moveRate, moveBurst) {
 				continue // 划桨包洪泛
 			}
@@ -847,6 +853,10 @@ func (s *session) playReadLoop() {
 			// 使用物品（进食/弓/盾牌）：按 hand 选择主手或副手槽位。
 			use, err := protocol.ParseUseItem(packet)
 			if err != nil {
+				continue
+			}
+			if s.dead.Load() {
+				s.markBlockChangedAck(use.Sequence)
 				continue
 			}
 			if !s.actionBudget.allow(time.Now(), actionRate, actionBurst) {

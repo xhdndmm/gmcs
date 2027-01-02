@@ -427,7 +427,8 @@ func (r *structureRuntime) buildFortress(seed int64, originX, originZ int, _ str
 	gen := &fortGenerator{runtime: r, random: random, pieces: make([]*fortNode, 0, 64)}
 	gen.addPiece(startNode)
 	startNode.addChildren(gen, start, random)
-	for len(start.pending) > 0 {
+	const maxFortressPieces = 512
+	for len(start.pending) > 0 && len(gen.pieces) < maxFortressPieces {
 		idx := random.nextIntBounded(len(start.pending))
 		child := start.pending[idx]
 		start.pending = append(start.pending[:idx], start.pending[idx+1:]...)

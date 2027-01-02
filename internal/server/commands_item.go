@@ -148,7 +148,11 @@ func (s *Server) handleItemReplaceBlockCommand(player *session, source commandSo
 		player.tryWrite(protocol.EncodeSystemChat("当前维度不可用"))
 		return
 	}
-	def, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+	if !w.ChunkLoaded(x>>4, z>>4) {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载"))
+		return
+	}
+	def, blockName, ok := s.containerForState(w.BlockAtNoLoad(x, y, z))
 	if !ok || def == nil {
 		name := blockName
 		if name == "" {
@@ -281,7 +285,11 @@ func (s *Server) handleItemModifyBlockCommand(player *session, source commandSou
 		player.tryWrite(protocol.EncodeSystemChat("当前维度不可用"))
 		return
 	}
-	def, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+	if !w.ChunkLoaded(x>>4, z>>4) {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载"))
+		return
+	}
+	def, blockName, ok := s.containerForState(w.BlockAtNoLoad(x, y, z))
 	if !ok || def == nil {
 		name := blockName
 		if name == "" {

@@ -176,6 +176,13 @@ func loadServerFavicon(worldDir string) string {
 		return ""
 	}
 	path := filepath.Join(worldDir, serverIconFileName)
+	linfo, err := os.Lstat(path)
+	if err != nil || !linfo.Mode().IsRegular() || linfo.Size() == 0 || linfo.Size() > maxServerIconBytes {
+		faviconCacheMu.Lock()
+		delete(faviconCache, path)
+		faviconCacheMu.Unlock()
+		return ""
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		faviconCacheMu.Lock()
@@ -185,7 +192,7 @@ func loadServerFavicon(worldDir string) string {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxServerIconBytes {
+	if err != nil || !os.SameFile(linfo, info) || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxServerIconBytes {
 		faviconCacheMu.Lock()
 		delete(faviconCache, path)
 		faviconCacheMu.Unlock()
