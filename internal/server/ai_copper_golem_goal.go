@@ -29,6 +29,9 @@ func init() {
 }
 
 func (g *goalCopperGolemCore) step(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	if !passiveStepGuard(ctx) || ctx.s == nil || ctx.w == nil {
 		return
 	}

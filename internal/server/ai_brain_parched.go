@@ -48,6 +48,9 @@ func parchedFightCanUse(ctx *aiContext) bool {
 }
 
 func parchedFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {

@@ -101,6 +101,9 @@ func brainMeleeFightTick(ctx *aiContext) {
 
 // brainWanderTick 是通用无目标游荡活动（非被动敌对使用）。
 func brainWanderTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.w == nil || ctx.m.Dead {
 		return
 	}

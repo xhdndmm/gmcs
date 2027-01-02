@@ -59,6 +59,9 @@ func witchFightCanUse(ctx *aiContext) bool {
 }
 
 func witchFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
@@ -119,6 +122,9 @@ func witchFightTick(ctx *aiContext) {
 }
 
 func witchIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	if witchDrinkSpeedScale(ctx.m) == 0 {
 		ctx.m.WanderTicks = 0
 		finishBrainAction(ctx, false, false)

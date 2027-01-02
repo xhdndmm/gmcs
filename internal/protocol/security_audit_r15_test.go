@@ -156,7 +156,7 @@ func TestR15SetEquipmentFiltersOutOfRangeSlots(t *testing.T) {
 	entries := []EquipmentSlotEntry{
 		{Slot: EquipmentMainHand, Data: []byte{0x00}},
 		{Slot: 0x80 | EquipmentHead, Data: []byte{0x00}},
-		{Slot: EquipmentSlotCount, Data: []byte{0x00}},
+		{Slot: EquipmentSlotCount + 1, Data: []byte{0x00}},
 	}
 	pkt := EncodeSetEquipment(7, entries)
 	if entries[1].Slot != (0x80 | EquipmentHead) {

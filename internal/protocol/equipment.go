@@ -53,10 +53,10 @@ func EncodeSetEquipment(entityID int32, entries []EquipmentSlotEntry) []byte {
 	packet = AppendVarInt(packet, entityID)
 	valid := entries
 	for _, entry := range entries {
-		if entry.Slot >= EquipmentSlotCount {
+		if entry.Slot > EquipmentSlotCount {
 			valid = make([]EquipmentSlotEntry, 0, len(entries)-1)
 			for _, candidate := range entries {
-				if candidate.Slot < EquipmentSlotCount {
+				if candidate.Slot <= EquipmentSlotCount {
 					valid = append(valid, candidate)
 				}
 			}

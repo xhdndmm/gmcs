@@ -66,6 +66,9 @@ func brainRangedTargetInRange(ctx *aiContext) bool {
 }
 
 func blazeFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
@@ -106,6 +109,9 @@ func blazeFightTick(ctx *aiContext) {
 }
 
 func ghastFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {

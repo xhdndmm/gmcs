@@ -69,6 +69,9 @@ func illusionerBrainMemory(m *mob) aiBrainMemory {
 }
 
 func illusionerCooldownTick(m *mob) {
+	if m == nil {
+		return
+	}
 	st := m.illusioner
 	if st == nil {
 		return
@@ -82,6 +85,9 @@ func illusionerCooldownTick(m *mob) {
 }
 
 func illusionerStartSpell(ctx *aiContext, spellID uint8, cooldown *int, interval int) {
+	if ctx == nil || ctx.m == nil || cooldown == nil {
+		return
+	}
 	m := ctx.m
 	st := m.illusionerState()
 	st.SpellID = spellID
@@ -99,6 +105,9 @@ func illusionerStartSpell(ctx *aiContext, spellID uint8, cooldown *int, interval
 // illusionerTickCasting 推进施法倒计时：warmup 到 0 时结算当前法术，施法总
 // 时长结束时清空 DATA_SPELL_CASTING_ID；期间停止走位/攻击并看向目标。
 func illusionerTickCasting(ctx *aiContext, nearest *session) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	st := m.illusionerState()
 	if nearest != nil {
@@ -147,6 +156,9 @@ func illusionerTickCasting(ctx *aiContext, nearest *session) {
 // 目标在 15 格内且视线畅通时停下、转向目标并按 20 tick 间隔射箭；
 // 超出射程或视线被阻挡时寻路接近。Illusioner 没有近战 Goal。
 func illusionerBowFightTick(ctx *aiContext, nearest *session) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if nearest == nil {
 		finishBrainAction(ctx, false, false)
@@ -178,6 +190,9 @@ func illusionerBowFightTick(ctx *aiContext, nearest *session) {
 }
 
 func illusionerFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	illusionerCooldownTick(m)
@@ -209,6 +224,9 @@ func illusionerFightTick(ctx *aiContext) {
 }
 
 func illusionerIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	illusionerCooldownTick(m)
 	if st := m.illusioner; st != nil && st.SpellCastTicks > 0 {

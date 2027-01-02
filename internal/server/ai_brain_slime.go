@@ -93,6 +93,9 @@ func slimeSizeOf(m *mob) int {
 
 func slimeAttackDamage(m *mob) float32 {
 	size := slimeSizeOf(m)
+	if m == nil {
+		return float32(size)
+	}
 	if m.Kind == mobMagmaCube {
 		return float32(2 + size)
 	}
@@ -108,6 +111,9 @@ var r1905SlimeSpeedScale = [5]float64{
 }
 
 func slimeCoreTick(ctx *aiContext, hasTarget bool) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if m.PandaHopVelocity != 0 {
 		wasAirborne := m.PandaHopVelocity > 0
@@ -179,6 +185,9 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 }
 
 func (s *Server) queueSlimeJumpParticles(ctx *aiContext) {
+	if s == nil || ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	initSlimeAssetCache()
 	particleID, ok := slimeJumpParticleID, slimeJumpParticleOK

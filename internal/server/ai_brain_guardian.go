@@ -45,6 +45,9 @@ func guardianFightCanUse(ctx *aiContext) bool {
 }
 
 func guardianFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	px, py, pz, _, _ := nearest.playerPosition()

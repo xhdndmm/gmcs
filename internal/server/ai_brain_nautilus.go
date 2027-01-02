@@ -86,6 +86,9 @@ func nautilusEnforceSaddleHome(ctx *aiContext) bool {
 }
 
 func nautilusCoreTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	if ctx == nil || ctx.m == nil || ctx.m.Dead {
 		return
 	}
@@ -96,6 +99,9 @@ func nautilusCoreTick(ctx *aiContext) {
 }
 
 func zombieNautilusCoreTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead {
 		return
 	}

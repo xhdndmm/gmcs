@@ -99,6 +99,9 @@ func shulkerFightCanUse(ctx *aiContext) bool {
 }
 
 func shulkerSetPeek(ctx *aiContext, peek byte) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if peek > 100 {
 		peek = 100
@@ -114,6 +117,9 @@ func shulkerSetPeek(ctx *aiContext, peek byte) {
 }
 
 func shulkerFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if m.ShulkerPeek > 100 {
 		m.ShulkerPeek = 100
@@ -154,6 +160,9 @@ func shulkerFightTick(ctx *aiContext) {
 }
 
 func shulkerIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if m.ShulkerPeek > 0 {
 		shulkerSetPeek(ctx, m.ShulkerPeek-1)
