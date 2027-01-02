@@ -16,11 +16,15 @@ type endCityPiece struct {
 type endCityLayout struct {
 	runtime *structureRuntime
 	random  *legacyRandom
+	boxes   []jigsawRect
 	ship    bool
 	failed  bool
 }
 
 func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router *Router) *structureStart {
+	if r == nil {
+		return nil
+	}
 	random := newLegacyRandom(0)
 	random.setLargeFeatureSeed(seed, originX, originZ)
 	rotation := templateRotation(random.nextIntBounded(4))
@@ -28,13 +32,16 @@ func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router
 	if pos[1] < 60 {
 		return nil
 	}
-	layout := endCityLayout{runtime: r, random: random}
+	var boxBuf [64]jigsawRect
+	layout := endCityLayout{runtime: r, random: random, boxes: boxBuf[:0]}
 	first, ok := r.pivotTemplatePiece("minecraft:end_city/base_floor", pos, rotation, 0, true)
 	if !ok {
 		return nil
 	}
-	pieces := make([]endCityPiece, 0, 32)
+	var piecesBuf [48]endCityPiece
+	pieces := piecesBuf[:0]
 	pieces = append(pieces, endCityPiece{piece: first})
+	layout.boxes = append(layout.boxes, jigsawPieceBox(first))
 	top := layout.add(&pieces, pieces[0], "second_floor_1", [3]int{-1, 0, -1}, rotation, false)
 	top = layout.add(&pieces, top, "third_floor_1", [3]int{-1, 4, -1}, rotation, false)
 	top = layout.add(&pieces, top, "third_roof", [3]int{-1, 8, -1}, rotation, true)
@@ -51,6 +58,9 @@ func (r *structureRuntime) buildEndCity(seed int64, originX, originZ int, router
 }
 
 func placeEndCityMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, rotation templateRotation, random *legacyRandom) {
+	if chunk == nil {
+		return
+	}
 	mode, _ := nbtStringValue(data["mode"])
 	if mode != "DATA" && mode != "data" {
 		return
@@ -99,7 +109,7 @@ func (g *endCityLayout) add(pieces *[]endCityPiece, parent endCityPiece, name st
 type endCityBranch func(*[]endCityPiece, endCityPiece, int, [3]int) bool
 
 func (g *endCityLayout) recursive(pieces *[]endCityPiece, parent endCityPiece, depth int, offset [3]int, build endCityBranch) bool {
-	if depth > 8 || g.failed {
+	if pieces == nil || depth > 8 || g.failed {
 		return false
 	}
 	var nextBuf [8]endCityPiece
@@ -109,19 +119,21 @@ func (g *endCityLayout) recursive(pieces *[]endCityPiece, parent endCityPiece, d
 	}
 	group := g.random.nextInt()
 	existingSlice := *pieces
-	var boxBuf [64]jigsawRect
-	var existingBoxes []jigsawRect
-	if len(existingSlice) <= len(boxBuf) {
-		existingBoxes = boxBuf[:len(existingSlice)]
-	} else {
-		existingBoxes = make([]jigsawRect, len(existingSlice))
+	for len(g.boxes) < len(existingSlice) {
+		g.boxes = append(g.boxes, jigsawPieceBox(existingSlice[len(g.boxes)].piece))
 	}
-	for j := range existingSlice {
-		existingBoxes[j] = jigsawPieceBox(existingSlice[j].piece)
+	existingBoxes := g.boxes[:len(existingSlice)]
+	var nextBoxBuf [8]jigsawRect
+	var nextBoxes []jigsawRect
+	if len(next) <= len(nextBoxBuf) {
+		nextBoxes = nextBoxBuf[:len(next)]
+	} else {
+		nextBoxes = make([]jigsawRect, len(next))
 	}
 	for i := range next {
 		next[i].group = group
 		box := jigsawPieceBox(next[i].piece)
+		nextBoxes[i] = box
 		for j := range existingBoxes {
 			if !structureBoxesOverlap(box, existingBoxes[j]) {
 				continue
@@ -133,6 +145,7 @@ func (g *endCityLayout) recursive(pieces *[]endCityPiece, parent endCityPiece, d
 		}
 	}
 	*pieces = append(*pieces, next...)
+	g.boxes = append(g.boxes, nextBoxes...)
 	return true
 }
 

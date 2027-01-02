@@ -5,7 +5,6 @@
 package server
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -14,16 +13,118 @@ import (
 	"gmcs/internal/registry"
 )
 
+func r2007IsASCIISpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func r2007FieldsASCII(s string, dst []string) []string {
+	out := dst[:0]
+	i := 0
+	for i < len(s) {
+		for i < len(s) {
+			c := s[i]
+			if r2007IsASCIISpace(c) {
+				i++
+				continue
+			}
+			if c >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			break
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) {
+			c := s[i]
+			if r2007IsASCIISpace(c) {
+				break
+			}
+			if c >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			i++
+		}
+		out = append(out, s[start:i])
+	}
+	return out
+}
+
+func r2007TrimSpaceASCII(s string) string {
+	start := 0
+	for start < len(s) {
+		c := s[start]
+		if r2007IsASCIISpace(c) {
+			start++
+			continue
+		}
+		if c >= 0x80 {
+			return strings.TrimSpace(s[start:])
+		}
+		break
+	}
+	end := len(s)
+	for end > start {
+		c := s[end-1]
+		if r2007IsASCIISpace(c) {
+			end--
+			continue
+		}
+		if c >= 0x80 {
+			return strings.TrimSpace(s[start:end])
+		}
+		break
+	}
+	return s[start:end]
+}
+
+func r2007LowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			var stackBuf [64]byte
+			var b []byte
+			if len(s) <= len(stackBuf) {
+				b = stackBuf[:len(s)]
+			} else {
+				b = make([]byte, len(s))
+			}
+			copy(b, s[:i])
+			b[i] = c + ('a' - 'A')
+			for j := i + 1; j < len(s); j++ {
+				cj := s[j]
+				if cj >= 0x80 {
+					return strings.ToLower(s)
+				}
+				if cj >= 'A' && cj <= 'Z' {
+					cj += 'a' - 'A'
+				}
+				b[j] = cj
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 // handleEnchantCommand 实现 /enchant [<目标>] <附魔> [等级]。
 // 省略目标时作用于执行者主手；目标支持玩家名与 @p/@a/@r/@s。
 func (s *Server) handleEnchantCommand(player *session, source commandSource, argument string) {
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(strings.ToLower(argument))
+	var fieldBuf [4]string
+	fields := r2007FieldsASCII(argument, fieldBuf[:])
 	if len(fields) < 1 || len(fields) > 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/enchant [<目标>] <附魔> [等级]"))
 		return
+	}
+	for i := range fields {
+		fields[i] = r2007LowerASCII(fields[i])
 	}
 	targets := []*session{player}
 	offset := 0
@@ -72,7 +173,16 @@ func (s *Server) handleEnchantCommand(player *session, source commandSource, arg
 		stack = stack.WithEnchantment(enchantID, level)
 		target.inventory.Set(slot, stack)
 		target.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 的 %s 附加 %s %d", target.name, itemNameForChat(stack), name, level)))
+		var buf [192]byte
+		b := append(buf[:0], "已为 "...)
+		b = append(b, target.name...)
+		b = append(b, " 的 "...)
+		b = append(b, itemNameForChat(stack)...)
+		b = append(b, " 附加 "...)
+		b = append(b, name...)
+		b = append(b, ' ')
+		b = strconv.AppendInt(b, int64(level), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	}
 }
 

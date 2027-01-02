@@ -98,7 +98,7 @@ func syncDir(path string) {
 }
 
 var regionJournalWriterPool = sync.Pool{
-	New: func() any { return bufio.NewWriterSize(io.Discard, 16*1024) },
+	New: func() any { return bufio.NewWriterSize(io.Discard, 64*1024) },
 }
 
 // writeRegionJournal 原子安装日志：先写 .journal.tmp，fsync 后 rename，
@@ -125,6 +125,9 @@ func writeRegionJournalAt(path, journal string, header []byte, finalSize int64, 
 		return fmt.Errorf("区域日志过大：%d 字节（上限 %d）", totalSize, maxRegionJournalSize)
 	}
 	temp := journal + ".tmp"
+	if lfi, lerr := os.Lstat(temp); lerr == nil && !lfi.Mode().IsRegular() {
+		return fmt.Errorf("区域日志临时文件不是常规文件")
+	}
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if errors.Is(err, os.ErrNotExist) {
 		if mkErr := os.MkdirAll(parentDir(path), 0o755); mkErr != nil {
@@ -311,6 +314,9 @@ func decodeRegionJournal(data []byte) (header []byte, finalSize int64, writes []
 }
 
 func applyRegionJournal(path string, header []byte, finalSize int64, writes []regionWrite) error {
+	if lfi, lerr := os.Lstat(path); lerr == nil && !lfi.Mode().IsRegular() {
+		return fmt.Errorf("区域文件不是常规文件")
+	}
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if errors.Is(err, os.ErrNotExist) {
 		if mkErr := os.MkdirAll(parentDir(path), 0o755); mkErr != nil {

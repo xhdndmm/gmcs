@@ -338,6 +338,14 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 	case nodeConstant:
 		return node.Value
 	case nodeCoordinate:
+		switch node.r1602CoordAxis {
+		case r1602CoordX:
+			return float64(ctx.X)
+		case r1602CoordY:
+			return float64(ctx.Y)
+		case r1602CoordZ:
+			return float64(ctx.Z)
+		}
 		switch node.RefName {
 		case "minecraft:x":
 			return float64(ctx.X)
@@ -348,58 +356,124 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		}
 		return e.recordError(fmt.Errorf("vanilla: 未知的内置坐标密度函数 %q", node.RefName))
 	case nodeAdd:
+		if c := node.Children; len(c) >= 2 {
+			return e.Evaluate(c[0], ctx) + e.Evaluate(c[1], ctx)
+		}
 		return e.child(node, 0, ctx) + e.child(node, 1, ctx)
 	case nodeMul:
+		if c := node.Children; len(c) >= 2 {
+			a := e.Evaluate(c[0], ctx)
+			if a == 0 {
+				return 0
+			}
+			return a * e.Evaluate(c[1], ctx)
+		}
 		a := e.child(node, 0, ctx)
 		if a == 0 {
 			return 0
 		}
 		return a * e.child(node, 1, ctx)
 	case nodeMin:
+		if c := node.Children; len(c) >= 2 {
+			return math.Min(e.Evaluate(c[0], ctx), e.Evaluate(c[1], ctx))
+		}
 		return math.Min(e.child(node, 0, ctx), e.child(node, 1, ctx))
 	case nodeMax:
+		if c := node.Children; len(c) >= 2 {
+			return math.Max(e.Evaluate(c[0], ctx), e.Evaluate(c[1], ctx))
+		}
 		return math.Max(e.child(node, 0, ctx), e.child(node, 1, ctx))
 	case nodeAbs:
+		if c := node.Children; len(c) >= 1 {
+			return math.Abs(e.Evaluate(c[0], ctx))
+		}
 		return math.Abs(e.child(node, 0, ctx))
 	case nodeSquare:
-		v := e.child(node, 0, ctx)
+		var v float64
+		if c := node.Children; len(c) >= 1 {
+			v = e.Evaluate(c[0], ctx)
+		} else {
+			v = e.child(node, 0, ctx)
+		}
 		return v * v
 	case nodeCube:
-		v := e.child(node, 0, ctx)
+		var v float64
+		if c := node.Children; len(c) >= 1 {
+			v = e.Evaluate(c[0], ctx)
+		} else {
+			v = e.child(node, 0, ctx)
+		}
 		return v * v * v
 	case nodeHalfNegative:
-		v := e.child(node, 0, ctx)
+		var v float64
+		if c := node.Children; len(c) >= 1 {
+			v = e.Evaluate(c[0], ctx)
+		} else {
+			v = e.child(node, 0, ctx)
+		}
 		if v > 0 {
 			return v
 		}
 		return v * 0.5
 	case nodeQuarterNegative:
-		v := e.child(node, 0, ctx)
+		var v float64
+		if c := node.Children; len(c) >= 1 {
+			v = e.Evaluate(c[0], ctx)
+		} else {
+			v = e.child(node, 0, ctx)
+		}
 		if v > 0 {
 			return v
 		}
 		return v * 0.25
 	case nodeInvert:
+		if c := node.Children; len(c) >= 1 {
+			return 1 / e.Evaluate(c[0], ctx)
+		}
 		return 1 / e.child(node, 0, ctx)
 	case nodeSqueeze:
-		clamped := clampValue(e.child(node, 0, ctx), -1, 1)
+		var v float64
+		if c := node.Children; len(c) >= 1 {
+			v = e.Evaluate(c[0], ctx)
+		} else {
+			v = e.child(node, 0, ctx)
+		}
+		clamped := clampValue(v, -1, 1)
 		return clamped/2 - clamped*clamped*clamped/24
 	case nodeClamp:
+		if c := node.Children; len(c) >= 1 {
+			return clampValue(e.Evaluate(c[0], ctx), node.Min, node.Max)
+		}
 		return clampValue(e.child(node, 0, ctx), node.Min, node.Max)
 	case nodeYClampedGradient:
 		return clampedMap(float64(ctx.Y), node.FromY, node.ToY, node.FromValue, node.ToValue)
 	case nodeNoise:
-		noise := e.noiseNode(node)
+		noise := node.NoiseRef
+		if noise == nil {
+			noise = e.noise(node.Noise)
+		}
 		x, y, z := float64(ctx.X), float64(ctx.Y), float64(ctx.Z)
 		return noise.Value(x*node.XZScale, y*node.YScale, z*node.XZScale)
 	case nodeShiftedNoise:
-		noise := e.noiseNode(node)
+		noise := node.NoiseRef
+		if noise == nil {
+			noise = e.noise(node.Noise)
+		}
+		if c := node.Children; len(c) >= 3 {
+			x := float64(ctx.X)*node.XZScale + e.Evaluate(c[0], ctx)
+			y := float64(ctx.Y)*node.YScale + e.Evaluate(c[1], ctx)
+			z := float64(ctx.Z)*node.XZScale + e.Evaluate(c[2], ctx)
+			return noise.Value(x, y, z)
+		}
 		x := float64(ctx.X)*node.XZScale + e.child(node, 0, ctx)
 		y := float64(ctx.Y)*node.YScale + e.child(node, 1, ctx)
 		z := float64(ctx.Z)*node.XZScale + e.child(node, 2, ctx)
 		return noise.Value(x, y, z)
 	case nodeShift, nodeShiftA, nodeShiftB:
-		noise := e.noiseNode(node)
+		noise := node.NoiseRef
+		if noise == nil {
+			noise = e.noise(node.Noise)
+		}
 		x, y, z := float64(ctx.X), float64(ctx.Y), float64(ctx.Z)
 		switch kind {
 		case nodeShiftA:
@@ -409,18 +483,33 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		}
 		return noise.Value(x*0.25, y*0.25, z*0.25) * 4
 	case nodeWeirdScaledSampler:
-		input := e.child(node, 0, ctx)
-		scale, err := rarityScale(node.RarityMapper, input)
+		var input float64
+		if c := node.Children; len(c) >= 1 {
+			input = e.Evaluate(c[0], ctx)
+		} else {
+			input = e.child(node, 0, ctx)
+		}
+		scale, err := r1602RarityScale(node, input)
 		if err != nil {
 			return e.recordError(err)
 		}
-		noise := e.noiseNode(node)
+		noise := node.NoiseRef
+		if noise == nil {
+			noise = e.noise(node.Noise)
+		}
 		return scale * math.Abs(noise.Value(
 			float64(ctx.X)/scale,
 			float64(ctx.Y)/scale,
 			float64(ctx.Z)/scale,
 		))
 	case nodeRangeChoice:
+		if c := node.Children; len(c) >= 3 {
+			value := e.Evaluate(c[0], ctx)
+			if value >= node.Min && value < node.Max {
+				return e.Evaluate(c[1], ctx)
+			}
+			return e.Evaluate(c[2], ctx)
+		}
 		value := e.child(node, 0, ctx)
 		if value >= node.Min && value < node.Max {
 			return e.child(node, 1, ctx)
@@ -428,6 +517,9 @@ func (e *Evaluator) Evaluate(node *Node, ctx Context) float64 {
 		return e.child(node, 2, ctx)
 	case nodeBlendDensity:
 		// 没有邻区块混合时原版 Blender.blendDensity 是恒等变换。
+		if c := node.Children; len(c) >= 1 {
+			return e.Evaluate(c[0], ctx)
+		}
 		return e.child(node, 0, ctx)
 	case nodeEndIslands:
 		return endIslandsValue(e.noises.seed, ctx.X, ctx.Z)
@@ -486,6 +578,9 @@ func (e *Evaluator) evaluateSpline(spline *Spline, ctx Context) float32 {
 		return float32(math.NaN())
 	}
 	coordinate := float32(e.Evaluate(spline.Coordinate, ctx))
+	if len(points) == 1 {
+		return linearExtendSpline(coordinate, points[0], e.splinePointValue(points[0], ctx))
+	}
 	last := len(points) - 1
 	// 内联二分查找，避免 sort.Search 闭包开销。
 	lo, hi := 0, len(points)
@@ -547,10 +642,12 @@ func lerpFloat(delta, start, end float32) float32 {
 // 相邻格共享的 lattice 角点也只算一次。区块生成时每区块调用
 // ResetInterpolationCache 释放缓存。
 func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
-	if slot := node.GridSlot; slot > 0 && int(slot) <= len(e.gridSlots) {
-		if grid := e.gridSlots[slot-1]; grid != nil {
-			if value, ok := grid.sample(ctx); ok {
-				return value
+	if slot := node.GridSlot; slot > 0 {
+		if slots := e.gridSlots; int(slot) <= len(slots) {
+			if grid := slots[slot-1]; grid != nil {
+				if value, ok := grid.sample(ctx); ok {
+					return value
+				}
 			}
 		}
 	} else if len(e.grids) > 0 {
@@ -594,12 +691,18 @@ func (e *Evaluator) evaluateInterpolated(node *Node, ctx Context) float64 {
 func (e *Evaluator) columnValue(node *Node, ctx Context) float64 {
 	if slot := int(node.Cache2DSlot); slot > 0 && slot <= e.cache2DCount {
 		base := (slot - 1) * cache2DEntries
-		idx := base + ((ctx.X & 31) << 5) | (ctx.Z & 31)
-		entry := &e.cache2DBuf[idx]
+		idx := base + ((ctx.X & 31) << 5) + (ctx.Z & 31)
+		buf := e.cache2DBuf
+		entry := &buf[idx]
 		if entry.gen == e.cacheGen && int(entry.x) == ctx.X && int(entry.z) == ctx.Z {
 			return entry.value
 		}
-		value := e.child(node, 0, ctx)
+		var value float64
+		if c := node.Children; len(c) >= 1 {
+			value = e.Evaluate(c[0], ctx)
+		} else {
+			value = e.child(node, 0, ctx)
+		}
 		*entry = cache2DEntry{x: int32(ctx.X), z: int32(ctx.Z), gen: e.cacheGen, value: value}
 		return value
 	}
@@ -621,12 +724,18 @@ func (e *Evaluator) flatColumnValue(node *Node, ctx Context) float64 {
 	qz := ctx.Z >> 2
 	if slot := int(node.FlatSlot); slot > 0 && slot <= e.flatSlotCount {
 		base := (slot - 1) * flatCacheEntries
-		idx := base + ((qx & 7) << 3) | (qz & 7)
-		entry := &e.flatBuf[idx]
+		idx := base + ((qx & 7) << 3) + (qz & 7)
+		buf := e.flatBuf
+		entry := &buf[idx]
 		if entry.gen == e.cacheGen && int(entry.qx) == qx && int(entry.qz) == qz {
 			return entry.value
 		}
-		value := e.child(node, 0, Context{X: qx << 2, Y: 0, Z: qz << 2})
+		var value float64
+		if c := node.Children; len(c) >= 1 {
+			value = e.Evaluate(c[0], Context{X: qx << 2, Y: 0, Z: qz << 2})
+		} else {
+			value = e.child(node, 0, Context{X: qx << 2, Y: 0, Z: qz << 2})
+		}
 		*entry = flatCacheEntry{qx: int32(qx), qz: int32(qz), gen: e.cacheGen, value: value}
 		return value
 	}
@@ -650,7 +759,12 @@ func (e *Evaluator) onceValue(node *Node, ctx Context) float64 {
 		if entry.gen == e.cacheGen && entry.ctx == ctx {
 			return entry.value
 		}
-		value := e.child(node, 0, ctx)
+		var value float64
+		if c := node.Children; len(c) >= 1 {
+			value = e.Evaluate(c[0], ctx)
+		} else {
+			value = e.child(node, 0, ctx)
+		}
 		*entry = onceSlotEntry{ctx: ctx, gen: e.cacheGen, value: value}
 		return value
 	}
@@ -830,6 +944,38 @@ func mappedValue(kind nodeKind, value float64) (float64, error) {
 		return clamped/2 - clamped*clamped*clamped/24, nil
 	}
 	return math.NaN(), fmt.Errorf("vanilla: 未知的 Mapped 类型 %d", kind)
+}
+
+// r1602RarityScale avoids string comparison on the hot path by dispatching on
+// the pre-encoded r1602RarityKind field.
+func r1602RarityScale(node *Node, value float64) (float64, error) {
+	switch node.r1602RarityKind {
+	case r1602RarityType1:
+		switch {
+		case value < -0.5:
+			return 0.75, nil
+		case value < 0:
+			return 1, nil
+		case value < 0.5:
+			return 1.5, nil
+		default:
+			return 2, nil
+		}
+	case r1602RarityType2:
+		switch {
+		case value < -0.75:
+			return 0.5, nil
+		case value < -0.5:
+			return 0.75, nil
+		case value < 0.5:
+			return 1, nil
+		case value < 0.75:
+			return 2, nil
+		default:
+			return 3, nil
+		}
+	}
+	return rarityScale(node.RarityMapper, value)
 }
 
 // rarityScale 实现原版 WeirdScaledSampler.RarityValueMapper 的缩放函数

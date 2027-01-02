@@ -42,7 +42,10 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 				return 0, fmt.Errorf("方块实体索引无效")
 			}
 			offset += size
-			index = int(uint32(value))
+			if value >= uint64(WorldHeight<<8) {
+				return 0, fmt.Errorf("方块实体索引 %d 越界", value)
+			}
+			index = int(value)
 		} else {
 			// v2：单字节 packed XZ（历史格式，Y 高位丢失）。
 			index = int(payload[offset])
@@ -72,7 +75,6 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 			}
 			entity.Items = make([]ContainerItem, 0, initCap)
 			for slot := uint64(0); slot < slotCount; slot++ {
-				entity.Items = append(entity.Items, ContainerItem{})
 				itemID, size := binary.Uvarint(payload[offset:])
 				if size <= 0 {
 					return 0, fmt.Errorf("容器槽位物品 ID 无效")
@@ -188,13 +190,13 @@ func decodeBlockEntities(payload []byte, offset int, chunk *Chunk, version uint1
 						components = append(components, StoredComponent{ID: int32(componentID), Data: data})
 					}
 				}
-				entity.Items[slot] = ContainerItem{
+				entity.Items = append(entity.Items, ContainerItem{
 					ItemID: int32(itemID), Count: int32(itemCount), PotionID: int32(potionID),
 					Damage: int32(damage), RepairCost: int32(repairCost), CustomName: customName,
 					Enchantments: enchantments,
 					TrimPattern:  trimPattern, TrimMaterial: trimMaterial,
 					Components: components,
-				}
+				})
 			}
 		}
 		if version >= 3 {

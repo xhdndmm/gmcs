@@ -88,9 +88,14 @@ func r1308ResolveItemIDs(itemID func(string) int32, names []string) []int32 {
 }
 
 func specialBookDisplays(itemID func(string) int32) []specialBookDisplay {
+	var singleBuf [12]int32
+	singleIdx := 0
 	one := func(name string) []int32 {
 		if id := itemID(name); id > 0 {
-			return []int32{id}
+			singleBuf[singleIdx] = id
+			s := singleBuf[singleIdx : singleIdx+1]
+			singleIdx++
+			return s
 		}
 		return []int32{}
 	}

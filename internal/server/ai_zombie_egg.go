@@ -86,28 +86,35 @@ func (s *Server) zombieTurtleEggToBreakLocked(w *world.World, m *mob) ([3]int, u
 	baseX := int(math.Floor(mx))
 	baseY := int(math.Floor(my))
 	baseZ := int(math.Floor(mz))
-	bestDistanceSq := math.Inf(1)
-	reachSq := zombieTurtleEggReach * zombieTurtleEggReach
-	var bestPos [3]int
-	var bestState uint16
-	var column [3]uint16
-	for dx := -1; dx <= 1; dx++ {
-		for dz := -1; dz <= 1; dz++ {
-			bx, bz := baseX+dx, baseZ+dz
-			n := w.LoadedColumn(bx, baseY-1, baseY+1, bz, column[:])
-			for i := 0; i < n; i++ {
-				state := column[i]
+	const r2005ReachSq = zombieTurtleEggReach * zombieTurtleEggReach
+	var r2005Box [27]uint16
+	minX, minY, minZ := baseX-1, baseY-1, baseZ-1
+	w.BlockBoxNoLoad(minX, minY, minZ, 3, 3, 3, r2005Box[:])
+	var (
+		bestDistanceSq float64
+		bestPos        [3]int
+		bestState      uint16
+		found          bool
+	)
+	for dx := 0; dx < 3; dx++ {
+		bx := minX + dx
+		for dz := 0; dz < 3; dz++ {
+			bz := minZ + dz
+			colBase := (dx*3 + dz) * 3
+			for dy := 0; dy < 3; dy++ {
+				state := r2005Box[colBase+dy]
 				if state < lo || state > hi {
 					continue
 				}
-				by := baseY - 1 + i
+				by := minY + dy
 				ddx := float64(bx) + 0.5 - mx
 				ddz := float64(bz) + 0.5 - mz
 				distanceSq := ddx*ddx + ddz*ddz
-				if distanceSq > reachSq || math.Abs(float64(by)-my) > 1 {
+				if distanceSq > r2005ReachSq || math.Abs(float64(by)-my) > 1 {
 					continue
 				}
-				if distanceSq < bestDistanceSq {
+				if !found || distanceSq < bestDistanceSq {
+					found = true
 					bestDistanceSq = distanceSq
 					bestPos = [3]int{bx, by, bz}
 					bestState = state
@@ -115,7 +122,7 @@ func (s *Server) zombieTurtleEggToBreakLocked(w *world.World, m *mob) ([3]int, u
 			}
 		}
 	}
-	if math.IsInf(bestDistanceSq, 1) {
+	if !found {
 		return [3]int{}, 0, false
 	}
 	return bestPos, bestState, true

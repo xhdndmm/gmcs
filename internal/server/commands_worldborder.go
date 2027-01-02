@@ -5,10 +5,8 @@
 package server
 
 import (
-	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 )
@@ -26,18 +24,41 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(strings.ToLower(argument))
+	var fieldBuf [6]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	centerX, centerZ, half := s.worldBorderSnapshot()
-	if len(fields) == 0 || fields[0] == "get" {
+	if len(fields) == 0 {
 		if half <= 0 {
 			player.tryWrite(protocol.EncodeSystemChat("世界边界未启用"))
 			return
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"世界边界：中心 (%.2f, %.2f)，尺寸 %.2f", centerX, centerZ, half*2)))
+		var buf [128]byte
+		b := append(buf[:0], "世界边界：中心 ("...)
+		b = strconv.AppendFloat(b, centerX, 'f', 2, 64)
+		b = append(b, ", "...)
+		b = strconv.AppendFloat(b, centerZ, 'f', 2, 64)
+		b = append(b, ")，尺寸 "...)
+		b = strconv.AppendFloat(b, half*2, 'f', 2, 64)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
-	switch fields[0] {
+	action := r1810ToLowerASCII(fields[0])
+	if action == "get" {
+		if half <= 0 {
+			player.tryWrite(protocol.EncodeSystemChat("世界边界未启用"))
+			return
+		}
+		var buf [128]byte
+		b := append(buf[:0], "世界边界：中心 ("...)
+		b = strconv.AppendFloat(b, centerX, 'f', 2, 64)
+		b = append(b, ", "...)
+		b = strconv.AppendFloat(b, centerZ, 'f', 2, 64)
+		b = append(b, ")，尺寸 "...)
+		b = strconv.AppendFloat(b, half*2, 'f', 2, 64)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
+		return
+	}
+	switch action {
 	case "set", "add":
 		if len(fields) < 2 || len(fields) > 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder set|add <尺寸> [时间]"))
@@ -49,7 +70,7 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			return
 		}
 		size := value
-		if fields[0] == "add" {
+		if action == "add" {
 			size = half*2 + value
 		}
 		if !isFiniteFloat64(size) {
@@ -73,9 +94,17 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		}
 		packet := s.setWorldBorderTimedLerp(centerX, centerZ, size, ticks)
 		s.broadcastWorldBorderPacket(player, packet)
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界尺寸已设置为 %.2f", size)))
+		var buf [96]byte
+		b := append(buf[:0], "世界边界尺寸已设置为 "...)
+		b = strconv.AppendFloat(b, size, 'f', 2, 64)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "damage":
-		if len(fields) != 3 || (fields[1] != "amount" && fields[1] != "buffer") {
+		if len(fields) != 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder damage amount|buffer <值>"))
+			return
+		}
+		sub := r1810ToLowerASCII(fields[1])
+		if sub != "amount" && sub != "buffer" {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder damage amount|buffer <值>"))
 			return
 		}
@@ -85,7 +114,7 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 			return
 		}
 		amount, buffer := s.worldBorderDamageConfig()
-		if fields[1] == "amount" {
+		if sub == "amount" {
 			if value > maxWorldBorderDamageAmt {
 				player.tryWrite(protocol.EncodeSystemChat("数值超出上限。"))
 				return
@@ -103,7 +132,12 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		s.broadcastWorldBorderState(player)
 		player.tryWrite(protocol.EncodeSystemChat("世界边界伤害参数已更新"))
 	case "warning":
-		if len(fields) != 3 || (fields[1] != "distance" && fields[1] != "time") {
+		if len(fields) != 3 {
+			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder warning distance|time <值>"))
+			return
+		}
+		sub := r1810ToLowerASCII(fields[1])
+		if sub != "distance" && sub != "time" {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder warning distance|time <值>"))
 			return
 		}
@@ -114,14 +148,14 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		}
 		amount, buffer := s.worldBorderDamageConfig()
 		warnBlocks, warnTime := s.worldBorderWarningConfig()
-		if fields[1] == "distance" {
+		if sub == "distance" {
 			warnBlocks = int32(value)
 		} else {
 			warnTime = int32(value)
 		}
 		s.setWorldBorderSettings(amount, buffer, warnBlocks, warnTime)
 		var packet []byte
-		if fields[1] == "distance" {
+		if sub == "distance" {
 			packet = s.worldBorderWarningDistancePacket()
 		} else {
 			packet = s.worldBorderWarningDelayPacket()
@@ -142,7 +176,13 @@ func (s *Server) handleWorldBorderCommand(player *session, argument string) {
 		}
 		packet := s.setWorldBorderCenter(x, z)
 		s.broadcastWorldBorderPacket(player, packet)
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("世界边界中心已设置为 (%.2f, %.2f)", x, z)))
+		var buf [128]byte
+		b := append(buf[:0], "世界边界中心已设置为 ("...)
+		b = strconv.AppendFloat(b, x, 'f', 2, 64)
+		b = append(b, ", "...)
+		b = strconv.AppendFloat(b, z, 'f', 2, 64)
+		b = append(b, ')')
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("用法：/worldborder get|set|add|center|damage|warning"))
 	}
@@ -183,13 +223,13 @@ func parseWorldBorderTimeTicks(raw string) (int, bool) {
 	multiplier := 1.0
 	numStr := raw
 	switch raw[len(raw)-1] {
-	case 't':
+	case 't', 'T':
 		multiplier = 1.0
 		numStr = raw[:len(raw)-1]
-	case 's':
+	case 's', 'S':
 		multiplier = 20.0
 		numStr = raw[:len(raw)-1]
-	case 'd':
+	case 'd', 'D':
 		multiplier = 24000.0
 		numStr = raw[:len(raw)-1]
 	}

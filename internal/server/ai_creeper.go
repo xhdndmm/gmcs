@@ -31,6 +31,9 @@ func creeperSwellStep(m *mob, distance float64, hasSight bool) (swell int, prime
 	if m == nil || m.Kind != mobCreeper || m.Dead {
 		return 0, false, false
 	}
+	if !isFiniteFloat64(distance) || distance < 0 {
+		hasSight = false
+	}
 	dir := -1
 	if hasSight && (distance <= creeperSwellStartRange ||
 		(m.Fuse > 0 && distance <= creeperSwellKeepRange)) {

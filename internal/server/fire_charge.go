@@ -5,10 +5,21 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
+)
+
+var (
+	r1906FireChargeItemID = sync.OnceValues(func() (int32, error) {
+		return registry.ItemID("minecraft:fire_charge")
+	})
+	r1906FireChargeSoundID = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:sound_event", "minecraft:item.firecharge.use")
+	})
 )
 
 // 火焰弹（minecraft:fire_charge）的方块交互：点燃 TNT、未点燃的营火/灵魂营火、
@@ -31,7 +42,7 @@ func (s *Server) tryUseFireCharge(player *session, w *world.World, dim world.Dim
 	creative := player.gameModeID() == uint8(config.GameModeCreative)
 	var fireChargeID int32
 	if !creative {
-		id, err := registry.ItemID("minecraft:fire_charge")
+		id, err := r1906FireChargeItemID()
 		if err != nil {
 			return false
 		}
@@ -67,7 +78,10 @@ func (s *Server) tryUseFireCharge(player *session, w *world.World, dim world.Dim
 			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-	case candleBlockNameOf(current) != "":
+	default:
+		if _, isCandle := candleBlockNames[name]; !isCandle {
+			return false
+		}
 		blockName, props, ok := registry.StateProps(current)
 		if !ok || props["lit"] == "true" {
 			return false
@@ -82,15 +96,14 @@ func (s *Server) tryUseFireCharge(player *session, w *world.World, dim world.Dim
 			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-	default:
-		return false
 	}
 	if !creative {
 		if after, ok := player.inventory.ConsumeMatching(slot, fireChargeID, 1); ok {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
+			var slotBuf [64]byte
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(slotBuf[:0])))
 		}
 	}
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.firecharge.use"); ok {
+	if soundID, ok := r1906FireChargeSoundID(); ok {
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
 			float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, 1, 1, 0),
 			dim, float64(use.X)+0.5, float64(use.Z)+0.5, nil)

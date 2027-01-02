@@ -128,17 +128,21 @@ var commands = []commandSpec{
 	{Name: "datapack", ArgName: "create|list|enable|disable", Level: 2, Node: "gmcs.command.datapack"},
 }
 
-var commandIndex = sync.OnceValue(func() map[string]commandSpec {
+var r1510CommandIndex = func() map[string]commandSpec {
 	index := make(map[string]commandSpec, len(commands))
 	for _, command := range commands {
 		index[command.Name] = command
 	}
 	return index
+}()
+
+var commandIndex = sync.OnceValue(func() map[string]commandSpec {
+	return r1510CommandIndex
 })
 
 // commandByName 按名查找命令。
 func commandByName(name string) (commandSpec, bool) {
-	command, ok := commandIndex()[name]
+	command, ok := r1510CommandIndex[name]
 	return command, ok
 }
 
@@ -172,6 +176,9 @@ func (s *Server) serverCommands(player *session) []protocol.CommandDef {
 
 // canUseCommand 报告玩家是否可以使用该命令（等级或权限节点任一满足）。
 func (s *Server) canUseCommand(player *session, command commandSpec) bool {
+	if s == nil || player == nil {
+		return false
+	}
 	// 服务器自身的函数执行来源（#minecraft:load / tick 与 /schedule）
 	// 与原版控制台一样不受玩家权限限制。
 	if player.system {
@@ -205,13 +212,15 @@ func (s *Server) hasNode(name, node string) bool {
 	return false
 }
 
-// nodeMatches 报告授权节点 granted 是否覆盖目标节点 node。
+// nodeMatches 报告授权节点 granted 是否覆盖目标节点 node（大小写不敏感）。
 func nodeMatches(granted, node string) bool {
-	if granted == "*" || granted == node {
+	g := toLowerIfNeeded(granted)
+	n := toLowerIfNeeded(node)
+	if g == "*" || g == n {
 		return true
 	}
-	if prefix, ok := strings.CutSuffix(granted, "*"); ok {
-		return strings.HasPrefix(node, prefix)
+	if prefix, ok := strings.CutSuffix(g, "*"); ok {
+		return strings.HasPrefix(n, prefix)
 	}
 	return false
 }
@@ -221,12 +230,12 @@ func nodeMatches(granted, node string) bool {
 func buildPermissionIndex(cfg config.Config) map[string][]string {
 	index := make(map[string][]string, len(cfg.Permissions)+1)
 	for name, nodes := range cfg.Permissions {
-		key := strings.ToLower(strings.TrimSpace(name))
+		key := toLowerIfNeeded(r1510TrimSpace(name))
 		if key == "" {
 			continue
 		}
 		for _, node := range nodes {
-			trimmed := strings.TrimSpace(node)
+			trimmed := r1510TrimSpace(node)
 			if trimmed == "" {
 				continue
 			}
@@ -253,10 +262,10 @@ func (s *Server) opLevel(name string) int {
 // splitOpEntry 解析 ops 列表项：返回玩家名与权限等级（缺省/无效等级按 4，
 // 超出 1–4 时截断）。
 func splitOpEntry(entry string) (string, int) {
-	trimmed := strings.TrimSpace(entry)
+	trimmed := r1510TrimSpace(entry)
 	if index := strings.LastIndex(trimmed, ":"); index >= 0 {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(trimmed[index+1:])); err == nil {
-			name := strings.TrimSpace(trimmed[:index])
+		if parsed, err := strconv.Atoi(r1510TrimSpace(trimmed[index+1:])); err == nil {
+			name := r1510TrimSpace(trimmed[:index])
 			if name == "" {
 				return "", 0
 			}
@@ -274,17 +283,58 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 
 // rawCommandArgument 返回命令名之后的原始参数字符串，保留 JSON 需要的引号。
 func rawCommandArgument(commandLine string) string {
-	line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(commandLine), "/"))
-	if i := strings.IndexAny(line, " \t"); i >= 0 {
-		return strings.TrimSpace(line[i+1:])
+	s := commandLine
+	// Fast path: skip leading ASCII spaces/tabs.
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
 	}
-	return ""
+	if i < len(s) && s[i] == '/' {
+		i++
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+	}
+	// If any non-ASCII whitespace might remain, fall back to strings.TrimSpace.
+	if i < len(s) && s[i] >= 0x80 {
+		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(commandLine), "/"))
+		if sp := strings.IndexAny(line, " \t"); sp >= 0 {
+			return strings.TrimSpace(line[sp+1:])
+		}
+		return ""
+	}
+	// Advance past command name.
+	for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+		i++
+	}
+	if i >= len(s) {
+		return ""
+	}
+	// Skip separator whitespace.
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	if i >= len(s) {
+		return ""
+	}
+	// Trim trailing ASCII whitespace.
+	j := len(s)
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n') {
+		j--
+	}
+	if j > i && s[j-1] >= 0x80 {
+		return strings.TrimSpace(s[i:j])
+	}
+	return s[i:j]
 }
 
 // handleCommandWithSource 执行一条命令，允许 /execute 指定不同于执行者的
 // 命令来源（位置/朝向/维度）与 actor（默认操作对象）。
 // executor 用于权限、审计和命令树过滤；actor 是命令默认作用对象。
 func (s *Server) handleCommandWithSource(executor, player *session, source commandSource, commandLine string) {
+	if s == nil || executor == nil || player == nil {
+		return
+	}
 	fields, err := splitCommandTokens(commandLine)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
@@ -293,7 +343,11 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	if len(fields) == 0 {
 		return
 	}
-	name := toLowerIfNeeded(strings.TrimPrefix(fields[0], "/"))
+	rawName := fields[0]
+	if len(rawName) > 0 && rawName[0] == '/' {
+		rawName = rawName[1:]
+	}
+	name := toLowerIfNeeded(rawName)
 	if name == "" {
 		return
 	}
@@ -324,7 +378,11 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 			player.tryWrite(protocol.EncodeSystemChat(s.helpText(executor)))
 			return
 		}
-		targetName := strings.ToLower(strings.TrimPrefix(argument, "/"))
+		rawTarget := argument
+		if len(rawTarget) > 0 && rawTarget[0] == '/' {
+			rawTarget = rawTarget[1:]
+		}
+		targetName := toLowerIfNeeded(rawTarget)
 		target, ok := commandByName(targetName)
 		if !ok || !s.canUseCommand(executor, target) {
 			if hint := s.suggestCommand(executor, targetName); hint != "" {
@@ -549,7 +607,7 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 			return
 		}
 		reason := strings.Join(fields[1:], " ")
-		callerLevel := s.callerOpLevel(player)
+		callerLevel := s.callerOpLevel(executor)
 		for _, victim := range victims {
 			if s.opLevel(victim.name) > callerLevel {
 				player.tryWrite(protocol.EncodeSystemChat("权限不足：不能踢出高于自身等级的管理员 " + victim.name))
@@ -561,13 +619,13 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 				message += ": " + reason
 			}
 			victim.kickWithMessage(message)
-			broadcast := victim.name + " was kicked by " + player.name
+			broadcast := victim.name + " was kicked by " + executor.name
 			if reason != "" {
 				broadcast += ": " + reason
 			}
 			s.broadcastPacket(protocol.EncodeSystemChat(broadcast))
-			slog.Info("player kicked", "name", victim.name, "by", player.name, "reason", reason)
-			s.auditLog("kick", "player", victim.name, "by", player.name, "reason", reason)
+			slog.Info("player kicked", "name", victim.name, "by", executor.name, "reason", reason)
+			s.auditLog("kick", "player", victim.name, "by", executor.name, "reason", reason)
 		}
 	}
 }
@@ -836,17 +894,17 @@ func (s *Server) clampTeleportPosition(x, y, z float64) (float64, float64, float
 // resolveItemName 解析命令中的物品名：接受带前缀（minecraft:stone）或
 // 不带前缀（stone）的写法；返回注册表物品 ID。
 func resolveItemName(name string) (int32, string, bool) {
-	trimmed := strings.TrimSpace(strings.ToLower(name))
+	trimmed := toLowerIfNeeded(r1510TrimSpace(name))
 	if trimmed == "" {
 		return 0, "", false
 	}
-	candidates := []string{trimmed}
-	if !strings.Contains(trimmed, ":") {
-		candidates = append(candidates, "minecraft:"+trimmed)
+	if id, err := registry.ItemID(trimmed); err == nil {
+		return id, trimmed, true
 	}
-	for _, candidate := range candidates {
-		if id, err := registry.ItemID(candidate); err == nil {
-			return id, candidate, true
+	if strings.IndexByte(trimmed, ':') < 0 {
+		qualified := "minecraft:" + trimmed
+		if id, err := registry.ItemID(qualified); err == nil {
+			return id, qualified, true
 		}
 	}
 	return 0, "", false
@@ -1521,9 +1579,9 @@ func (s *Server) saveAllWorlds() error {
 // permissionDeniedMessage 返回权限不足的提示（含等级与可选节点信息）。
 func permissionDeniedMessage(command commandSpec) string {
 	if command.Node != "" {
-		return fmt.Sprintf("你没有权限使用该命令（需要权限等级 %d 或节点 %s）", command.Level, command.Node)
+		return "你没有权限使用该命令（需要权限等级 " + strconv.Itoa(command.Level) + " 或节点 " + command.Node + "）"
 	}
-	return fmt.Sprintf("你没有权限使用该命令（需要权限等级 %d）", command.Level)
+	return "你没有权限使用该命令（需要权限等级 " + strconv.Itoa(command.Level) + "）"
 }
 
 // commandDescriptions 是 /help 的命令用法/说明（不带权限过滤）。
@@ -2216,6 +2274,10 @@ func (s *Server) suggestCommand(player *session, name string) string {
 	best := ""
 	bestDistance := 3 // 只提示距离 1–2 的拼写错误
 	for _, command := range commands {
+		diff := len(name) - len(command.Name)
+		if diff >= bestDistance || diff <= -bestDistance {
+			continue
+		}
 		if !s.canUseCommand(player, command) {
 			continue
 		}

@@ -79,6 +79,10 @@ func commandBlockStateMatchesSpec(state uint16, spec string) (bool, error) {
 // executeCondition 实现 /execute if|unless 的常用条件。返回 consumed 表示
 // 消耗的 token 数；matched 表示条件是否成立。
 func (s *Server) executeCondition(actor *session, source commandSource, tokens []string, negate bool) (matched, consumed bool, err error) {
+	return s.executeConditionWithExecutor(actor, actor, source, tokens, negate)
+}
+
+func (s *Server) executeConditionWithExecutor(executor, actor *session, source commandSource, tokens []string, negate bool) (matched, consumed bool, err error) {
 	if len(tokens) < 2 {
 		return false, false, fmt.Errorf("用法：/execute if|unless <block|entity|score> ...")
 	}
@@ -96,8 +100,12 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if w == nil {
 			return false, false, fmt.Errorf("目标维度不可用")
 		}
+		bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
+		if !w.ChunkLoaded(bx>>4, bz>>4) {
+			return negate, true, nil
+		}
 		want := strings.TrimSpace(tokens[5])
-		state := w.BlockAt(int(x), int(y), int(z))
+		state := w.BlockAtNoLoad(bx, by, bz)
 		ok := false
 		if strings.HasPrefix(want, "#") {
 			name, _ := s.blockNameOf(state)
@@ -128,7 +136,10 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 			if w == nil {
 				return false, false, fmt.Errorf("目标维度不可用")
 			}
-			def, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+			if !w.ChunkLoaded(x>>4, z>>4) {
+				return negate, true, nil
+			}
+			def, blockName, ok := s.containerForState(w.BlockAtNoLoad(x, y, z))
 			if !ok || def == nil {
 				return false, false, fmt.Errorf("该方块不是容器：%s", blockName)
 			}
@@ -325,7 +336,7 @@ func (s *Server) executeCondition(actor *session, source commandSource, tokens [
 		if len(tokens) < 3 {
 			return false, false, fmt.Errorf("用法：/execute if|unless function <函数>")
 		}
-		matched, err := s.executeFunctionCondition(actor, actor, source, tokens[2])
+		matched, err := s.executeFunctionCondition(executor, actor, source, tokens[2])
 		if err != nil {
 			return false, false, err
 		}
@@ -634,6 +645,10 @@ func compareScore(left int32, op string, right int32) bool {
 
 // parseExecuteCondition 是给 /execute 主循环使用的 token 适配器。
 func (s *Server) parseExecuteCondition(actor *session, source commandSource, tokens []string, negate bool) (bool, int, error) {
+	return s.parseExecuteConditionWithExecutor(actor, actor, source, tokens, negate)
+}
+
+func (s *Server) parseExecuteConditionWithExecutor(executor, actor *session, source commandSource, tokens []string, negate bool) (bool, int, error) {
 	if len(tokens) < 2 {
 		return false, 0, fmt.Errorf("用法：/execute if|unless <条件>")
 	}
@@ -642,7 +657,7 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless block <x> <y> <z> <方块>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:6], negate)
 		return matched, 6, err
 	case "blocks":
 		if len(tokens) < 11 {
@@ -652,68 +667,68 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 		if len(tokens) > 11 && !strings.EqualFold(tokens[11], "run") {
 			consumed = 12
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:consumed], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:consumed], negate)
 		return matched, consumed, err
 	case "items":
 		if len(tokens) >= 3 && strings.EqualFold(tokens[2], "block") {
 			if len(tokens) < 8 {
 				return false, 0, fmt.Errorf("用法：/execute if|unless items block <x> <y> <z> <槽位> <物品谓词>")
 			}
-			matched, _, err := s.executeCondition(actor, source, tokens[:8], negate)
+			matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:8], negate)
 			return matched, 8, err
 		}
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless items entity <目标> <槽位> <物品谓词>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:6], negate)
 		return matched, 6, err
 	case "loaded":
 		if len(tokens) < 5 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless loaded <x> <y> <z>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:5], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:5], negate)
 		return matched, 5, err
 	case "biome":
 		if len(tokens) < 6 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless biome <x> <y> <z> <群系>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:6], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:6], negate)
 		return matched, 6, err
 	case "dimension":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless dimension <维度>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:3], negate)
 		return matched, 3, err
 	case "function":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless function <函数>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:3], negate)
 		return matched, 3, err
 	case "predicate":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless predicate <谓词>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:3], negate)
 		return matched, 3, err
 	case "stopwatch":
 		if len(tokens) < 4 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless stopwatch <id> <范围>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:4], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:4], negate)
 		return matched, 4, err
 	case "entity":
 		if len(tokens) < 3 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless entity <目标>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:3], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:3], negate)
 		return matched, 3, err
 	case "score":
 		if len(tokens) < 7 {
 			return false, 0, fmt.Errorf("用法：/execute if|unless score <目标> <记分项> <运算符> <目标> <记分项>")
 		}
-		matched, _, err := s.executeCondition(actor, source, tokens[:7], negate)
+		matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:7], negate)
 		return matched, 7, err
 	case "data":
 		if len(tokens) < 4 {
@@ -724,13 +739,13 @@ func (s *Server) parseExecuteCondition(actor *session, source commandSource, tok
 			if len(tokens) < 5 {
 				return false, 0, fmt.Errorf("用法：/execute if|unless data entity <目标> <路径>")
 			}
-			matched, _, err := s.executeCondition(actor, source, tokens[:5], negate)
+			matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:5], negate)
 			return matched, 5, err
 		case "block":
 			if len(tokens) < 7 {
 				return false, 0, fmt.Errorf("用法：/execute if|unless data block <x> <y> <z> <路径>")
 			}
-			matched, _, err := s.executeCondition(actor, source, tokens[:7], negate)
+			matched, _, err := s.executeConditionWithExecutor(executor, actor, source, tokens[:7], negate)
 			return matched, 7, err
 		default:
 			return false, 0, fmt.Errorf("用法：/execute if|unless data <entity|block> ...")

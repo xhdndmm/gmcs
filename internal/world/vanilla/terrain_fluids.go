@@ -59,6 +59,9 @@ type terrainFluid struct {
 // LevelChunk.postProcessGeneration calls FluidState.spread once at each
 // marked position. Newly spread fluid does not get another immediate turn.
 func (r *Router) postProcessTerrainFluids(chunk *GeneratedChunk) {
+	if r == nil || chunk == nil {
+		return
+	}
 	if !r.setting.AquifersEnabled && len(chunk.terrainFluids) == 0 {
 		return
 	}
@@ -173,7 +176,11 @@ func (f terrainFluid) slope(c *featureWorld, x, y, z, depth, back int) int {
 		if f.isHole(c, nx, y, nz) {
 			return depth
 		}
-		if depth < f.slopeLimit {
+		limit := f.slopeLimit
+		if limit > 16 {
+			limit = 16
+		}
+		if depth < limit {
 			best = min(best, f.slope(c, nx, y, nz, depth+1, (dir+2)&3))
 		}
 	}
@@ -187,6 +194,9 @@ func (f terrainFluid) place(c *featureWorld, x, y, z, level int) {
 func (f terrainFluid) neighbors(c *featureWorld, x, y, z int) (sources, amount int) {
 	for _, d := range terrainFluidSides {
 		if level, ok := f.level(c.BlockAt(x+d[0], y, z+d[1])); ok {
+			if level < 0 {
+				level = 0
+			}
 			if level == 0 {
 				sources++
 			}

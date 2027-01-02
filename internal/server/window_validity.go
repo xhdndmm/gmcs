@@ -5,9 +5,84 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type r1808WindowStateRange struct {
+	start uint16
+	end   uint16
+	ok    bool
+}
+
+type r1808WindowRanges struct {
+	craftingTable    r1808WindowStateRange
+	stonecutter      r1808WindowStateRange
+	smithingTable    r1808WindowStateRange
+	loom             r1808WindowStateRange
+	cartographyTable r1808WindowStateRange
+	lectern          r1808WindowStateRange
+}
+
+func r1808LookupWindowRange(blockName string) r1808WindowStateRange {
+	def, ok := registry.BlockStateIDs[blockName]
+	if !ok {
+		return r1808WindowStateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(def)
+	if !ok {
+		return r1808WindowStateRange{}
+	}
+	return r1808WindowStateRange{start: r.Start, end: r.End, ok: true}
+}
+
+var r1808WindowBlockRanges = sync.OnceValue(func() r1808WindowRanges {
+	return r1808WindowRanges{
+		craftingTable:    r1808LookupWindowRange("minecraft:crafting_table"),
+		stonecutter:      r1808LookupWindowRange("minecraft:stonecutter"),
+		smithingTable:    r1808LookupWindowRange("minecraft:smithing_table"),
+		loom:             r1808LookupWindowRange("minecraft:loom"),
+		cartographyTable: r1808LookupWindowRange("minecraft:cartography_table"),
+		lectern:          r1808LookupWindowRange("minecraft:lectern"),
+	}
+})
+
+func (s *Server) r1808BlockInRangeAt(dim world.Dimension, pos [3]int, r r1808WindowStateRange) bool {
+	if s == nil || !r.ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return false
+	}
+	state := gameWorld.BlockAt(pos[0], pos[1], pos[2])
+	return state >= r.start && state <= r.end
+}
+
+func (s *Server) r1808ContainerMatchesAt(dim world.Dimension, pos [3]int, isCrafter bool, def *containerDef) bool {
+	if s == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return false
+	}
+	state := gameWorld.BlockAt(pos[0], pos[1], pos[2])
+	if isCrafter {
+		return isCrafterState(state)
+	}
+	gotDef, _, found := s.containerForState(state)
+	return found && gotDef == def
+}
 
 // 窗口有效性校验（原版 ServerPlayer.doTick → AbstractContainerMenu.stillValid
 // 每玩家 tick 检查一次，失效即关闭窗口并通知客户端）。
@@ -49,19 +124,12 @@ func (s *Server) containerStillValid(player *session, container *containerState)
 		return false
 	}
 	container.mu.Lock()
-	dim, pos, def, closed := container.dim, container.pos, container.def, container.closed
+	dim, pos, def, closed, isCrafter := container.dim, container.pos, container.def, container.closed, container.crafter != nil
 	container.mu.Unlock()
 	if closed || player.dimensionID() != dim {
 		return false
 	}
-	ok := s.blockStillIs(dim, pos, func(state uint16) bool {
-		if container.crafter != nil {
-			return isCrafterState(state)
-		}
-		gotDef, _, found := s.containerForState(state)
-		return found && gotDef == def
-	})
-	if !ok {
+	if !s.r1808ContainerMatchesAt(dim, pos, isCrafter, def) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -79,16 +147,10 @@ func (s *Server) craftStillValid(player *session, state *craftingState) bool {
 	if !hasPos {
 		return true
 	}
-	if !playerCanHoldWindow(player) {
+	if !playerCanHoldWindow(player) || player.dimensionID() != dim {
 		return false
 	}
-	if player.dimensionID() != dim {
-		return false
-	}
-	if !s.blockStillIs(dim, pos, func(state uint16) bool {
-		name, ok := s.blockNameOf(state)
-		return ok && name == "minecraft:crafting_table"
-	}) {
+	if !s.r1808BlockInRangeAt(dim, pos, r1808WindowBlockRanges().craftingTable) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -105,10 +167,7 @@ func (s *Server) stonecutterStillValid(player *session, state *stonecutterState)
 	if player.dimensionID() != dim {
 		return false
 	}
-	if !s.blockStillIs(dim, pos, func(state uint16) bool {
-		name, ok := s.blockNameOf(state)
-		return ok && name == "minecraft:stonecutter"
-	}) {
+	if !s.r1808BlockInRangeAt(dim, pos, r1808WindowBlockRanges().stonecutter) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -125,10 +184,7 @@ func (s *Server) smithingStillValid(player *session, state *smithingState) bool 
 	if player.dimensionID() != dim {
 		return false
 	}
-	if !s.blockStillIs(dim, pos, func(state uint16) bool {
-		name, ok := s.blockNameOf(state)
-		return ok && name == "minecraft:smithing_table"
-	}) {
+	if !s.r1808BlockInRangeAt(dim, pos, r1808WindowBlockRanges().smithingTable) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -145,10 +201,7 @@ func (s *Server) loomStillValid(player *session, state *loomState) bool {
 	if player.dimensionID() != dim {
 		return false
 	}
-	if !s.blockStillIs(dim, pos, func(state uint16) bool {
-		name, ok := s.blockNameOf(state)
-		return ok && name == "minecraft:loom"
-	}) {
+	if !s.r1808BlockInRangeAt(dim, pos, r1808WindowBlockRanges().loom) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -165,10 +218,7 @@ func (s *Server) cartographyStillValid(player *session, state *cartographyState)
 	if player.dimensionID() != dim {
 		return false
 	}
-	if !s.blockStillIs(dim, pos, func(state uint16) bool {
-		name, ok := s.blockNameOf(state)
-		return ok && name == "minecraft:cartography_table"
-	}) {
+	if !s.r1808BlockInRangeAt(dim, pos, r1808WindowBlockRanges().cartographyTable) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -185,10 +235,7 @@ func (s *Server) lecternStillValid(player *session, state *lecternState) bool {
 	if player.dimensionID() != dim {
 		return false
 	}
-	if !s.blockStillIs(dim, pos, func(state uint16) bool {
-		name, ok := s.blockNameOf(state)
-		return ok && name == "minecraft:lectern"
-	}) {
+	if !s.r1808BlockInRangeAt(dim, pos, r1808WindowBlockRanges().lectern) {
 		return false
 	}
 	return player.withinContainerReach(pos[0], pos[1], pos[2])
@@ -204,45 +251,62 @@ func (s *session) validateOpenWindow() {
 	if server == nil {
 		return
 	}
-	switch {
-	case s.connContainer() != nil:
-		if container := s.connContainer(); container != nil && !server.containerStillValid(s, container) {
+	if container := s.connContainer(); container != nil {
+		if !server.containerStillValid(s, container) {
 			server.closeContainer(s, true)
 		}
-	case s.getOpenCraft() != nil:
-		if state := s.getOpenCraft(); state != nil && !server.craftStillValid(s, state) {
+		return
+	}
+	if state := s.getOpenCraft(); state != nil {
+		if !server.craftStillValid(s, state) {
 			server.closeCrafting(s, true)
 		}
-	case s.getStonecutter() != nil:
-		if state := s.getStonecutter(); state != nil && !server.stonecutterStillValid(s, state) {
+		return
+	}
+	if state := s.getStonecutter(); state != nil {
+		if !server.stonecutterStillValid(s, state) {
 			server.closeStonecutter(s, true)
 		}
-	case s.getSmithing() != nil:
-		if state := s.getSmithing(); state != nil && !server.smithingStillValid(s, state) {
+		return
+	}
+	if state := s.getSmithing(); state != nil {
+		if !server.smithingStillValid(s, state) {
 			server.closeSmithing(s, true)
 		}
-	case s.getAnvil() != nil:
-		if state := s.getAnvil(); state != nil && !server.anvilStillValid(s, state) {
+		return
+	}
+	if state := s.getAnvil(); state != nil {
+		if !server.anvilStillValid(s, state) {
 			server.closeAnvil(s, true)
 		}
-	case s.getGrindstone() != nil:
-		if state := s.getGrindstone(); state != nil && !server.grindstoneStillValid(s, state) {
+		return
+	}
+	if state := s.getGrindstone(); state != nil {
+		if !server.grindstoneStillValid(s, state) {
 			server.closeGrindstone(s, true)
 		}
-	case s.getEnchanting() != nil:
-		if state := s.getEnchanting(); state != nil && !server.enchantingStillValid(s, state) {
+		return
+	}
+	if state := s.getEnchanting(); state != nil {
+		if !server.enchantingStillValid(s, state) {
 			server.closeEnchanting(s, true)
 		}
-	case s.getLoom() != nil:
-		if state := s.getLoom(); state != nil && !server.loomStillValid(s, state) {
+		return
+	}
+	if state := s.getLoom(); state != nil {
+		if !server.loomStillValid(s, state) {
 			server.closeLoom(s, true)
 		}
-	case s.getCartography() != nil:
-		if state := s.getCartography(); state != nil && !server.cartographyStillValid(s, state) {
+		return
+	}
+	if state := s.getCartography(); state != nil {
+		if !server.cartographyStillValid(s, state) {
 			server.closeCartography(s, true)
 		}
-	case s.getLectern() != nil:
-		if state := s.getLectern(); state != nil && !server.lecternStillValid(s, state) {
+		return
+	}
+	if state := s.getLectern(); state != nil {
+		if !server.lecternStillValid(s, state) {
 			server.closeLectern(s, true)
 		}
 	}

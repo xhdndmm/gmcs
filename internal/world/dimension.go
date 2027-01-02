@@ -45,12 +45,18 @@ var (
 	dimTypeIDCache [dimensionCount]int32
 )
 
+var (
+	r1803DimMinY        = [dimensionCount]int{WorldMinY, 0, 0}
+	r1803DimHeight      = [dimensionCount]int{WorldHeight, 256, 256}
+	r1803DimSections    = [dimensionCount]int{WorldHeight / SectionSize, 256 / SectionSize, 256 / SectionSize}
+	r1803DimHasSkyLight = [dimensionCount]bool{true, false, true}
+	r1803DimNames       = [dimensionCount]string{"minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"}
+	r1803DimNoiseNames  = [dimensionCount]string{"minecraft:overworld", "minecraft:nether", "minecraft:end"}
+)
+
 func (d Dimension) cacheIndex() int {
-	if d == DimensionNether {
-		return int(DimensionNether)
-	}
-	if d == DimensionEnd {
-		return int(DimensionEnd)
+	if d < dimensionCount {
+		return int(d)
 	}
 	return int(DimensionOverworld)
 }
@@ -62,27 +68,17 @@ func AllDimensions() []Dimension {
 
 // MinY 返回该维度最低方块的 Y 坐标（dimension_type 的 min_y）。
 func (d Dimension) MinY() int {
-	switch d {
-	case DimensionNether, DimensionEnd:
-		return 0
-	default:
-		return WorldMinY
-	}
+	return r1803DimMinY[d.cacheIndex()]
 }
 
 // Height 返回该维度的总高度（dimension_type 的 height）。
 func (d Dimension) Height() int {
-	switch d {
-	case DimensionNether, DimensionEnd:
-		return 256
-	default:
-		return WorldHeight
-	}
+	return r1803DimHeight[d.cacheIndex()]
 }
 
 // SectionCount 返回该维度需要发送/持久化的 section 数量。
 func (d Dimension) SectionCount() int {
-	return d.Height() / SectionSize
+	return r1803DimSections[d.cacheIndex()]
 }
 
 // HasSkyLight 报告维度是否传播天空光。1.21.11 的 dimension_type：
@@ -90,24 +86,12 @@ func (d Dimension) SectionCount() int {
 // 但天空光仍会从世界顶部向下传播，不能按下界处理。
 // 光照路径会为每个区块调用这里，因此保持纯函数，不能每次解析 JSON。
 func (d Dimension) HasSkyLight() bool {
-	switch d {
-	case DimensionOverworld, DimensionEnd:
-		return true
-	default:
-		return false
-	}
+	return r1803DimHasSkyLight[d.cacheIndex()]
 }
 
 // noiseSettingName 返回维度使用的原版噪声设置注册名。
 func (d Dimension) noiseSettingName() string {
-	switch d {
-	case DimensionNether:
-		return "minecraft:nether"
-	case DimensionEnd:
-		return "minecraft:end"
-	default:
-		return "minecraft:overworld"
-	}
+	return r1803DimNoiseNames[d.cacheIndex()]
 }
 
 // dimensionTypeName 返回维度使用的原版 dimension_type 注册名。
@@ -115,41 +99,55 @@ func (d Dimension) dimensionTypeName() string {
 	return d.Name()
 }
 
+func r1803InitSeaLevel() {
+	data, err := vanilla.Load()
+	if err != nil {
+		panic("world: 加载世界生成数据失败：" + err.Error())
+	}
+	for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
+		setting, err := data.NoiseSetting(dim.noiseSettingName())
+		if err != nil {
+			panic("world: 读取海平面失败：" + err.Error())
+		}
+		seaLevelCache[dim] = setting.SeaLevel
+	}
+}
+
+func r1803InitDimSettings() {
+	data, err := vanilla.Load()
+	if err != nil {
+		panic("world: 加载世界生成数据失败：" + err.Error())
+	}
+	for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
+		setting, err := data.DimensionType(dim.dimensionTypeName())
+		if err != nil {
+			panic("world: 读取维度设置失败：" + err.Error())
+		}
+		dimSettingsCache[dim] = setting
+	}
+}
+
+func r1803InitDimTypeID() {
+	for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
+		id, ok := registry.SyncEntryID("minecraft:dimension_type", dim.Name())
+		if !ok {
+			panic("world: 同步注册表缺少维度类型 " + dim.Name())
+		}
+		dimTypeIDCache[dim] = id
+	}
+}
+
 // SeaLevel 返回该维度噪声设置中的 sea_level（原版
 // NoiseGeneratorSettings.seaLevel / ServerLevel.getSeaLevel()）。
 // 主世界为 63（最高水方块位于 62），下界为 32，末地为 0。
 func (d Dimension) SeaLevel() int {
-	seaLevelOnce.Do(func() {
-		data, err := vanilla.Load()
-		if err != nil {
-			panic("world: 加载世界生成数据失败：" + err.Error())
-		}
-		for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
-			setting, err := data.NoiseSetting(dim.noiseSettingName())
-			if err != nil {
-				panic("world: 读取海平面失败：" + err.Error())
-			}
-			seaLevelCache[dim] = setting.SeaLevel
-		}
-	})
+	seaLevelOnce.Do(r1803InitSeaLevel)
 	return seaLevelCache[d.cacheIndex()]
 }
 
 // DimensionSettings 返回该维度的原版 dimension_type 设置（刷怪亮度等）。
 func (d Dimension) DimensionSettings() vanilla.DimensionSettings {
-	dimSettingsOnce.Do(func() {
-		data, err := vanilla.Load()
-		if err != nil {
-			panic("world: 加载世界生成数据失败：" + err.Error())
-		}
-		for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
-			setting, err := data.DimensionType(dim.dimensionTypeName())
-			if err != nil {
-				panic("world: 读取维度设置失败：" + err.Error())
-			}
-			dimSettingsCache[dim] = setting
-		}
-	})
+	dimSettingsOnce.Do(r1803InitDimSettings)
 	return dimSettingsCache[d.cacheIndex()]
 }
 
@@ -162,28 +160,13 @@ func (d Dimension) SectionRange() (int, int) {
 
 // Name 返回维度的命名空间 ID（Login/Respawn 包的 dimension name）。
 func (d Dimension) Name() string {
-	switch d {
-	case DimensionNether:
-		return "minecraft:the_nether"
-	case DimensionEnd:
-		return "minecraft:the_end"
-	default:
-		return "minecraft:overworld"
-	}
+	return r1803DimNames[d.cacheIndex()]
 }
 
 // TypeID 返回同步注册表 minecraft:dimension_type 中该维度的条目 ID
 // （Login/Respawn 包的 dimension type）。缺失属于部署错误。
 func (d Dimension) TypeID() int32 {
-	dimTypeIDOnce.Do(func() {
-		for _, dim := range [...]Dimension{DimensionOverworld, DimensionNether, DimensionEnd} {
-			id, ok := registry.SyncEntryID("minecraft:dimension_type", dim.Name())
-			if !ok {
-				panic("world: 同步注册表缺少维度类型 " + dim.Name())
-			}
-			dimTypeIDCache[dim] = id
-		}
-	})
+	dimTypeIDOnce.Do(r1803InitDimTypeID)
 	return dimTypeIDCache[d.cacheIndex()]
 }
 
@@ -197,13 +180,27 @@ func ParseDimension(name string) (Dimension, bool) {
 	if len(normalized) >= len("minecraft:") && equalFoldASCII(normalized[:len("minecraft:")], "minecraft:") {
 		normalized = normalized[len("minecraft:"):]
 	}
-	switch {
-	case equalFoldASCII(normalized, "overworld"):
-		return DimensionOverworld, true
-	case equalFoldASCII(normalized, "the_nether"), equalFoldASCII(normalized, "nether"):
-		return DimensionNether, true
-	case equalFoldASCII(normalized, "the_end"), equalFoldASCII(normalized, "end"):
-		return DimensionEnd, true
+	switch len(normalized) {
+	case len("overworld"):
+		if equalFoldASCII(normalized, "overworld") {
+			return DimensionOverworld, true
+		}
+	case len("the_nether"):
+		if equalFoldASCII(normalized, "the_nether") {
+			return DimensionNether, true
+		}
+	case len("nether"):
+		if equalFoldASCII(normalized, "nether") {
+			return DimensionNether, true
+		}
+	case len("the_end"):
+		if equalFoldASCII(normalized, "the_end") {
+			return DimensionEnd, true
+		}
+	case len("end"):
+		if equalFoldASCII(normalized, "end") {
+			return DimensionEnd, true
+		}
 	}
 	return 0, false
 }

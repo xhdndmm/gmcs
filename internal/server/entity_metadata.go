@@ -127,19 +127,51 @@ func playerSleepingPosPacket(player *session) []byte {
 		player.entityID, protocol.EntityMetadataSleepingPosIndex, headPos)
 }
 
+func r1906PlayerPoseAndSleepPos(player *session) (pose byte, sleepPos []byte) {
+	if player == nil {
+		return playerPoseStanding, nil
+	}
+	player.stateMu.Lock()
+	asleep := player.sleeping
+	var headPos [3]int
+	hasHead := asleep && player.sleepBedHead != nil
+	if hasHead {
+		headPos = *player.sleepBedHead
+	}
+	player.stateMu.Unlock()
+	if asleep {
+		pose = playerPoseSleeping
+		if hasHead {
+			sleepPos = protocol.EncodeEntityMetadataOptionalBlockPos(
+				player.entityID, protocol.EntityMetadataSleepingPosIndex, &headPos)
+		}
+		return pose, sleepPos
+	}
+	state := player.poseState.Load()
+	if state == 0 {
+		return playerPoseStanding, nil
+	}
+	return byte(state - 1), nil
+}
+
 func (s *Server) playerEntityMetadataPackets(player *session) [][]byte {
 	if s == nil || player == nil {
 		return nil
 	}
-	packets := make([][]byte, 0, 6)
+	pose, sleepPos := r1906PlayerPoseAndSleepPos(player)
+	capN := 5
+	if sleepPos != nil {
+		capN = 6
+	}
+	packets := make([][]byte, 0, capN)
 	packets = append(packets,
 		s.playerSkinPacket(player),
 		playerMainHandPacket(player),
-		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
+		playerPoseMetadata(player.entityID, pose),
 		playerSharedFlagsPacket(player),
 		playerLivingFlagsPacket(player),
 	)
-	if sleepPos := playerSleepingPosPacket(player); sleepPos != nil {
+	if sleepPos != nil {
 		packets = append(packets, sleepPos)
 	}
 	return packets
@@ -152,13 +184,18 @@ func playerStateMetadataPackets(player *session) [][]byte {
 	if player == nil {
 		return nil
 	}
-	packets := make([][]byte, 0, 4)
+	pose, sleepPos := r1906PlayerPoseAndSleepPos(player)
+	capN := 3
+	if sleepPos != nil {
+		capN = 4
+	}
+	packets := make([][]byte, 0, capN)
 	packets = append(packets,
-		playerPoseMetadata(player.entityID, playerCurrentPose(player)),
+		playerPoseMetadata(player.entityID, pose),
 		playerSharedFlagsPacket(player),
 		playerLivingFlagsPacket(player),
 	)
-	if sleepPos := playerSleepingPosPacket(player); sleepPos != nil {
+	if sleepPos != nil {
 		packets = append(packets, sleepPos)
 	}
 	return packets

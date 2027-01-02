@@ -100,6 +100,54 @@ var campfireBlockEntityTypeID = sync.OnceValue(func() int32 {
 	return id
 })
 
+type r1705CampfireTableData struct {
+	campfireStart      uint16
+	campfireEnd        uint16
+	campfireOK         bool
+	soulCampfireStart  uint16
+	soulCampfireEnd    uint16
+	soulCampfireOK     bool
+	lavaCauldronStart  uint16
+	lavaCauldronEnd    uint16
+	lavaCauldronOK     bool
+	waterCauldronStart uint16
+	waterCauldronEnd   uint16
+	waterCauldronOK    bool
+	potionItemID       int32
+	splashPotionItemID int32
+}
+
+var r1705CampfireTables = sync.OnceValue(func() r1705CampfireTableData {
+	var d r1705CampfireTableData
+	if def, ok := registry.BlockStateIDs[campfireBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && int(r.End-r.Start)+1 == campfireStatesPerBlock {
+			d.campfireStart, d.campfireEnd, d.campfireOK = r.Start, r.End, true
+		}
+	}
+	if def, ok := registry.BlockStateIDs[soulCampfireBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && int(r.End-r.Start)+1 == campfireStatesPerBlock {
+			d.soulCampfireStart, d.soulCampfireEnd, d.soulCampfireOK = r.Start, r.End, true
+		}
+	}
+	if def, ok := registry.BlockStateIDs["minecraft:lava_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			d.lavaCauldronStart, d.lavaCauldronEnd, d.lavaCauldronOK = r.Start, r.End, true
+		}
+	}
+	if def, ok := registry.BlockStateIDs["minecraft:water_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			d.waterCauldronStart, d.waterCauldronEnd, d.waterCauldronOK = r.Start, r.End, true
+		}
+	}
+	if id, err := registry.ItemID("minecraft:potion"); err == nil {
+		d.potionItemID = id
+	}
+	if id, err := registry.ItemID("minecraft:splash_potion"); err == nil {
+		d.splashPotionItemID = id
+	}
+	return d
+})
+
 // isCampfireBlockName 报告方块名是否为营火或灵魂营火（两种方块共用烹饪逻辑）。
 func isCampfireBlockName(name string) bool {
 	return name == campfireBlockName || name == soulCampfireBlockName
@@ -115,15 +163,17 @@ func isCampfireBlockName(name string) bool {
 // （20675..20678 为 lit=true、20679..20682 为 lit=false），区间长度不匹配时
 // 返回 false 而不猜测。
 func campfireStateRange(state uint16) (base, offset uint16, ok bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isCampfireBlockName(name) {
+	if state == world.AirBlock {
 		return 0, 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || int(r.End-r.Start)+1 != campfireStatesPerBlock {
-		return 0, 0, false
+	t := r1705CampfireTables()
+	if t.campfireOK && state >= t.campfireStart && state <= t.campfireEnd {
+		return t.campfireStart, state - t.campfireStart, true
 	}
-	return r.Start, state - r.Start, true
+	if t.soulCampfireOK && state >= t.soulCampfireStart && state <= t.soulCampfireEnd {
+		return t.soulCampfireStart, state - t.soulCampfireStart, true
+	}
+	return 0, 0, false
 }
 
 // campfireLitOf 报告方块状态是否为点燃的营火（含灵魂营火）。
@@ -152,8 +202,12 @@ func campfireLitState(state uint16, lit bool) (uint16, bool) {
 
 // isCampfireState 报告方块状态是否为营火（含灵魂营火）。
 func isCampfireState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && isCampfireBlockName(name)
+	if state == world.AirBlock {
+		return false
+	}
+	t := r1705CampfireTables()
+	return (t.campfireOK && state >= t.campfireStart && state <= t.campfireEnd) ||
+		(t.soulCampfireOK && state >= t.soulCampfireStart && state <= t.soulCampfireEnd)
 }
 
 // standingCampfireDamage 返回实体脚部所在方块为点燃营火时的每次伤害：
@@ -164,21 +218,20 @@ func standingCampfireDamageState(state uint16) (float32, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isCampfireBlockName(name) {
-		return 0, false
+	t := r1705CampfireTables()
+	if t.campfireOK && state >= t.campfireStart && state <= t.campfireEnd {
+		if (state-t.campfireStart)%campfireFacingStates >= campfireLitStates {
+			return 0, false
+		}
+		return campfireStandingDamage, true
 	}
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || int(r.End-r.Start)+1 != campfireStatesPerBlock {
-		return 0, false
-	}
-	if (state-r.Start)%campfireFacingStates >= campfireLitStates {
-		return 0, false
-	}
-	if name == soulCampfireBlockName {
+	if t.soulCampfireOK && state >= t.soulCampfireStart && state <= t.soulCampfireEnd {
+		if (state-t.soulCampfireStart)%campfireFacingStates >= campfireLitStates {
+			return 0, false
+		}
 		return soulCampfireStandingDamage, true
 	}
-	return campfireStandingDamage, true
+	return 0, false
 }
 
 func standingCampfireDamage(w *world.World, x, y, z float64) (float32, bool) {
@@ -192,14 +245,11 @@ func standingCauldronsState(state uint16) (lava, water bool) {
 	if state == world.AirBlock {
 		return false, false
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false, false
-	}
-	switch name {
-	case "minecraft:lava_cauldron":
+	t := r1705CampfireTables()
+	if t.lavaCauldronOK && state >= t.lavaCauldronStart && state <= t.lavaCauldronEnd {
 		return true, false
-	case "minecraft:water_cauldron":
+	}
+	if t.waterCauldronOK && state >= t.waterCauldronStart && state <= t.waterCauldronEnd {
 		return false, true
 	}
 	return false, false
@@ -294,7 +344,13 @@ func (s *Server) tickCampfires() {
 		s.campfireMu.Unlock()
 		return
 	}
-	states := make([]*campfireState, 0, len(s.campfires))
+	var stackStates [16]*campfireState
+	var states []*campfireState
+	if len(s.campfires) <= len(stackStates) {
+		states = stackStates[:0]
+	} else {
+		states = make([]*campfireState, 0, len(s.campfires))
+	}
 	for _, state := range s.campfires {
 		states = append(states, state)
 	}
@@ -614,9 +670,10 @@ func (s *Server) tryCampfireUse(player *session, w *world.World, use protocol.Us
 		} else if held.ItemID != 0 && held.ItemID == bucketWaterItemID {
 			extinguishKind = extinguishWaterBucket
 		} else if held.ItemID != 0 && held.PotionID == 0 {
-			if heldName, _ := registry.ItemName(held.ItemID); heldName == "minecraft:potion" {
+			ct := r1705CampfireTables()
+			if held.ItemID == ct.potionItemID && ct.potionItemID != 0 {
 				extinguishKind = extinguishWaterBottle
-			} else if heldName == "minecraft:splash_potion" {
+			} else if held.ItemID == ct.splashPotionItemID && ct.splashPotionItemID != 0 {
 				extinguishKind = extinguishSplashWater
 			}
 		}

@@ -42,15 +42,10 @@ func (s *Server) teleportChorusFruit(player *session) bool {
 	if !finitePose(x, y, z, yaw, pitch) {
 		return false
 	}
-	nextDelta := func() int {
-		a := int(s.nextInt(chorusFruitTeleportRange))
-		b := int(s.nextInt(chorusFruitTeleportRange))
-		return a - b
-	}
 	for attempt := 0; attempt < chorusFruitTeleportAttempts; attempt++ {
-		dx := nextDelta()
-		dy := nextDelta()
-		dz := nextDelta()
+		dx := int(s.nextInt(chorusFruitTeleportRange)) - int(s.nextInt(chorusFruitTeleportRange))
+		dy := int(s.nextInt(chorusFruitTeleportRange)) - int(s.nextInt(chorusFruitTeleportRange))
+		dz := int(s.nextInt(chorusFruitTeleportRange)) - int(s.nextInt(chorusFruitTeleportRange))
 		tx, ty, tz := x+float64(dx), y+float64(dy), z+float64(dz)
 		if !finitePosition(tx, ty, tz) || !s.insideBorder(tx, tz) {
 			continue

@@ -215,6 +215,35 @@ func (s *Server) tickDriedGhasts(elapsed int32) {
 	}
 }
 
+func (s *Server) r1808AdvanceDriedGhastProgress(key containerKey, elapsed int32) (int32, bool) {
+	s.driedGhastMu.Lock()
+	if s.driedGhasts == nil {
+		s.driedGhastMu.Unlock()
+		return 0, false
+	}
+	entry := s.driedGhasts[key]
+	if entry == nil {
+		s.driedGhastMu.Unlock()
+		return 0, false
+	}
+	if elapsed > 0 {
+		entry.ticks += elapsed
+	}
+	ticks := entry.ticks
+	s.driedGhastMu.Unlock()
+	return ticks, true
+}
+
+func (s *Server) r1808ResetDriedGhastProgressIfNonZero(key containerKey) {
+	s.driedGhastMu.Lock()
+	if s.driedGhasts != nil {
+		if entry := s.driedGhasts[key]; entry != nil && entry.ticks != 0 {
+			entry.ticks = 0
+		}
+	}
+	s.driedGhastMu.Unlock()
+}
+
 // tickDriedGhastAt 推进单个干燥恶魂：未加载区块中的条目视为冻结（并删除，
 // 区块重新加载时由 registerLoadedChunkBlocks 重新登记），方块已不是干燥恶魂
 // 时删除条目。
@@ -233,16 +262,21 @@ func (s *Server) tickDriedGhastAt(key containerKey, elapsed int32) {
 	}
 	if !info.waterlogged {
 		// 离开水：暂停计时，已完成的 hydration 阶段保留在方块状态里。
-		s.setDriedGhastProgress(key.dim, pos, 0)
+		s.r1808ResetDriedGhastProgressIfNonZero(key)
 		return
 	}
-	progress := s.driedGhastProgressOf(key.dim, pos, elapsed)
+	progress, present := s.r1808AdvanceDriedGhastProgress(key, elapsed)
+	if !present {
+		return
+	}
+	changed := false
 	for {
 		if info.hydration < driedGhastMaxHydration {
 			if progress < driedGhastHydrationTicks {
 				break
 			}
 			progress -= driedGhastHydrationTicks
+			changed = true
 			info.hydration++
 			next, ok := driedGhastState(info.facing, info.hydration, info.waterlogged)
 			if !ok || !w.SetBlock(pos[0], pos[1], pos[2], next) {
@@ -258,7 +292,9 @@ func (s *Server) tickDriedGhastAt(key containerKey, elapsed int32) {
 		s.reviveDriedGhast(key, w, pos)
 		return
 	}
-	s.setDriedGhastProgress(key.dim, pos, progress)
+	if changed {
+		s.setDriedGhastProgress(key.dim, pos, progress)
+	}
 }
 
 // reviveDriedGhast 把完全水合的干燥恶魂变为空气，并在原位生成幼年快乐恶魂。

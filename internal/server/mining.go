@@ -201,7 +201,7 @@ func (s *Server) miningSpeedWithTool(player *session, held item.Stack, tool regi
 	if !player.playerOnGround() {
 		speed /= 5
 	}
-	if enchantLevel(held, enchants().aquaAffinity) <= 0 {
+	if len(held.Enchantments) == 0 || enchantLevel(held, enchants().aquaAffinity) <= 0 {
 		if w := player.playerWorld(); w != nil {
 			x, y, z, _, _ := player.playerPosition()
 			if headInWater(w, x, y, z) {
@@ -307,19 +307,48 @@ func (s *Server) broadcastBlockDestruction(dim world.Dimension, entityID int32, 
 // blockBreakDenied 报告破坏是否被原版级规则拒绝（返回 true 时调用方应回发
 // 方块状态纠正）：创造模式下持有 can_destroy_blocks_in_creative=false 的
 // 物品（剑/三叉戟/重锤），或方块为 GameMasterBlock（非管理员不可破坏）。
+var r1508WaterStateID = sync.OnceValue(func() uint16 {
+	return registry.BlockStateIDs["minecraft:water"]
+})
+
+var r2106GameMasterStateTable = sync.OnceValue(func() []bool {
+	var maxState uint16
+	ranges := make([]registry.BlockStateRange, 0, len(gameMasterBlockNames))
+	for name := range gameMasterBlockNames {
+		def, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for st := int(r.Start); st <= int(r.End); st++ {
+			table[st] = true
+		}
+	}
+	return table
+})
+
 func (s *Server) blockBreakDenied(player *session, held item.Stack, state uint16) bool {
-	if player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state) {
+	gm := player.gameModeID()
+	if gm == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state) {
 		return true
 	}
-	if player.gameModeID() == uint8(config.GameModeCreative) {
+	if gm == uint8(config.GameModeCreative) {
 		if tool, ok := registry.ItemTool(held.ItemID); ok && !tool.CanDestroyInCreative {
 			return true
 		}
 	}
-	if name, ok := s.blockNameOf(state); ok && gameMasterBlockNames[name] {
-		return true
-	}
-	return false
+	table := r2106GameMasterStateTable()
+	return int(state) < len(table) && table[state]
 }
 
 // removeBlockAndBroadcast 把方块置为空气并把变化广播给附近玩家、红石与流体系统。
@@ -329,7 +358,7 @@ func (s *Server) removeBlockAndBroadcast(dim world.Dimension, w *world.World, x,
 	if registry.IsWaterloggedState(current) {
 		// 破坏含水方块后保留水源（原版 waterlogged 方块移除时流体状态
 		// 仍在方块位置；这里用水源状态代替）。
-		next = registry.BlockStateIDs["minecraft:water"]
+		next = r1508WaterStateID()
 	}
 	if !w.SetBlock(x, y, z, next) {
 		return false
@@ -589,8 +618,9 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 	}
 	state := w.BlockAtNoLoad(action.X, action.Y, action.Z)
 	held := player.inventory.Get(player.selectedHotbarSlot()) // 读循环：可直接访问物品栏
-	if player.gameModeID() == uint8(config.GameModeSpectator) ||
-		(player.gameModeID() == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
+	gm := player.gameModeID()
+	if gm == uint8(config.GameModeSpectator) ||
+		(gm == uint8(config.GameModeAdventure) && !held.AdventureCanBreak(state)) {
 		// 旁观/冒险（原版 mayInteract/mayBuild 拒绝）：回发方块状态。
 		player.sendBlockCorrection(action.X, action.Y, action.Z)
 		return
@@ -603,7 +633,7 @@ func (s *Server) startDestroyBlock(player *session, action protocol.PlayerAction
 		s.teleportDragonEgg(w, dim, action.X, action.Y, action.Z)
 		return
 	}
-	if player.gameModeID() == uint8(config.GameModeCreative) {
+	if gm == uint8(config.GameModeCreative) {
 		// 原版：创造模式在 START 时立即破坏（含 canDestroyBlock /
 		// GameMasterBlock 校验；被拒绝时回发方块状态）。
 		s.destroyBlockByPlayer(player, held, dim, action.X, action.Y, action.Z, state)
@@ -893,6 +923,41 @@ func (s *Server) completeDelayedDestroy(player *session, held item.Stack, dim wo
 	}
 }
 
+var r2106WindowHookStateTable = sync.OnceValue(func() []uint8 {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	// 0 = unknown, 1 = no static hook, 2 = has static hook
+	table := make([]uint8, int(maxState)+1)
+	for name, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start {
+			continue
+		}
+		flag := uint8(1)
+		if registry.IsSignName(name) || isCampfireBlockName(name) || isShelfBlockName(name) ||
+			isPlayerHeadBlockName(name) || isCandleCakeBlockName(name) {
+			flag = 2
+		} else {
+			switch name {
+			case grindstoneBlockName, enchantingTableName, chiseledBookshelfName,
+				decoratedPotName, beehiveBlockName, beeNestBlockName,
+				jukeboxBlockName, crafterBlockName, lecternBlockName,
+				trialSpawnerBlockName, vaultBlockName, lodestoneBlockName,
+				"minecraft:loom", "minecraft:cartography_table":
+				flag = 2
+			}
+		}
+		for st := int(r.Start); st <= int(r.End); st++ {
+			table[st] = flag
+		}
+	}
+	return table
+})
+
 // breakHasWindowHooks 报告破坏该方块是否会触碰破坏者会话的窗口状态
 // （容器内容物、铁砧/砂轮机/附魔台/织布机/制图台/讲台窗口关闭、活塞联动），
 // 或需要在读循环完成内容物掉落与方块实体/运行时状态清理：这类方块的延迟
@@ -903,6 +968,15 @@ func (s *Server) breakHasWindowHooks(state uint16) bool {
 	}
 	if isAnvilState(state) || s.isPistonState(state) || s.isPistonHeadState(state) {
 		return true
+	}
+	table := r2106WindowHookStateTable()
+	if int(state) < len(table) {
+		switch table[state] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {

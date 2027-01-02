@@ -158,10 +158,52 @@ var (
 	gravelFlintChances = [...]uint32{1000, 1429, 2500, 10000}
 )
 
+var r2106OverrideDropSlices = sync.OnceValue(func() map[string][]blockDropSpec {
+	backing := make([]blockDropSpec, 0, len(blockDropOverrides))
+	keys := make([]string, 0, len(blockDropOverrides))
+	for k, spec := range blockDropOverrides {
+		keys = append(keys, k)
+		backing = append(backing, spec)
+	}
+	m := make(map[string][]blockDropSpec, len(keys))
+	for i, k := range keys {
+		m[k] = backing[i : i+1 : i+1]
+	}
+	return m
+})
+
+var r2106SelfDropSlices = sync.OnceValue(func() map[string][]blockDropSpec {
+	type entry struct {
+		blockName string
+		itemName  string
+	}
+	entries := make([]entry, 0, len(registry.BlockStateIDs))
+	for name := range registry.BlockStateIDs {
+		itemName := name
+		if wallItem := wallVariantItem(name); wallItem != "" {
+			itemName = wallItem
+		}
+		if _, err := registry.ItemID(itemName); err == nil {
+			entries = append(entries, entry{blockName: name, itemName: itemName})
+		}
+	}
+	backing := make([]blockDropSpec, len(entries))
+	m := make(map[string][]blockDropSpec, len(entries))
+	for i, e := range entries {
+		backing[i] = blockDropSpec{Item: e.itemName, Count: 1}
+		m[e.blockName] = backing[i : i+1 : i+1]
+	}
+	return m
+})
+
 // blocksNeverDropping 是无论是否精准采集都不掉落的方块。
 func blocksNeverDropping(name string) bool {
 	switch name {
 	case "minecraft:water", "minecraft:lava", "minecraft:bedrock",
+		"minecraft:barrier", "minecraft:light",
+		"minecraft:command_block", "minecraft:repeating_command_block", "minecraft:chain_command_block",
+		"minecraft:structure_block", "minecraft:structure_void", "minecraft:jigsaw",
+		"minecraft:end_portal_frame", "minecraft:end_portal", "minecraft:nether_portal", "minecraft:end_gateway",
 		"minecraft:spawner", "minecraft:trial_spawner", "minecraft:vault",
 		"minecraft:frosted_ice", "minecraft:budding_amethyst",
 		"minecraft:reinforced_deepslate":
@@ -366,27 +408,30 @@ func (s *Server) cropDrops(name string, state uint16, fortune int32) ([]blockDro
 
 // wallVariantItem 返回墙式方块对应的物品名（原版战利品表的自映射）。
 func wallVariantItem(name string) string {
-	switch {
-	case strings.HasSuffix(name, "_wall_hanging_sign"):
-		return strings.TrimSuffix(name, "_wall_hanging_sign") + "_hanging_sign"
-	case strings.HasSuffix(name, "_wall_sign"):
-		return strings.TrimSuffix(name, "_wall_sign") + "_sign"
-	case strings.HasSuffix(name, "_wall_banner"):
-		return strings.TrimSuffix(name, "_wall_banner") + "_banner"
-	case name == copperWallTorchName:
+	if base, ok := strings.CutSuffix(name, "_wall_hanging_sign"); ok {
+		return base + "_hanging_sign"
+	}
+	if base, ok := strings.CutSuffix(name, "_wall_sign"); ok {
+		return base + "_sign"
+	}
+	if base, ok := strings.CutSuffix(name, "_wall_banner"); ok {
+		return base + "_banner"
+	}
+	switch name {
+	case copperWallTorchName:
 		return copperTorchName
-	case name == "minecraft:wall_torch":
+	case "minecraft:wall_torch":
 		return "minecraft:torch"
-	case name == "minecraft:soul_wall_torch":
+	case "minecraft:soul_wall_torch":
 		return "minecraft:soul_torch"
-	case name == "minecraft:redstone_wall_torch":
+	case "minecraft:redstone_wall_torch":
 		return "minecraft:redstone_torch"
 	}
-	if strings.HasSuffix(name, "_wall_head") {
-		return strings.TrimSuffix(name, "_wall_head") + "_head"
+	if base, ok := strings.CutSuffix(name, "_wall_head"); ok {
+		return base + "_head"
 	}
-	if strings.HasSuffix(name, "_wall_skull") {
-		return strings.TrimSuffix(name, "_wall_skull") + "_skull"
+	if base, ok := strings.CutSuffix(name, "_wall_skull"); ok {
+		return base + "_skull"
 	}
 	return ""
 }
@@ -489,7 +534,7 @@ func (s *Server) removeDoublePlantPair(w *world.World, dim world.Dimension, x, y
 	if !known || otherUpper == upper {
 		return
 	}
-	if w.SetBlock(x, ny, z, world.AirBlock) {
+	if w.SetBlockLoaded(x, ny, z, world.AirBlock) {
 		s.broadcastBlockUpdate(dim, x, ny, z, int32(world.AirBlock))
 	}
 }
@@ -543,8 +588,8 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	}
 	// 花盆：掉落花盆本身与盆内植物；potted_azalea_bush 的物品名与状态后缀
 	// 不同，需要单独映射。
-	if strings.HasPrefix(name, "minecraft:potted_") {
-		plant := "minecraft:" + strings.TrimPrefix(name, "minecraft:potted_")
+	if suffix, ok := strings.CutPrefix(name, "minecraft:potted_"); ok {
+		plant := "minecraft:" + suffix
 		switch plant {
 		case "minecraft:azalea_bush":
 			plant = "minecraft:azalea"
@@ -665,6 +710,9 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 
 	if silk {
 		// 原版可被精准采集保留的方块：掉落方块本身（存在对应物品时）。
+		if drops, ok := r2106SelfDropSlices()[name]; ok {
+			return drops
+		}
 		itemName := name
 		if wallItem := wallVariantItem(name); wallItem != "" {
 			itemName = wallItem
@@ -755,10 +803,13 @@ func (s *Server) blockDrops(state uint16, held item.Stack) []blockDropSpec {
 	}
 
 	// 黏土/雪块：固定数量。
-	if spec, ok := blockDropOverrides[name]; ok {
-		return []blockDropSpec{spec}
+	if drops, ok := r2106OverrideDropSlices()[name]; ok {
+		return drops
 	}
 	// 墙式告示牌/旗帜/火把掉落对应的站立变体。
+	if drops, ok := r2106SelfDropSlices()[name]; ok {
+		return drops
+	}
 	itemName := name
 	if wallItem := wallVariantItem(name); wallItem != "" {
 		itemName = wallItem
@@ -824,6 +875,16 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 	if !s.rules.doTileDrops.Load() {
 		return
 	}
+	var headEntity world.BlockEntity
+	hasHeadEntity := false
+	if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
+		if w := s.worldFor(dim); w != nil {
+			if entity, err := w.BlockEntityAt(x, y, z); err == nil {
+				headEntity = entity
+				hasHeadEntity = true
+			}
+		}
+	}
 	for _, stack := range s.blockLootStacks(state, held) {
 		if stack.IsEmpty() {
 			continue
@@ -831,12 +892,8 @@ func (s *Server) dropBlockItem(dim world.Dimension, state uint16, x, y, z int, h
 		if shulkerBox {
 			stack = stack.WithContainerContents(contents)
 		}
-		if name, ok := s.blockNameOf(state); ok && isPlayerHeadBlockName(name) {
-			if w := s.worldFor(dim); w != nil {
-				if entity, err := w.BlockEntityAt(x, y, z); err == nil {
-					stack = attachBlockEntityPlayerProfile(stack, entity)
-				}
-			}
+		if hasHeadEntity {
+			stack = attachBlockEntityPlayerProfile(stack, headEntity)
 		}
 		vx := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2
 		vz := (float64(s.nextRandom()%1000)/1000 - 0.5) * 0.2

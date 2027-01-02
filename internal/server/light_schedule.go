@@ -170,7 +170,12 @@ func (s *Server) tickDeferredLight(players []*session) int {
 // Light Update 覆盖（例如客户端已持有该区块但光照 revision 在编码前再次
 // 变化），向已发送该区块的附近玩家重发完整 ChunkData，保证客户端光照最终
 // 一致。正常情况下 Light Update 足够，不重发完整区块。
+const r1803LightResendStackTargets = 16
+
 func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, pos world.ChunkPos) {
+	if len(players) == 0 {
+		return
+	}
 	gameWorld := s.worldFor(dim)
 	if gameWorld == nil {
 		return
@@ -182,15 +187,11 @@ func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, 
 	if !chunk.HasPendingLight() {
 		return
 	}
-	pf := s.chunkPacketPooled(dim, pos, chunk)
-	if pf == nil || len(pf.Bytes()) == 0 {
-		pf.Release()
-		return
-	}
-	defer pf.Release()
 	centerX := float64(pos.X<<4) + 8
 	centerZ := float64(pos.Z<<4) + 8
 	const maxDistSq = mobMoveBroadcastRange * mobMoveBroadcastRange
+	var stackTargets [r1803LightResendStackTargets]*session
+	targets := stackTargets[:0]
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim {
 			continue
@@ -204,6 +205,18 @@ func (s *Server) resendLightDirtyChunk(players []*session, dim world.Dimension, 
 		if !player.chunkSent(pos) {
 			continue
 		}
+		targets = append(targets, player)
+	}
+	if len(targets) == 0 {
+		return
+	}
+	pf := s.chunkPacketPooled(dim, pos, chunk)
+	if pf == nil || len(pf.Bytes()) == 0 {
+		pf.Release()
+		return
+	}
+	defer pf.Release()
+	for _, player := range targets {
 		player.tryWritePooled(pf.Retain())
 	}
 }

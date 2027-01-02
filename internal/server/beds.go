@@ -13,31 +13,81 @@ import (
 	"gmcs/internal/world"
 )
 
-type bedStateInfo struct {
-	name     string
+type r1807BedStateEntry struct {
 	table    [4][2]uint16
-	facing   int
-	part     int
+	bedID    uint16
+	facing   uint8
+	part     uint8
 	occupied bool
+	valid    bool
 }
 
-var bedStateTable = sync.OnceValue(func() map[uint16]bedStateInfo {
-	m := make(map[uint16]bedStateInfo, len(registry.PlacementBeds)*16)
-	for name, table := range registry.PlacementBeds {
+type r1807BedTableData struct {
+	minState     uint16
+	maxState     uint16
+	entries      []r1807BedStateEntry
+	ok           bool
+	anchorRange  registry.BlockStateRange
+	hasAnchorRng bool
+}
+
+var r1807BedStateTable = sync.OnceValue(func() *r1807BedTableData {
+	data := &r1807BedTableData{}
+	if def, ok := registry.BlockStateIDs[respawnAnchorName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			data.anchorRange = r
+			data.hasAnchorRng = true
+		}
+	}
+	tmp := make(map[uint16]r1807BedStateEntry, len(registry.PlacementBeds)*16)
+	first := true
+	bedID := uint16(1)
+	for _, table := range registry.PlacementBeds {
 		for facing := 0; facing < 4; facing++ {
 			for part := 0; part < 2; part++ {
 				falseState := table[facing][part]
-				m[falseState] = bedStateInfo{
-					name: name, table: table, facing: facing, part: part, occupied: false,
+				trueState := falseState - 2
+				tmp[falseState] = r1807BedStateEntry{
+					table: table, bedID: bedID, facing: uint8(facing), part: uint8(part), occupied: false, valid: true,
 				}
-				m[falseState-2] = bedStateInfo{
-					name: name, table: table, facing: facing, part: part, occupied: true,
+				tmp[trueState] = r1807BedStateEntry{
+					table: table, bedID: bedID, facing: uint8(facing), part: uint8(part), occupied: true, valid: true,
+				}
+				for _, st := range [2]uint16{falseState, trueState} {
+					if first {
+						data.minState, data.maxState = st, st
+						first = false
+					} else {
+						if st < data.minState {
+							data.minState = st
+						}
+						if st > data.maxState {
+							data.maxState = st
+						}
+					}
 				}
 			}
 		}
+		bedID++
 	}
-	return m
+	if first {
+		return data
+	}
+	data.entries = make([]r1807BedStateEntry, int(data.maxState-data.minState)+1)
+	for st, entry := range tmp {
+		data.entries[st-data.minState] = entry
+	}
+	data.ok = true
+	return data
 })
+
+func r1807LookupBed(t *r1807BedTableData, state uint16) (r1807BedStateEntry, bool) {
+	if !t.ok || state < t.minState || state > t.maxState {
+		return r1807BedStateEntry{}, false
+	}
+	entry := t.entries[state-t.minState]
+	return entry, entry.valid
+}
 
 // bedSpawnPoint 是玩家通过床设置的重生点（脚格坐标 + 站立高度）。
 // 由 stateMu 保护；只允许主世界。
@@ -107,8 +157,8 @@ func (s *session) clearBedSpawn() {
 
 // tryUseBed 处理右键床：主世界设置重生点、夜间入睡，并同步 occupied 状态。
 func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, state uint16) bool {
-	beds := bedStateTable()
-	info, ok := beds[state]
+	beds := r1807BedStateTable()
+	info, ok := r1807LookupBed(beds, state)
 	if !ok {
 		return false
 	}
@@ -125,15 +175,15 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 	}
 	offset := stairsFacingOffsets[info.facing]
 	footX, footZ := use.X, use.Z
-	if info.part == bedPartHead {
+	if int(info.part) == bedPartHead {
 		footX -= offset[0]
 		footZ -= offset[2]
 	}
 	// 头格必须仍是同一张床，避免只破坏一半时留下失效重生点。
 	headX, headZ := footX+offset[0], footZ+offset[2]
 	head := w.BlockAtNoLoad(headX, use.Y, headZ)
-	headInfo, headOK := beds[head]
-	if !headOK || headInfo.name != info.name {
+	headInfo, headOK := r1807LookupBed(beds, head)
+	if !headOK || headInfo.bedID != info.bedID {
 		return false
 	}
 	point := bedSpawnPoint{
@@ -148,7 +198,7 @@ func (s *Server) tryUseBed(player *session, w *world.World, dim world.Dimension,
 		if !s.setBedOccupied(point, true) {
 			return false
 		}
-		player.startSleeping(point, [3]int{headX, use.Y, headZ}, info.facing)
+		player.startSleeping(point, [3]int{headX, use.Y, headZ}, int(info.facing))
 		player.tryWrite(protocol.EncodeSystemChat("你已入睡。"))
 	} else {
 		player.tryWrite(protocol.EncodeSystemChat("只能在夜晚睡觉。"))
@@ -191,20 +241,20 @@ func (s *Server) setBedOccupied(point bedSpawnPoint, occupied bool) bool {
 	footX, footZ := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
 	foot := w.BlockAtNoLoad(footX, y, footZ)
-	beds := bedStateTable()
-	info, ok := beds[foot]
-	if !ok || info.part != bedPartFoot {
+	beds := r1807BedStateTable()
+	info, ok := r1807LookupBed(beds, foot)
+	if !ok || int(info.part) != bedPartFoot {
 		return false
 	}
 	offset := stairsFacingOffsets[info.facing]
 	headX, headZ := footX+offset[0], footZ+offset[2]
 	head := w.BlockAtNoLoad(headX, y, headZ)
-	headInfo, ok := beds[head]
-	if !ok || headInfo.name != info.name {
+	headInfo, ok := r1807LookupBed(beds, head)
+	if !ok || headInfo.bedID != info.bedID {
 		return false
 	}
-	desiredFoot := bedStateWithOccupied(info.table, info.facing, bedPartFoot, occupied)
-	desiredHead := bedStateWithOccupied(info.table, info.facing, bedPartHead, occupied)
+	desiredFoot := bedStateWithOccupied(info.table, int(info.facing), bedPartFoot, occupied)
+	desiredHead := bedStateWithOccupied(info.table, int(info.facing), bedPartHead, occupied)
 	if foot != desiredFoot {
 		if !w.SetBlock(footX, y, footZ, desiredFoot) {
 			return false
@@ -261,26 +311,26 @@ func (s *Server) validBedSpawn(point bedSpawnPoint) bool {
 	if w == nil {
 		return false
 	}
+	beds := r1807BedStateTable()
 	if point.Anchor {
 		if point.Dim != world.DimensionNether {
 			return false
 		}
 		x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
 		y := int(math.Floor(point.Y)) - 1
-		name, _, ok := registry.StateProps(w.BlockAtNoLoad(x, y, z))
-		return ok && name == respawnAnchorName
+		st := w.BlockAtNoLoad(x, y, z)
+		return beds.hasAnchorRng && st >= beds.anchorRange.Start && st <= beds.anchorRange.End
 	}
 	if point.Dim != world.DimensionOverworld {
 		return false
 	}
 	x, z := int(math.Floor(point.X)), int(math.Floor(point.Z))
 	y := int(math.Floor(point.Y)) - 1
-	beds := bedStateTable()
-	info, ok := beds[w.BlockAtNoLoad(x, y, z)]
-	if !ok || info.part != bedPartFoot {
+	info, ok := r1807LookupBed(beds, w.BlockAtNoLoad(x, y, z))
+	if !ok || int(info.part) != bedPartFoot {
 		return false
 	}
 	offset := stairsFacingOffsets[info.facing]
-	headInfo, headOK := beds[w.BlockAtNoLoad(x+offset[0], y, z+offset[2])]
-	return headOK && headInfo.name == info.name
+	headInfo, headOK := r1807LookupBed(beds, w.BlockAtNoLoad(x+offset[0], y, z+offset[2]))
+	return headOK && headInfo.bedID == info.bedID
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -330,6 +331,9 @@ func (s *Server) broadcastPaddles(dim world.Dimension, id int32, x, z float64, l
 // 注册表缺少实体类型时返回 nil。owner 非 nil 时也会直接收到生成包
 // （玩家自身不在附近跟踪结果里）。玩家放置与发射器共用该路径。
 func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehicleKind, x, y, z float64, yaw float32, owner *session) *vehicle {
+	if s == nil || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) || !finiteFloat(float64(yaw)) {
+		return nil
+	}
 	typeID, ok := s.vehicleTypeID(vehicleEntityName(name))
 	if !ok {
 		return nil
@@ -368,7 +372,8 @@ func (s *Server) spawnVehicleEntity(dim world.Dimension, name string, kind vehic
 
 // tryPlaceVehicleItem 处理船/矿车物品右键。成功时消耗物品并返回 true。
 func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.Dimension, name string, use protocol.UseItemOn) bool {
-	if w == nil {
+	if s == nil || player == nil || w == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) || player.dimensionID() != dim {
 		return false
 	}
 	kind, ok := vehicleSpec(name)
@@ -397,21 +402,20 @@ func (s *Server) tryPlaceVehicleItem(player *session, w *world.World, dim world.
 		}
 		y = float64(use.Y) + 0.0625
 	}
-	if s.spawnVehicleEntity(dim, name, kind, x, y, z, 0, player) == nil {
+	itemName := name
+	if !strings.Contains(itemName, ":") {
+		itemName = "minecraft:" + itemName
+	}
+	expectedID, _ := registry.ItemID(itemName)
+	slot := player.selectedHotbarSlot()
+	if !s.consumeItemMatching(player, slot, expectedID) {
 		return false
 	}
-	// 生存模式消耗一个物品。
-	if player.gameModeID() != uint8(config.GameModeCreative) {
-		slot := player.selectedHotbarSlot()
-		stack := player.inventory.Get(slot)
-		if !stack.IsEmpty() {
-			stack.Count--
-			if stack.Count <= 0 {
-				stack = item.Empty()
-			}
-			player.inventory.Set(slot, stack)
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+	if s.spawnVehicleEntity(dim, name, kind, x, y, z, 0, player) == nil {
+		if player.gameModeID() != uint8(config.GameModeCreative) && expectedID != 0 {
+			s.givePlayerItem(player, item.Stack{ItemID: expectedID, Count: 1})
 		}
+		return false
 	}
 	return true
 }
@@ -472,7 +476,7 @@ func (s *Server) tryOpenVehicleContainer(player *session, vehicleID int32) bool 
 // 优先，再处理箱子物品并最终 doPlayerRide。此处按需求只对已装备箱子的
 // 驴/骡/羊驼打开窗口。
 func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand int32) bool {
-	if player == nil || player.isDead() {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	handSlot := player.selectedHotbarSlot()
@@ -503,13 +507,29 @@ func (s *Server) tryChestedMobInteraction(player *session, targetID int32, hand 
 		s.entityMu.Unlock()
 		return false
 	}
+	s.entityMu.Unlock()
+
+	// 原版 ItemStack.consume：先原子消耗箱子再挂载，并发失败时返还。
+	if !s.consumeItemMatching(player, handSlot, held.ItemID) {
+		return false
+	}
+	s.entityMu.Lock()
+	m = s.mobs[targetID]
+	if m == nil || m.Dead || !mobHasChestKind(m.Kind) || m.Baby || !m.Tamed || m.Chest ||
+		m.Dim != player.dimensionID() {
+		s.entityMu.Unlock()
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			refund := held
+			refund.Count = 1
+			s.givePlayerItem(player, refund)
+		}
+		return false
+	}
 	m.Chest = true
 	m.Storage = make([]item.Stack, mobChestStorageSlots(m))
 	id, dim, x, z := m.ID, m.Dim, m.X, m.Z
 	s.entityMu.Unlock()
 
-	// 原版 ItemStack.consume：生存模式消耗一个箱子，创造模式不消耗。
-	s.consumeItemAt(player, handSlot)
 	s.broadcastToNearby(dim, protocol.EncodeEntityMetadataBool(
 		id, protocol.EntityMetadataChestedHorseChestIndex, true), x, z, s.playerSnapshot())
 	return true
@@ -575,7 +595,7 @@ func (s *Server) openChestedMobContainer(player *session, mobID int32) bool {
 // minecraft:furnace_minecart_fuel 标签，每件 +3600 tick，上限 32000；
 // 推力方向为“从玩家指向矿车”的水平单位向量。
 func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand int32) bool {
-	if player == nil || player.isDead() {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
 	slot := player.selectedHotbarSlot()
@@ -598,6 +618,22 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 		s.entityMu.Unlock()
 		return false
 	}
+	s.entityMu.Unlock()
+	if !s.consumeItemMatching(player, slot, held.ItemID) {
+		return false
+	}
+	s.entityMu.Lock()
+	v = s.vehicles[vehicleID]
+	if v == nil || v.ItemName != "minecraft:furnace_minecart" || v.Dim != player.dimensionID() ||
+		v.Fuel+furnaceMinecartFuelTicks > furnaceMinecartMaxFuel {
+		s.entityMu.Unlock()
+		if player.gameModeID() != uint8(config.GameModeCreative) {
+			refund := held
+			refund.Count = 1
+			s.givePlayerItem(player, refund)
+		}
+		return false
+	}
 	v.Fuel += furnaceMinecartFuelTicks
 	dx, dz := v.X-px, v.Z-pz
 	if math.Hypot(dx, dz) < 1e-4 {
@@ -608,7 +644,6 @@ func (s *Server) tryFuelFurnaceMinecart(player *session, vehicleID int32, hand i
 		v.PushX, v.PushZ = dx/length, dz/length
 	}
 	s.entityMu.Unlock()
-	s.consumeItemAt(player, slot)
 	return true
 }
 
@@ -848,7 +883,9 @@ func (s *Server) damageVehiclesInExplosion(dim world.Dimension, x, y, z float64,
 	}
 	var destroyed []destroyedVehicle
 	damageRadius := float64(radius)
-	if damageRadius <= 0 || power <= 0 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(damageRadius) || !finiteFloat(float64(power)) ||
+		damageRadius <= 0 || power <= 0 {
 		return
 	}
 	s.entityMu.Lock()
@@ -1040,6 +1077,9 @@ func (s *session) acceptVehicleRise(w *world.World, prevX, prevY, x, y, z, maxRi
 // handleMoveVehicle 处理客户端载具位置包：服务端接受座位载具的位置并由
 // 骑手同步给附近玩家；玩家实体位置跟随载具。
 func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	id := player.mountedVehicle.Load()
 	if id == 0 || !finitePose(move.X, move.Y, move.Z, move.Yaw, move.Pitch) || !validPlayerY(move.Y) {
 		return
@@ -1050,6 +1090,9 @@ func (s *Server) handleMoveVehicle(player *session, move protocol.MoveVehicle) {
 	}
 	now := time.Now()
 	w := player.playerWorld()
+	if w == nil {
+		return
+	}
 	s.entityMu.Lock()
 	v := s.vehicles[id]
 	if v == nil {
@@ -1216,25 +1259,26 @@ func (s *Server) minecartRailAt(w *world.World, v *vehicle) (railInfo, bool) {
 	if v.OnGround {
 		count = len(levels)
 	}
+	railTable := r1704RailTable()
 	for i := 0; i < count; i++ {
 		y := levels[i]
 		state := w.BlockAtNoLoad(x, y, z)
 		if state == world.AirBlock {
 			continue
 		}
-		name, ok := registry.BlockNameByState(state)
-		if !ok || !isRailBlockName(name) {
+		e := railTable[state]
+		if !e.valid {
 			continue
 		}
-		_, props, ok := registry.StateProps(state)
-		if !ok {
-			continue
+		shape := ""
+		if int(e.shape) < len(r1704RailShapeNames) {
+			shape = r1704RailShapeNames[e.shape]
 		}
 		return railInfo{
 			baseY:   y,
-			shape:   props["shape"],
-			name:    name,
-			powered: props["powered"] == "true",
+			shape:   shape,
+			name:    e.name,
+			powered: e.powered,
 		}, true
 	}
 	return railInfo{}, false
@@ -1693,7 +1737,8 @@ func (s *Server) handlePlayerCommand(player *session, entityID, action, data int
 // （chv.getJumpCooldown 默认 0），这里同样不额外加冷却。服务端额外按
 // LivingEntity.getJumpPower 推进竖直速度，水平位置仍以客户端 Move Vehicle 为准。
 func (s *Server) handleStartRidingJump(player *session, _ int32, rawScale int32) {
-	if player == nil || player.isDead() || rawScale <= 0 {
+	if s == nil || player == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) || rawScale <= 0 {
 		return
 	}
 	id := player.mountedVehicle.Load()
@@ -2384,6 +2429,68 @@ func moveMinecartAlongCurve(v *vehicle, rail railInfo, speed float64) bool {
 // tickVehicles 推进载具基础物理并同步骑手/附近玩家。
 // 原版矿车铁轨、船桨动画和箱子库存需要独立的实体/轨道系统；这里的物理
 // 只保证浮力、重力、碰撞、轨道轴约束和座位同步。
+type r1406VehicleSync struct {
+	id         int32
+	dim        world.Dimension
+	x, y, z    float64
+	vx, vy, vz float64
+	yaw, pitch float32
+	onGround   bool
+}
+
+const (
+	r2104BoatFlagIce uint8 = iota + 1
+	r2104BoatFlagBlueIce
+)
+
+var r2104BoatIceFlags = sync.OnceValue(func() *[65536]uint8 {
+	table := new([65536]uint8)
+	for name, base := range registry.BlockStateIDs {
+		if !strings.Contains(name, "ice") {
+			continue
+		}
+		flag := r2104BoatFlagIce
+		if name == "minecraft:blue_ice" {
+			flag = r2104BoatFlagBlueIce
+		}
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End >= r.Start && r.End != 0 {
+			for id := int(r.Start); id <= int(r.End); id++ {
+				table[id] = flag
+			}
+			continue
+		}
+		table[base] = flag
+	}
+	return table
+})
+
+var (
+	r1406VehicleListPool = sync.Pool{New: func() any {
+		s := make([]*vehicle, 0, 16)
+		return &s
+	}}
+	r1406VehicleSyncPool = sync.Pool{New: func() any {
+		s := make([]r1406VehicleSync, 0, 16)
+		return &s
+	}}
+)
+
+func (s *Server) r1406JoinedPlayers(players []*session) []*session {
+	if players == nil {
+		return s.playerSnapshot()
+	}
+	if allJoinedSessions(players) {
+		return players
+	}
+	filtered := make([]*session, 0, len(players))
+	for _, p := range players {
+		if p != nil && p.isJoined() {
+			filtered = append(filtered, p)
+		}
+	}
+	return filtered
+}
+
 func (s *Server) tickVehicles(players []*session) {
 	s.entityMu.Lock()
 	if len(s.vehicles) == 0 {
@@ -2410,13 +2517,52 @@ func (s *Server) tickVehicles(players []*session) {
 	var hopperCarts []hopperMinecartTransfer
 	var destroyed []destroyedVehicle
 	var detectorRails []detectorRailPress
-	var mobPushes []pendingPacket
+	mobPushesPtr := r1406VehicleSyncPool.Get().(*[]r1406VehicleSync)
+	mobPushes := (*mobPushesPtr)[:0]
 	var playerPushes []pushedPlayer
-	var unmannedSyncs []pendingPacket
+	unmannedSyncsPtr := r1406VehicleSyncPool.Get().(*[]r1406VehicleSync)
+	unmannedSyncs := (*unmannedSyncsPtr)[:0]
+	var vehicleListPtr *[]*vehicle
+	var vehicleList []*vehicle
+	if len(s.vehicles) > 1 {
+		vehicleListPtr = r1406VehicleListPool.Get().(*[]*vehicle)
+		vehicleList = (*vehicleListPtr)[:0]
+		for _, vv := range s.vehicles {
+			if vv != nil {
+				vehicleList = append(vehicleList, vv)
+			}
+		}
+	}
 	gameTick := s.gameTicks.Load()
-	defer func() { s.tickScratch.vehicleUpdates = updates }()
+	iceFlags := r2104BoatIceFlags()
+	bubbleRanges := r1704BubbleRanges()
+	defer func() {
+		s.tickScratch.vehicleUpdates = updates
+		*mobPushesPtr = mobPushes
+		r1406VehicleSyncPool.Put(mobPushesPtr)
+		*unmannedSyncsPtr = unmannedSyncs
+		r1406VehicleSyncPool.Put(unmannedSyncsPtr)
+		if vehicleListPtr != nil {
+			clear(vehicleList)
+			*vehicleListPtr = vehicleList[:0]
+			r1406VehicleListPool.Put(vehicleListPtr)
+		}
+	}()
+	var (
+		lastDim    world.Dimension
+		lastW      *world.World
+		hasLastDim bool
+	)
 	for _, v := range s.vehicles {
-		w := s.worldFor(v.Dim)
+		var w *world.World
+		if hasLastDim && v.Dim == lastDim {
+			w = lastW
+		} else {
+			w = s.worldFor(v.Dim)
+			lastDim = v.Dim
+			lastW = w
+			hasLastDim = true
+		}
 		if w == nil {
 			continue
 		}
@@ -2424,19 +2570,33 @@ func (s *Server) tickVehicles(players []*session) {
 		prevYaw, prevPitch := v.Yaw, v.Pitch
 		bx, by, bz := int(math.Floor(v.X)), int(math.Floor(v.Y)), int(math.Floor(v.Z))
 		boatOnFluid := false
+		var (
+			railChecked bool
+			onRail      bool
+			railBX      int
+			railBZ      int
+			lastRail    railInfo
+		)
 		if v.Kind == vehicleBoat {
 			waterState := w.BlockAtNoLoad(bx, by, bz)
 			inWater := isWaterState(waterState)
-			waterAbove := isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz))
-			belowName, _ := registry.BlockNameByState(w.BlockAtNoLoad(bx, by-1, bz))
-			inBubble, bubbleUp := bubbleColumnAt(w, v.X, v.Y, v.Z)
-			onIce := strings.Contains(belowName, "ice")
+			belowState := w.BlockAtNoLoad(bx, by-1, bz)
+			iceFlag := uint8(0)
+			if belowState != world.AirBlock {
+				iceFlag = iceFlags[belowState]
+			}
+			onIce := iceFlag != 0
+			var inBubble, bubbleUp bool
+			if int(math.Floor(v.Y+bubbleColumnFeetOffset)) != by ||
+				(waterState != world.AirBlock && r1704IsBubbleColumnState(bubbleRanges, waterState)) {
+				inBubble, bubbleUp = bubbleColumnAt(w, v.X, v.Y, v.Z)
+			}
 			if inWater || inBubble || onIce {
 				boatOnFluid = true
 				boatFriction, boatSpeedCap := boatWaterFriction, maxBoatSpeed
 				if onIce {
 					boatFriction, boatSpeedCap = boatIceFriction, maxBoatIceSpeed
-					if belowName == "minecraft:blue_ice" {
+					if iceFlag == r2104BoatFlagBlueIce {
 						boatFriction, boatSpeedCap = boatBlueIceFriction, maxBoatBlueIceSpeed
 					}
 				}
@@ -2458,7 +2618,7 @@ func (s *Server) tickVehicles(players []*session) {
 					} else {
 						v.VelY = math.Max(-boatBubbleCap, v.VelY-boatBubbleAccel)
 					}
-				} else if waterAbove {
+				} else if isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(v.Y+0.6)), bz)) {
 					// 完全浸没水下：下沉并累计失控计时，满 60 tick 弹出乘客。
 					v.VelY = math.Max(-boatBubbleCap, v.VelY-boatUnderwaterSink)
 					v.OutOfControlTicks++
@@ -2544,7 +2704,11 @@ func (s *Server) tickVehicles(players []*session) {
 				v.VelX = v.VelX*0.8 + v.PushX
 				v.VelZ = v.VelZ*0.8 + v.PushZ
 			}
+			railChecked = true
 			if rail, ok := s.minecartRailAt(w, v); ok {
+				onRail = true
+				railBX, railBZ = bx, bz
+				lastRail = rail
 				v.Y = float64(rail.baseY) + minecartRailHeight
 				v.VelY = 0
 				v.OnGround = true
@@ -2775,24 +2939,23 @@ func (s *Server) tickVehicles(players []*session) {
 					m.Y+1.95 <= box.MinY || m.Y >= box.MaxY {
 					continue
 				}
-				if !f26VehicleBoxesOverlap(box, mobBox(m.X, m.Y, m.Z)) {
-					continue
-				}
 				dx, dz := f26VehiclePushOffset(v.X, v.Z, m.X, m.Z)
 				if dx == 0 && dz == 0 {
 					continue
 				}
-				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 0, dx); d != 0 {
+				mBox := mobBox(m.X, m.Y, m.Z)
+				if d := w.ClipMove(mBox, 0, dx); d != 0 {
 					m.X += d
+					mBox.MinX += d
+					mBox.MaxX += d
 				}
-				if d := w.ClipMove(mobBox(m.X, m.Y, m.Z), 2, dz); d != 0 {
+				if d := w.ClipMove(mBox, 2, dz); d != 0 {
 					m.Z += d
 				}
-				mobPushes = append(mobPushes, pendingPacket{
-					dim:    v.Dim,
-					packet: protocol.EncodeEntityPositionSync(m.ID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch, true),
-					x:      m.X,
-					z:      m.Z,
+				mobPushes = append(mobPushes, r1406VehicleSync{
+					id: m.ID, dim: v.Dim,
+					x: m.X, y: m.Y, z: m.Z,
+					yaw: m.Yaw, pitch: m.Pitch, onGround: true,
 				})
 			}
 			for _, p := range players {
@@ -2813,30 +2976,36 @@ func (s *Server) tickVehicles(players []*session) {
 			}
 		}
 		if v.Kind == vehicleMinecart && v.Passenger != nil {
-			if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
+			if railChecked && int(math.Floor(v.X)) == railBX && int(math.Floor(v.Z)) == railBZ && (!onRail || int(math.Floor(v.Y)) == lastRail.baseY) {
+				if onRail && lastRail.name == "minecraft:activator_rail" && lastRail.powered {
+					activatorEjects = append(activatorEjects, v.Passenger)
+				}
+			} else if rail, ok := s.minecartRailAt(w, v); ok && rail.name == "minecraft:activator_rail" && rail.powered {
 				activatorEjects = append(activatorEjects, v.Passenger)
 			}
 		}
 		// 载具间碰撞与动量传递（按 ID 顺序每对只结算一次，保证确定性）。
-		box := vehicleBox(v)
-		for _, other := range s.vehicles {
-			if other == nil || other.ID <= v.ID || other.Dim != v.Dim {
-				continue
+		if len(vehicleList) > 1 {
+			box := vehicleBox(v)
+			for _, other := range vehicleList {
+				if other.ID <= v.ID || other.Dim != v.Dim {
+					continue
+				}
+				if math.Abs(other.X-v.X) > 2.5 || math.Abs(other.Z-v.Z) > 2.5 || math.Abs(other.Y-v.Y) > 2.5 {
+					continue
+				}
+				if !f26VehicleBoxesOverlap(box, vehicleBox(other)) {
+					continue
+				}
+				dx, dz := f26VehiclePushOffset(v.X, v.Z, other.X, other.Z)
+				if dx == 0 && dz == 0 {
+					continue
+				}
+				v.VelX -= dx
+				v.VelZ -= dz
+				other.VelX += dx
+				other.VelZ += dz
 			}
-			if math.Abs(other.X-v.X) > 2.5 || math.Abs(other.Z-v.Z) > 2.5 || math.Abs(other.Y-v.Y) > 2.5 {
-				continue
-			}
-			if !f26VehicleBoxesOverlap(box, vehicleBox(other)) {
-				continue
-			}
-			dx, dz := f26VehiclePushOffset(v.X, v.Z, other.X, other.Z)
-			if dx == 0 && dz == 0 {
-				continue
-			}
-			v.VelX -= dx
-			v.VelZ -= dz
-			other.VelX += dx
-			other.VelZ += dz
 		}
 		hasPassenger := false
 		for seat, passenger := range f26VehiclePassengers(v) {
@@ -2866,31 +3035,27 @@ func (s *Server) tickVehicles(players []*session) {
 			moved := math.Abs(v.X-prevX) > 1e-6 || math.Abs(v.Y-prevY) > 1e-6 || math.Abs(v.Z-prevZ) > 1e-6 ||
 				math.Abs(float64(v.Yaw-prevYaw)) > 1e-3 || math.Abs(float64(v.Pitch-prevPitch)) > 1e-3
 			if moved {
-				unmannedSyncs = append(unmannedSyncs, pendingPacket{
-					dim:    v.Dim,
-					packet: protocol.EncodeEntityPositionSync(v.ID, v.X, v.Y, v.Z, v.VelX, v.VelY, v.VelZ, v.Yaw, v.Pitch, v.OnGround),
-					x:      v.X,
-					z:      v.Z,
+				unmannedSyncs = append(unmannedSyncs, r1406VehicleSync{
+					id: v.ID, dim: v.Dim,
+					x: v.X, y: v.Y, z: v.Z,
+					vx: v.VelX, vy: v.VelY, vz: v.VelZ,
+					yaw: v.Yaw, pitch: v.Pitch, onGround: v.OnGround,
 				})
 			}
 		}
 	}
 	s.entityMu.Unlock()
+	var buf *[]byte
+	if len(mobPushes) > 0 || len(updates) > 0 || len(unmannedSyncs) > 0 {
+		buf = packetBufferPool.Get().(*[]byte)
+		defer packetBufferPool.Put(buf)
+	}
 	if len(mobPushes) > 0 {
-		broadcastPlayers := players
-		if broadcastPlayers == nil {
-			broadcastPlayers = s.playerSnapshot()
-		} else if !allJoinedSessions(broadcastPlayers) {
-			filtered := make([]*session, 0, len(broadcastPlayers))
-			for _, p := range broadcastPlayers {
-				if p != nil && p.isJoined() {
-					filtered = append(filtered, p)
-				}
-			}
-			broadcastPlayers = filtered
-		}
+		broadcastPlayers := s.r1406JoinedPlayers(players)
 		for _, push := range mobPushes {
-			s.broadcastToNearby(push.dim, push.packet, push.x, push.z, broadcastPlayers)
+			packet := protocol.AppendEntityPositionSync((*buf)[:0], push.id, push.x, push.y, push.z, 0, 0, 0, push.yaw, push.pitch, push.onGround)
+			*buf = packet
+			s.broadcastToNearby(push.dim, packet, push.x, push.z, broadcastPlayers)
 		}
 	}
 	for _, push := range playerPushes {
@@ -2903,18 +3068,7 @@ func (s *Server) tickVehicles(players []*session) {
 		}
 	}
 	if len(destroyed) > 0 {
-		broadcastPlayers := players
-		if broadcastPlayers == nil {
-			broadcastPlayers = s.playerSnapshot()
-		} else if !allJoinedSessions(broadcastPlayers) {
-			filtered := make([]*session, 0, len(broadcastPlayers))
-			for _, p := range broadcastPlayers {
-				if p != nil && p.isJoined() {
-					filtered = append(filtered, p)
-				}
-			}
-			broadcastPlayers = filtered
-		}
+		broadcastPlayers := s.r1406JoinedPlayers(players)
 		for _, gone := range destroyed {
 			s.closeEntityContainer(gone.dim, gone.id)
 			if gone.passenger != nil {
@@ -2923,7 +3077,9 @@ func (s *Server) tickVehicles(players []*session) {
 				gone.passenger.resyncPosition()
 				s.broadcastToNearby(gone.dim, protocol.EncodeSetPassengers(gone.id, nil), gone.x, gone.z, broadcastPlayers)
 			}
-			s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities([]int32{gone.id}), gone.x, gone.z, broadcastPlayers)
+			var idBuf [1]int32
+			idBuf[0] = gone.id
+			s.broadcastToNearby(gone.dim, protocol.EncodeRemoveEntities(idBuf[:]), gone.x, gone.z, broadcastPlayers)
 		}
 	}
 	for _, prime := range tntPrimes {
@@ -2939,10 +3095,14 @@ func (s *Server) tickVehicles(players []*session) {
 	}
 	for _, u := range updates {
 		u.player.setPlayerPosition(u.seatX, u.seatY, u.seatZ, u.yaw, u.pitch)
-		s.broadcastToNearby(u.dim, protocol.EncodeEntityPositionSync(u.id, u.x, u.y, u.z, u.velX, u.velY, u.velZ, u.yaw, u.pitch, u.onGround), u.x, u.z, players)
+		packet := protocol.AppendEntityPositionSync((*buf)[:0], u.id, u.x, u.y, u.z, u.velX, u.velY, u.velZ, u.yaw, u.pitch, u.onGround)
+		*buf = packet
+		s.broadcastToNearby(u.dim, packet, u.x, u.z, players)
 	}
 	for _, syncPkt := range unmannedSyncs {
-		s.broadcastToNearby(syncPkt.dim, syncPkt.packet, syncPkt.x, syncPkt.z, players)
+		packet := protocol.AppendEntityPositionSync((*buf)[:0], syncPkt.id, syncPkt.x, syncPkt.y, syncPkt.z, syncPkt.vx, syncPkt.vy, syncPkt.vz, syncPkt.yaw, syncPkt.pitch, syncPkt.onGround)
+		*buf = packet
+		s.broadcastToNearby(syncPkt.dim, packet, syncPkt.x, syncPkt.z, players)
 	}
 }
 

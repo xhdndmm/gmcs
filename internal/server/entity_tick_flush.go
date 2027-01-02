@@ -157,6 +157,16 @@ func (s *Server) flushMobBirthsAndEggs(players []*session, births []pendingBirth
 	}
 }
 
+func r1803BroadcastPendingPackets(s *Server, packets []pendingPacket, players []*session) {
+	if len(players) == 0 {
+		return
+	}
+	for i := range packets {
+		packet := &packets[i]
+		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
+	}
+}
+
 // flushMobTrailingPackets 在实体锁外广播幼年长大、破门、海龟蛋破坏、跳舞、装备、环境掉落与幽匿振动事件。
 func (s *Server) flushMobTrailingPackets(
 	players []*session,
@@ -173,32 +183,23 @@ func (s *Server) flushMobTrailingPackets(
 		len(envs) == 0 && len(mobVibrations) == 0 {
 		return
 	}
-	for i := range ageUps {
-		packet := &ageUps[i]
-		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
-	}
-	for i := range doorBreakPackets {
-		packet := &doorBreakPackets[i]
-		s.broadcastToNearby(packet.dim, packet.packet, packet.x, packet.z, players)
-	}
+	hasPlayers := len(players) > 0
+	r1803BroadcastPendingPackets(s, ageUps, players)
+	r1803BroadcastPendingPackets(s, doorBreakPackets, players)
 	for i := range zombieDoorBreaks {
 		s.applyZombieDoorBreak(zombieDoorBreaks[i])
 	}
 	for i := range zombieEggBreaks {
 		s.applyZombieTurtleEggBreak(zombieEggBreaks[i])
 	}
-	for i := range dancePackets {
-		dance := &dancePackets[i]
-		s.broadcastToNearby(dance.dim, dance.packet, dance.x, dance.z, players)
-	}
-	for i := range allayEquipmentPackets {
-		equipment := &allayEquipmentPackets[i]
-		s.broadcastToNearby(equipment.dim, equipment.packet, equipment.x, equipment.z, players)
-	}
+	r1803BroadcastPendingPackets(s, dancePackets, players)
+	r1803BroadcastPendingPackets(s, allayEquipmentPackets, players)
 	for i := range envs {
 		env := &envs[i]
-		for _, packet := range env.packets {
-			s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+		if hasPlayers {
+			for _, packet := range env.packets {
+				s.broadcastToNearby(env.dim, packet, env.x, env.z, players)
+			}
 		}
 		if env.drop {
 			s.dropMobLoot(env.kind, env.dim, env.lootX, env.lootY, env.lootZ, 0, env.baby, false)

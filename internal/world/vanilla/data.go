@@ -149,7 +149,8 @@ func loadFrom(fs embed.FS, name string) (*Data, error) {
 		return nil, fmt.Errorf("解压 %s 失败：%w", name, err)
 	}
 	defer reader.Close()
-	payload, err := io.ReadAll(reader)
+	const maxWorldgenJSONBytes = 64 << 20
+	payload, err := io.ReadAll(io.LimitReader(reader, maxWorldgenJSONBytes))
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 内容失败：%w", name, err)
 	}

@@ -40,34 +40,41 @@ func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingM
 			return
 		}
 	}
+	mx, mz, mDim := m.X, m.Z, m.Dim
 	if trader == nil {
 		// 玩家/绳结牵引优先，不能被商人链接覆盖。
 		if m.LeashHolder != ([16]byte{}) || m.Passenger != nil {
 			return
 		}
 		bestSq := llamaCaravanRange * llamaCaravanRange
-		checkTrader := func(other *mob) {
-			if other == nil || other.Dead || other.Dim != m.Dim || other.Kind != mobWanderingTrader {
-				return
-			}
-			dx, dz := other.X-m.X, other.Z-m.Z
-			if dx*dx > bestSq || dz*dz > bestSq {
-				return
-			}
-			distSq := dx*dx + dz*dz
-			if distSq <= bestSq {
-				bestSq, trader = distSq, other
-			}
-		}
 		if idx := s.ensureMobQueryIndexLocked(); idx != nil {
 			for _, other := range idx.kindBuckets[mobWanderingTrader] {
-				if s.mobQueryStillPresentLocked(other) {
-					checkTrader(other)
+				if other == nil || other.Dead || other.Dim != mDim || other.Kind != mobWanderingTrader ||
+					!s.mobQueryStillPresentLocked(other) {
+					continue
+				}
+				dx, dz := other.X-mx, other.Z-mz
+				if dx*dx > bestSq || dz*dz > bestSq {
+					continue
+				}
+				distSq := dx*dx + dz*dz
+				if distSq <= bestSq {
+					bestSq, trader = distSq, other
 				}
 			}
 		} else {
 			for _, other := range s.mobs {
-				checkTrader(other)
+				if other == nil || other.Dead || other.Dim != mDim || other.Kind != mobWanderingTrader {
+					continue
+				}
+				dx, dz := other.X-mx, other.Z-mz
+				if dx*dx > bestSq || dz*dz > bestSq {
+					continue
+				}
+				distSq := dx*dx + dz*dz
+				if distSq <= bestSq {
+					bestSq, trader = distSq, other
+				}
 			}
 		}
 		if trader == nil {
@@ -78,11 +85,11 @@ func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingM
 		m.TraderLlamaLeashedToTrader = true
 		if links != nil {
 			*links = append(*links, pendingPacket{
-				dim: m.Dim, packet: protocol.EncodeSetEntityLink(m.ID, trader.ID), x: m.X, z: m.Z,
+				dim: mDim, packet: protocol.EncodeSetEntityLink(m.ID, trader.ID), x: mx, z: mz,
 			})
 		}
 	}
-	dx, dz := trader.X-m.X, trader.Z-m.Z
+	dx, dz := trader.X-mx, trader.Z-mz
 	r1305LenSq := dx*dx + dz*dz
 	if r1305LenSq <= llamaCaravanLeashDistance*llamaCaravanLeashDistance || r1305LenSq < 1e-18 {
 		return
@@ -92,8 +99,8 @@ func (s *Server) tickTraderLlamaFollow(w *world.World, m *mob, moves *[]pendingM
 	if step <= 0 {
 		return
 	}
-	if s.tryMoveMob(w, m, m.X+dx/length*step, m.Z+dz/length*step) {
-		*moves = append(*moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
+	if s.tryMoveMob(w, m, mx+dx/length*step, mz+dz/length*step) {
+		*moves = append(*moves, pendingMove{id: m.ID, dim: mDim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 	}
 }
 

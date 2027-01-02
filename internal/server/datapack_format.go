@@ -7,6 +7,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -49,7 +50,11 @@ func (v PackFormatVersion) Compare(other PackFormatVersion) int {
 
 // String 返回 "major.minor" 形式的版本字符串。
 func (v PackFormatVersion) String() string {
-	return fmt.Sprintf("%d.%d", v.Major, v.Minor)
+	var buf [48]byte
+	b := strconv.AppendInt(buf[:0], int64(v.Major), 10)
+	b = append(b, '.')
+	b = strconv.AppendInt(b, int64(v.Minor), 10)
+	return string(b)
 }
 
 // PackMeta 表示解析后的 pack.mcmeta 中 pack 段元数据。
@@ -210,24 +215,30 @@ func DefaultDataPackMetaJSON(description string) ([]byte, error) {
 }
 
 func parsePackDescription(raw json.RawMessage) string {
-	if len(raw) == 0 {
+	trimmed := r1809TrimJSONSpace(raw)
+	if len(trimmed) == 0 {
 		return ""
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		if len(s) > maxPackDescriptionLen {
-			return s[:maxPackDescriptionLen]
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			if len(s) > maxPackDescriptionLen {
+				return s[:maxPackDescriptionLen]
+			}
+			return s
 		}
-		return s
+		return ""
 	}
-	var comp struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(raw, &comp); err == nil {
-		if len(comp.Text) > maxPackDescriptionLen {
-			return comp.Text[:maxPackDescriptionLen]
+	if trimmed[0] == '{' {
+		var comp struct {
+			Text string `json:"text"`
 		}
-		return comp.Text
+		if err := json.Unmarshal(trimmed, &comp); err == nil {
+			if len(comp.Text) > maxPackDescriptionLen {
+				return comp.Text[:maxPackDescriptionLen]
+			}
+			return comp.Text
+		}
 	}
 	return ""
 }
@@ -236,67 +247,82 @@ func parsePackDescription(raw json.RawMessage) string {
 // 按原版规则，max_format 传单整数 M 时等价于 [M, 0x7fffffff]（覆盖 M 的全部次版本），
 // min_format 传单整数 M 时等价于 [M, 0]。
 func parsePackFormatVersion(raw json.RawMessage, isMax bool) (PackFormatVersion, error) {
-	var single int
-	if err := json.Unmarshal(raw, &single); err == nil {
-		if single < 0 || single > maxPackFormatVersion {
-			return PackFormatVersion{}, fmt.Errorf("版本号超出有效范围：%d", single)
-		}
-		if isMax {
-			return PackFormatVersion{Major: single, Minor: 0x7fffffff}, nil
-		}
-		return PackFormatVersion{Major: single, Minor: 0}, nil
-	}
-	var arr []int
-	if err := json.Unmarshal(raw, &arr); err == nil {
-		if len(arr) == 1 {
-			if arr[0] < 0 || arr[0] > maxPackFormatVersion {
-				return PackFormatVersion{}, fmt.Errorf("版本号超出有效范围：%d", arr[0])
+	trimmed := r1809TrimJSONSpace(raw)
+	if len(trimmed) > 0 {
+		switch trimmed[0] {
+		case '[':
+			var arr []int
+			if err := json.Unmarshal(trimmed, &arr); err == nil {
+				if len(arr) == 1 {
+					if arr[0] < 0 || arr[0] > maxPackFormatVersion {
+						return PackFormatVersion{}, fmt.Errorf("版本号超出有效范围：%d", arr[0])
+					}
+					if isMax {
+						return PackFormatVersion{Major: arr[0], Minor: 0x7fffffff}, nil
+					}
+					return PackFormatVersion{Major: arr[0], Minor: 0}, nil
+				}
+				if len(arr) == 2 {
+					if arr[0] < 0 || arr[1] < 0 || arr[0] > maxPackFormatVersion || arr[1] > maxPackFormatVersion {
+						return PackFormatVersion{}, fmt.Errorf("版本号超出有效范围：%v", arr)
+					}
+					return PackFormatVersion{Major: arr[0], Minor: arr[1]}, nil
+				}
 			}
-			if isMax {
-				return PackFormatVersion{Major: arr[0], Minor: 0x7fffffff}, nil
+		case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			var single int
+			if err := json.Unmarshal(trimmed, &single); err == nil {
+				if single < 0 || single > maxPackFormatVersion {
+					return PackFormatVersion{}, fmt.Errorf("版本号超出有效范围：%d", single)
+				}
+				if isMax {
+					return PackFormatVersion{Major: single, Minor: 0x7fffffff}, nil
+				}
+				return PackFormatVersion{Major: single, Minor: 0}, nil
 			}
-			return PackFormatVersion{Major: arr[0], Minor: 0}, nil
-		}
-		if len(arr) == 2 {
-			if arr[0] < 0 || arr[1] < 0 || arr[0] > maxPackFormatVersion || arr[1] > maxPackFormatVersion {
-				return PackFormatVersion{}, fmt.Errorf("版本号超出有效范围：%v", arr)
-			}
-			return PackFormatVersion{Major: arr[0], Minor: arr[1]}, nil
 		}
 	}
 	return PackFormatVersion{}, fmt.Errorf("期望整数或 [major, minor]，实际为 %s", string(raw))
 }
 
 func parseSupportedFormats(raw json.RawMessage) (int, int, error) {
-	var single int
-	if err := json.Unmarshal(raw, &single); err == nil {
-		if single < 0 || single > maxPackFormatVersion {
-			return 0, 0, fmt.Errorf("supported_formats 超出有效范围：%d", single)
+	trimmed := r1809TrimJSONSpace(raw)
+	if len(trimmed) > 0 {
+		switch trimmed[0] {
+		case '[':
+			var arr []int
+			if err := json.Unmarshal(trimmed, &arr); err == nil && len(arr) == 2 {
+				if arr[0] < 0 || arr[1] < 0 || arr[0] > maxPackFormatVersion || arr[1] > maxPackFormatVersion {
+					return 0, 0, fmt.Errorf("supported_formats 超出有效范围：%v", arr)
+				}
+				if arr[0] > arr[1] {
+					return 0, 0, fmt.Errorf("supported_formats 下限大于上限：%v", arr)
+				}
+				return arr[0], arr[1], nil
+			}
+		case '{':
+			var obj struct {
+				MinInclusive int `json:"min_inclusive"`
+				MaxInclusive int `json:"max_inclusive"`
+			}
+			if err := json.Unmarshal(trimmed, &obj); err == nil && (obj.MinInclusive != 0 || obj.MaxInclusive != 0) {
+				if obj.MinInclusive < 0 || obj.MaxInclusive < 0 || obj.MinInclusive > maxPackFormatVersion || obj.MaxInclusive > maxPackFormatVersion {
+					return 0, 0, fmt.Errorf("supported_formats 超出有效范围：[%d, %d]", obj.MinInclusive, obj.MaxInclusive)
+				}
+				if obj.MinInclusive > obj.MaxInclusive {
+					return 0, 0, fmt.Errorf("supported_formats min_inclusive > max_inclusive")
+				}
+				return obj.MinInclusive, obj.MaxInclusive, nil
+			}
+		case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			var single int
+			if err := json.Unmarshal(trimmed, &single); err == nil {
+				if single < 0 || single > maxPackFormatVersion {
+					return 0, 0, fmt.Errorf("supported_formats 超出有效范围：%d", single)
+				}
+				return single, single, nil
+			}
 		}
-		return single, single, nil
-	}
-	var arr []int
-	if err := json.Unmarshal(raw, &arr); err == nil && len(arr) == 2 {
-		if arr[0] < 0 || arr[1] < 0 || arr[0] > maxPackFormatVersion || arr[1] > maxPackFormatVersion {
-			return 0, 0, fmt.Errorf("supported_formats 超出有效范围：%v", arr)
-		}
-		if arr[0] > arr[1] {
-			return 0, 0, fmt.Errorf("supported_formats 下限大于上限：%v", arr)
-		}
-		return arr[0], arr[1], nil
-	}
-	var obj struct {
-		MinInclusive int `json:"min_inclusive"`
-		MaxInclusive int `json:"max_inclusive"`
-	}
-	if err := json.Unmarshal(raw, &obj); err == nil && (obj.MinInclusive != 0 || obj.MaxInclusive != 0) {
-		if obj.MinInclusive < 0 || obj.MaxInclusive < 0 || obj.MinInclusive > maxPackFormatVersion || obj.MaxInclusive > maxPackFormatVersion {
-			return 0, 0, fmt.Errorf("supported_formats 超出有效范围：[%d, %d]", obj.MinInclusive, obj.MaxInclusive)
-		}
-		if obj.MinInclusive > obj.MaxInclusive {
-			return 0, 0, fmt.Errorf("supported_formats min_inclusive > max_inclusive")
-		}
-		return obj.MinInclusive, obj.MaxInclusive, nil
 	}
 	return 0, 0, fmt.Errorf("无法解析 supported_formats：%s", string(raw))
 }

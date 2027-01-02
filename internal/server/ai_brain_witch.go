@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 	"sync"
 
@@ -23,16 +24,10 @@ import (
 // 女巫也会饮用/结束饮用的既有行为与 24-bit nextFloat 消费顺序；Brain 只
 // 接管远程/后退/游荡与公共尾部。
 
-var (
-	witchSplashPotionOnce sync.Once
-	witchSplashPotionID   int32
-)
+var r1905WitchSplashPotionID = sync.OnceValue(splashPotionItemID)
 
 func witchCachedSplashPotionItemID() int32 {
-	witchSplashPotionOnce.Do(func() {
-		witchSplashPotionID = splashPotionItemID()
-	})
-	return witchSplashPotionID
+	return r1905WitchSplashPotionID()
 }
 
 func init() {
@@ -58,25 +53,32 @@ func init() {
 
 func witchFightCanUse(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator) &&
+		isFiniteFloat64(ctx.senses.nearestDistance) && isFiniteFloat64(ctx.stats.followRange) &&
 		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
 func witchFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	nearest := ctx.senses.nearest
 	if nearest == nil {
 		finishBrainAction(ctx, false, false)
 		return
 	}
+	mx, my, mz := m.X, m.Y, m.Z
+	eyeY := my + mobEyeHeight
 	stats := ctx.stats
 	px, py, pz, _, _ := nearest.playerPosition()
 	walkSpeed := stats.walkSpeed * witchDrinkSpeedScale(m)
 	nearestDist := ctx.senses.nearestDistance
 	needClear := nearestDist <= 10 && (nearestDist >= 3 || walkSpeed > 0)
-	clear := needClear && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+	clear := needClear && attackPathClear(ctx.w, mx, eyeY, mz, px, py+mobEyeHeight, pz)
 	attempted, moved := false, false
 	if clear && nearestDist >= 3 && nearestDist <= 10 {
-		m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+		m.Yaw = float32(math.Atan2(-(px-mx), pz-mz) * 180 / math.Pi)
 		if m.ShootCooldown > 0 {
 			m.ShootCooldown--
 		}
@@ -85,10 +87,11 @@ func witchFightTick(ctx *aiContext) {
 			// 自饮期间不投掷，但 RangedAttackGoal 仍重置冷却。
 			if m.WitchDrinkTicks == 0 {
 				targetHealth, _, _ := nearest.healthStatus()
-				dx, dy, dz := px-m.X, py+1.0-(m.Y+mobEyeHeight), pz-m.Z
+				dx, dy, dz := px-mx, py+1.0-eyeY, pz-mz
 				distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 				if distance > 1e-3 {
 					const speed = 0.5
+					nx, ny, nz := dx/distance, dy/distance, dz/distance
 					target := aiWitchAttackTarget{
 						health: targetHealth, distance: nearestDist,
 						hasPoison:   nearest.hasEffect(registry.MobEffectPoison),
@@ -101,8 +104,8 @@ func witchFightTick(ctx *aiContext) {
 						weaknessRoll = ctx.s.nextRandomFloat24()
 					}
 					ctx.q.potions = append(ctx.q.potions, pendingPotion{
-						dim: m.Dim, x: m.X + dx/distance, y: m.Y + mobEyeHeight, z: m.Z + dz/distance,
-						vx: dx / distance * speed, vy: dy / distance * speed, vz: dz / distance * speed,
+						dim: m.Dim, x: mx + nx, y: eyeY, z: mz + nz,
+						vx: nx * speed, vy: ny * speed, vz: nz * speed,
 						potionID: aiWitchAttackPotion(target, weaknessRoll), itemID: witchCachedSplashPotionItemID(),
 					})
 				}
@@ -119,6 +122,9 @@ func witchFightTick(ctx *aiContext) {
 }
 
 func witchIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	if witchDrinkSpeedScale(ctx.m) == 0 {
 		ctx.m.WanderTicks = 0
 		finishBrainAction(ctx, false, false)

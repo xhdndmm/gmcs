@@ -41,7 +41,6 @@ func (b hopperSlotBacking) commitShared(before, working []item.Stack) ([]int, bo
 		}
 	}
 	b.state.mu.Lock()
-	defer b.state.mu.Unlock()
 	limit := len(b.state.slots)
 	if len(working) < limit {
 		limit = len(working)
@@ -51,10 +50,12 @@ func (b hopperSlotBacking) commitShared(before, working []item.Stack) ([]int, bo
 	}
 	for i := 0; i < limit; i++ {
 		if !working[i].Equal(before[i]) && !b.state.slots[i].Equal(before[i]) {
+			b.state.mu.Unlock()
 			return nil, false
 		}
 	}
-	var committed []int
+	var r1908CommittedBuf [hopperSlots]int
+	committedCount := 0
 	for i := 0; i < limit; i++ {
 		if !working[i].Equal(before[i]) {
 			stack := working[i]
@@ -64,9 +65,18 @@ func (b hopperSlotBacking) commitShared(before, working []item.Stack) ([]int, bo
 				stack.Count = 64
 			}
 			b.state.slots[i] = stack
-			committed = append(committed, i)
+			if committedCount < len(r1908CommittedBuf) {
+				r1908CommittedBuf[committedCount] = i
+				committedCount++
+			}
 		}
 	}
+	b.state.mu.Unlock()
+	if committedCount == 0 {
+		return nil, true
+	}
+	committed := make([]int, committedCount)
+	copy(committed, r1908CommittedBuf[:committedCount])
 	return committed, true
 }
 

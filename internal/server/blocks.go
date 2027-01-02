@@ -97,10 +97,16 @@ func (s *Server) swapItemWithOffhand(player *session) {
 	}
 	player.cancelUseItem()
 	slot := player.selectedHotbarSlot()
-	main := player.inventory.Get(slot)
-	off := player.inventory.Get(item.SlotOffhand)
-	player.inventory.Set(slot, off)
-	player.inventory.Set(item.SlotOffhand, main)
+	if slot < 0 || slot >= item.InventorySlots {
+		return
+	}
+	var main, off item.Stack
+	player.inventory.WithLock(func(slots *[item.InventorySlots]item.Stack) {
+		main = slots[slot]
+		off = slots[item.SlotOffhand]
+		slots[slot] = off
+		slots[item.SlotOffhand] = main
+	})
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), off.AppendSlot(nil)))
 	player.tryWrite(protocol.EncodeSetPlayerInventory(int32(item.SlotOffhand), main.AppendSlot(nil)))
 }
@@ -109,9 +115,10 @@ func (s *Server) swapItemWithOffhand(player *session) {
 // 破坏者打开的窗口关闭），返回 true 表示活塞联动已自行处理破坏。
 // 仅由读循环调用（延迟破坏经 applyDeferredMiningEffects 在读循环补发）。
 func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world.World, x, y, z int, current uint16) bool {
+	name, hasName := s.blockNameOf(current)
 	// 试炼刷怪笼/宝库：方块被破坏时清除内存运行时状态（见 trial_spawner.go /
 	// vault.go）。
-	if name, ok := s.blockNameOf(current); ok {
+	if hasName {
 		switch name {
 		case trialSpawnerBlockName:
 			s.removeTrialSpawner(dim, x, y, z)
@@ -131,11 +138,11 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	}
 	// 破坏营火/灵魂营火：内容物掉落到世界中（原版 CampfireBlock.onRemove →
 	// dropAllItems；两种方块共用该逻辑）。
-	if name, ok := s.blockNameOf(current); ok && isCampfireBlockName(name) {
+	if hasName && isCampfireBlockName(name) {
 		s.destroyCampfire(dim, x, y, z)
 	}
 	// 破坏磁石：所有指向该位置的指南针清空目标（见 clearLodestoneTrackers）。
-	if name, ok := s.blockNameOf(current); ok && name == lodestoneBlockName {
+	if hasName && name == lodestoneBlockName {
 		s.clearLodestoneTrackers(dim, x, y, z)
 	}
 	// 破坏容器方块：先关闭观察窗口，再把内容物掉落到世界中（与原版一致）。
@@ -155,20 +162,20 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	s.dropCandleCakeCandle(dim, w, x, y, z, current)
 	// 破坏合成器：9 个输入槽与输出槽的内容掉落到世界并清除方块实体
 	// （原版 BaseContainerBlockEntity.preRemoveSideEffects 的容器内容掉落）。
-	if name, ok := s.blockNameOf(current); ok && name == crafterBlockName {
+	if hasName && name == crafterBlockName {
 		s.dropCrafterContents(dim, x, y, z)
 	}
 	// 破坏唱片机：掉出唱片并删除方块实体（原版 JukeboxBlock.onRemove 的
 	// Containers.dropContents）。不清理方块实体时唱片会留在已破坏的位置。
-	if name, ok := s.blockNameOf(current); ok && name == jukeboxBlockName {
+	if hasName && name == jukeboxBlockName {
 		s.dropJukeboxRecord(dim, w, x, y, z)
 	}
 	// 雕纹书架：掉出 6 个槽位的书并清理方块实体。
-	if name, ok := s.blockNameOf(current); ok && name == chiseledBookshelfName {
+	if hasName && name == chiseledBookshelfName {
 		s.dropChiseledBookshelfContents(dim, x, y, z)
 	}
 	// 架子：掉出 3 个槽位的内容并清理方块实体。
-	if name, ok := s.blockNameOf(current); ok && isShelfBlockName(name) {
+	if hasName && isShelfBlockName(name) {
 		s.dropShelfContents(dim, x, y, z)
 	}
 	// 破坏铁砧：关闭破坏者正在使用的铁砧窗口（其他玩家的窗口在下次交互时
@@ -196,7 +203,7 @@ func (s *Server) playerBreakHooks(player *session, dim world.Dimension, w *world
 	// 讲台：先关闭破坏者的阅读窗口（flush 会把书写回方块实体），再掉出书并
 	// 删除方块实体。顺序反了会在 dropLecternBook 删除实体后又被 flushLectern
 	// 重建一个空/带书的方块实体。
-	if name, ok := s.blockNameOf(current); ok && name == "minecraft:lectern" {
+	if hasName && name == "minecraft:lectern" {
 		if state := player.getLectern(); state != nil {
 			state.mu.Lock()
 			lecternDim, lecternPos := state.dim, state.pos
@@ -315,26 +322,51 @@ func jukeboxSongName(itemName string) (string, bool) {
 	return "minecraft:" + itemName[len(prefix):], true
 }
 
+var r2106JukeboxStates = sync.OnceValue(func() struct {
+	empty  uint16
+	record uint16
+	valid  bool
+} {
+	defaultState, ok := registry.BlockStateIDs[jukeboxBlockName]
+	if !ok {
+		return struct {
+			empty  uint16
+			record uint16
+			valid  bool
+		}{}
+	}
+	stateRange, ok := registry.BlockStateRangeOf(defaultState)
+	if !ok || stateRange.End-stateRange.Start != 1 {
+		return struct {
+			empty  uint16
+			record uint16
+			valid  bool
+		}{}
+	}
+	recordState := stateRange.Start
+	if defaultState == stateRange.Start {
+		recordState = stateRange.End
+	}
+	return struct {
+		empty  uint16
+		record uint16
+		valid  bool
+	}{empty: defaultState, record: recordState, valid: true}
+})
+
 // jukeboxState 返回 has_record 取指定值的唱片机方块状态。
 // 唱片机没有登记在 registry.BlockPropertyStates 中（生成器只收录需要按属性
 // 查询的方块），因此按状态区间派生：唱片机只有 has_record 一个布尔属性、
 // 共两个连续状态，默认状态（registry.BlockStateIDs）是 has_record=false。
 func jukeboxState(hasRecord bool) (uint16, bool) {
-	defaultState, ok := registry.BlockStateIDs[jukeboxBlockName]
-	if !ok {
-		return 0, false
-	}
-	stateRange, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || stateRange.End-stateRange.Start != 1 {
+	states := r2106JukeboxStates()
+	if !states.valid {
 		return 0, false
 	}
 	if !hasRecord {
-		return defaultState, true
+		return states.empty, true
 	}
-	if defaultState == stateRange.Start {
-		return stateRange.End, true
-	}
-	return stateRange.Start, true
+	return states.record, true
 }
 
 // tryUseJukebox 处理唱片机右键（语义见本段开头的说明）。返回 true 表示交互
@@ -519,6 +551,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	// 右键容器方块：打开窗口（潜行时改为放置，与原版一致）。
 	dim := player.dimensionID()
 	w := s.worldFor(dim)
+	if w == nil {
+		return
+	}
 	offset := blockFaceOffsets[use.Direction]
 	placeX := use.X + offset[0]
 	placeY := use.Y + offset[1]
@@ -799,6 +834,10 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if replaceableClickedBlock(current, name) {
 		placeX, placeY, placeZ = use.X, use.Y, use.Z
 		placeProtected = targetProtected
+	}
+	if !s.insideBorder(float64(placeX)+0.5, float64(placeZ)+0.5) {
+		player.sendBlockCorrection(placeX, placeY, placeZ)
+		return
 	}
 	// 物品展示框：在点击面相邻空气方块生成空展示框。
 	if name == "minecraft:item_frame" || name == "minecraft:glow_item_frame" {
@@ -1181,9 +1220,9 @@ func (s *Server) handleUseItemOn(player *session, use protocol.UseItemOn) {
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		// 生存模式消耗一个物品并同步槽位（创意模式不消耗）。
 		slot := player.selectedHotbarSlot()
-		stack.Count--
-		player.inventory.Set(slot, stack)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		if remaining, ok := player.inventory.ConsumeMatching(slot, stack.ItemID, 1); ok {
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remaining.AppendSlot(nil)))
+		}
 	}
 	// 告示牌：放置成功后打开正面编辑器（原版 SignItem.updateCustomBlockEntityTag
 	// → SignBlock.openTextEdit(front=true)）。
@@ -1303,24 +1342,40 @@ func (s *Server) tryShearsCarvePumpkin(player *session, w *world.World, dim worl
 // TripWireBlock.useItemOn）：保留 attached/powered/四向连接属性，只翻转
 // disarmed，并播放 item.shears.snip。剪刀不损耗耐久（原版该路径没有
 // hurtAndBreak 调用）。
+var (
+	r1408TripwireDisarmOnce sync.Once
+	r1408TripwireDisarmTab  r1408StateTable
+)
+
+func r1408TripwireToggleDisarm(state uint16) (uint16, bool) {
+	r1408TripwireDisarmOnce.Do(func() {
+		r1408TripwireDisarmTab = r1408BuildToggleTable(tripwireName, "disarmed", "false", "true")
+	})
+	return r1408TripwireDisarmTab.lookup(state)
+}
+
 func (s *Server) tryShearsDisarmTripwire(dim world.Dimension, w *world.World, use protocol.UseItemOn, current uint16) bool {
-	name, cachedProps, ok := registry.StateProps(current)
-	if !ok || name != tripwireName {
-		return false
-	}
-	// StateProps 返回注册表缓存 map；就地修改会污染后续查询。
-	props := make(map[string]string, len(cachedProps))
-	for key, value := range cachedProps {
-		props[key] = value
-	}
-	if props["disarmed"] == "true" {
-		props["disarmed"] = "false"
-	} else {
-		props["disarmed"] = "true"
-	}
-	next, ok := registry.BlockStateWithProps(name, props)
-	if !ok {
-		return false
+	var next uint16
+	var ok bool
+	if next, ok = r1408TripwireToggleDisarm(current); !ok {
+		name, cachedProps, propsOK := registry.StateProps(current)
+		if !propsOK || name != tripwireName {
+			return false
+		}
+		// StateProps 返回注册表缓存 map；就地修改会污染后续查询。
+		props := make(map[string]string, len(cachedProps))
+		for key, value := range cachedProps {
+			props[key] = value
+		}
+		if props["disarmed"] == "true" {
+			props["disarmed"] = "false"
+		} else {
+			props["disarmed"] = "true"
+		}
+		next, ok = registry.BlockStateWithProps(name, props)
+		if !ok {
+			return false
+		}
 	}
 	if !w.SetBlockLoaded(use.X, use.Y, use.Z, next) {
 		return false
@@ -1377,23 +1432,39 @@ func (s *Server) tryAxeStripLog(player *session, w *world.World, dim world.Dimen
 // 1.21.11 的去皮表覆盖全部原木/木头/菌柄/菌核与竹块；这里用
 // “stripped_ + 原名”并按 PlacementAxis 是否存在校验，避免把已去皮方块
 // 或非木头方块（如泥巴）误判为可去皮。
+var (
+	r1408StrippedLogOnce  sync.Once
+	r1408StrippedLogCache map[string]string
+)
+
+func r1408InitStrippedLogCache() {
+	r1408StrippedLogOnce.Do(func() {
+		m := make(map[string]string, 24)
+		m["minecraft:bamboo_block"] = "minecraft:stripped_bamboo_block"
+		suffixes := [...]string{"_log", "_wood", "_stem", "_hyphae"}
+		for name := range registry.PlacementAxis {
+			rest, ok := strings.CutPrefix(name, "minecraft:")
+			if !ok {
+				continue
+			}
+			for _, suffix := range suffixes {
+				if strings.HasSuffix(rest, suffix) {
+					candidate := "minecraft:stripped_" + rest
+					if _, exists := registry.PlacementAxis[candidate]; exists {
+						m[name] = candidate
+					}
+					break
+				}
+			}
+		}
+		r1408StrippedLogCache = m
+	})
+}
+
 func strippedLogBlockName(name string) (string, bool) {
-	if !strings.HasPrefix(name, "minecraft:") {
-		return "", false
-	}
-	if name == "minecraft:bamboo_block" {
-		return "minecraft:stripped_bamboo_block", true
-	}
-	for _, suffix := range [...]string{"_log", "_wood", "_stem", "_hyphae"} {
-		if !strings.HasSuffix(name, suffix) {
-			continue
-		}
-		candidate := "minecraft:stripped_" + strings.TrimPrefix(name, "minecraft:")
-		if _, ok := registry.PlacementAxis[candidate]; ok {
-			return candidate, true
-		}
-	}
-	return "", false
+	r1408InitStrippedLogCache()
+	candidate, ok := r1408StrippedLogCache[name]
+	return candidate, ok
 }
 
 // tryShovelOnBlock 实现锹的两类右键交互（原版 ShovelItem.useOn）：
@@ -1472,17 +1543,29 @@ const (
 	cakeSliceSaturation = float32(0.4)
 )
 
+var r2106CakeStateRange = sync.OnceValue(func() stateRange {
+	base, ok := registry.BlockStateIDs[cakeBlockName]
+	if !ok {
+		return stateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+		return stateRange{}
+	}
+	return stateRange{min: r.Start, max: r.End, valid: true}
+})
+
 // cakeBitesOf 返回蛋糕状态的 bites 值（0–6）；非蛋糕状态返回 false。
 //
 // 蛋糕不在 registry.BlockPropertyStates（没有属性匹配表），但它的 7 个状态在
 // 方块状态区间内按 bites 升序连续排列（默认状态即 bites=0；逐片变窄的碰撞盒
 // 也由该顺序决定），所以用“状态 ID − 区间起点”取值。
 func cakeBitesOf(state uint16) (int, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
+	r := r2106CakeStateRange()
+	if !r.valid || state < r.min || state > r.max {
 		return 0, false
 	}
-	return int(state - r.Start), true
+	return int(state - r.min), true
 }
 
 // cakeStateWithBites 返回蛋糕方块指定 bites 值对应的状态。
@@ -1490,15 +1573,11 @@ func cakeStateWithBites(bites int) (uint16, bool) {
 	if bites < 0 || bites > cakeMaxBites {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[cakeBlockName]
-	if !ok {
+	r := r2106CakeStateRange()
+	if !r.valid {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != cakeBlockName || r.End-r.Start != cakeMaxBites {
-		return 0, false
-	}
-	return r.Start + uint16(bites), true
+	return r.min + uint16(bites), true
 }
 
 // tryUseCake 处理空手右键蛋糕：吃掉一片（原版 CakeBlock.useWithoutItem）。
@@ -1916,6 +1995,18 @@ const (
 // turtleEggBreakSound 是原版 TurtleEggBlock 播放的蛋壳破碎音效。
 const turtleEggBreakSound = "minecraft:entity.turtle.egg_break"
 
+var r2106TurtleEggRange = sync.OnceValue(func() stateRange {
+	base, ok := registry.BlockStateIDs[turtleEggBlockName]
+	if !ok {
+		return stateRange{}
+	}
+	r, ok := registry.BlockStateRangeOf(base)
+	if !ok || r.Name != turtleEggBlockName || r.End < r.Start {
+		return stateRange{}
+	}
+	return stateRange{min: r.Start, max: r.End, valid: true}
+})
+
 // turtleEggBlockAt 返回实体脚部坐标（向下取整）处的海龟蛋方块状态与坐标；
 // 脚下不是海龟蛋时 ok=false。实体站在蛋块顶面时脚部 y 落在蛋块所在格内，
 // 因此向下取整后的方块就是被踩的蛋块。
@@ -1928,8 +2019,8 @@ func (s *Server) turtleEggBlockAt(w *world.World, x, y, z float64) (state uint16
 	if state == world.AirBlock {
 		return 0, 0, 0, 0, false
 	}
-	name, found := s.blockNameOf(state)
-	if !found || name != turtleEggBlockName {
+	r := r2106TurtleEggRange()
+	if !r.valid || state < r.min || state > r.max {
 		return 0, 0, 0, 0, false
 	}
 	return state, bx, by, bz, true
@@ -2534,10 +2625,21 @@ func isBeaconBaseState(state uint16) bool {
 	return int(state) < len(table) && table[state]
 }
 
+var r2106BeaconStateID = sync.OnceValue(func() struct {
+	id uint16
+	ok bool
+} {
+	id, ok := registry.BlockStateIDs[beaconBlockName]
+	return struct {
+		id uint16
+		ok bool
+	}{id: id, ok: ok}
+})
+
 // isBeaconState 报告方块状态是否为信标。
 func isBeaconState(state uint16) bool {
-	id, ok := registry.BlockStateIDs[beaconBlockName]
-	return ok && state == id
+	entry := r2106BeaconStateID()
+	return entry.ok && state == entry.id
 }
 
 // isBeaconPaymentItem 报告物品是否为信标支付物品。
@@ -2956,18 +3058,42 @@ func isConduitState(state uint16) bool {
 	return state == states[0] || state == states[1]
 }
 
+var r2106ConduitFrameTable = sync.OnceValue(func() []bool {
+	frameNames := []string{
+		"minecraft:prismarine",
+		"minecraft:prismarine_bricks",
+		"minecraft:dark_prismarine",
+		"minecraft:sea_lantern",
+	}
+	maxState := uint16(0)
+	ranges := make([]registry.BlockStateRange, 0, len(frameNames))
+	for _, name := range frameNames {
+		defaultState, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(defaultState)
+		if !ok {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for state := int(r.Start); state <= int(r.End); state++ {
+			table[state] = true
+		}
+	}
+	return table
+})
+
 // isConduitFrameState 报告方块状态是否为合法的潮涌核心框架方块。
 func isConduitFrameState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "minecraft:prismarine", "minecraft:prismarine_bricks",
-		"minecraft:dark_prismarine", "minecraft:sea_lantern":
-		return true
-	}
-	return false
+	table := r2106ConduitFrameTable()
+	return int(state) < len(table) && table[state]
 }
 
 // conduitFrameBlocks 返回 (x, y, z) 处导管周围的框架方块数（0..26）。
@@ -3154,9 +3280,11 @@ func (s *Server) tryUseLodestoneCompass(player *session, dim world.Dimension, x,
 	locked.Count = 1
 	locked = locked.WithLodestoneTracker(tracker)
 	if !infinite {
-		stack.Count--
-		player.inventory.Set(slot, stack)
-		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), stack.AppendSlot(nil)))
+		remaining, ok := player.inventory.ConsumeMatching(slot, stack.ItemID, 1)
+		if !ok {
+			return true
+		}
+		player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), remaining.AppendSlot(nil)))
 	}
 	remaining, changed := player.inventory.Add(locked)
 	for _, changedSlot := range changed {
@@ -3245,7 +3373,17 @@ func stripPrivilegedCreativeComponents(components []item.RawComponent) []item.Ra
 	if len(components) == 0 {
 		return components
 	}
-	filtered := make([]item.RawComponent, 0, len(components))
+	hasPrivileged := false
+	for _, c := range components {
+		if c.ID == 56 || c.ID == 57 || c.ID == item.ComponentBlockEntityData {
+			hasPrivileged = true
+			break
+		}
+	}
+	if !hasPrivileged {
+		return components
+	}
+	filtered := make([]item.RawComponent, 0, len(components)-1)
 	for _, c := range components {
 		switch c.ID {
 		case 56, 57, item.ComponentBlockEntityData:

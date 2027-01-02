@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -268,6 +269,20 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 		if len(initial) <= 1 {
 			return initial
 		}
+		if len(initial) <= 16 {
+			hasDup := false
+			for i := 1; i < len(initial) && !hasDup; i++ {
+				for j := 0; j < i; j++ {
+					if initial[j] == initial[i] {
+						hasDup = true
+						break
+					}
+				}
+			}
+			if !hasDup {
+				return initial
+			}
+		}
 		seen := make(map[string]bool, len(initial))
 		result := make([]string, 0, len(initial))
 		for _, member := range initial {
@@ -283,9 +298,10 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	seen := make(map[string]bool)
 	var result []string
 
-	var walk func(cur string)
-	walk = func(cur string) {
-		if visited[cur] {
+	const maxDatapackTagDepth = 64
+	var walk func(cur string, depth int)
+	walk = func(cur string, depth int) {
+		if depth > maxDatapackTagDepth || visited[cur] {
 			return
 		}
 		visited[cur] = true
@@ -300,7 +316,7 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 		}
 		for _, member := range rawMembers {
 			if strings.HasPrefix(member, "#") {
-				walk(normalizeNamespacedID(strings.TrimPrefix(member, "#")))
+				walk(normalizeNamespacedID(strings.TrimPrefix(member, "#")), depth+1)
 				continue
 			}
 			if !seen[member] {
@@ -309,8 +325,45 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 			}
 		}
 	}
-	walk(tagID)
+	walk(tagID, 0)
 	return result
+}
+
+func r1507StaticTagContains(category, tagID, actualID string) (matched bool, handled bool) {
+	var wantID int32
+	switch category {
+	case "minecraft:item":
+		id, ok := registry.ItemIDs[actualID]
+		if !ok {
+			return false, true
+		}
+		wantID = id
+	case "minecraft:enchantment":
+		id, ok := registry.EnchantmentID(actualID)
+		if !ok {
+			return false, true
+		}
+		wantID = id
+	default:
+		return false, false
+	}
+	for _, id := range registry.SyncTagEntries(category, tagID) {
+		if id == wantID {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func (s *Server) r1507HasDatapackTag(category, tagID string) bool {
+	if s == nil {
+		return false
+	}
+	s.lootMu.Lock()
+	byCat := s.datapackTags[category]
+	_, ok := byCat[tagID]
+	s.lootMu.Unlock()
+	return ok
 }
 
 func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
@@ -331,6 +384,9 @@ func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 		}
 	}
 	if rawMembers == nil {
+		if matched, handled := r1507StaticTagContains(category, tagID, actualID); handled {
+			return matched
+		}
 		rawMembers = staticTagMemberNames(category, tagID)
 	}
 	hasNested := false
@@ -361,6 +417,9 @@ func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 			}
 		}
 		if members == nil {
+			if matched, handled := r1507StaticTagContains(category, cur, actualID); handled {
+				return matched
+			}
 			members = staticTagMemberNames(category, cur)
 		}
 		for _, m := range members {
@@ -385,9 +444,13 @@ func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 }
 
 func (s *Server) resolveDatapackItemTagIDs(tagName string) []int32 {
+	tagID := normalizeNamespacedID(strings.TrimPrefix(strings.TrimSpace(tagName), "#"))
+	if tagID != "" && !s.r1507HasDatapackTag("minecraft:item", tagID) {
+		return registry.SyncTagEntries("minecraft:item", tagID)
+	}
 	members := s.resolveDatapackTagMembers("minecraft:item", tagName)
 	if len(members) == 0 {
-		return registry.SyncTagEntries("minecraft:item", normalizeNamespacedID(strings.TrimPrefix(tagName, "#")))
+		return registry.SyncTagEntries("minecraft:item", tagID)
 	}
 	out := make([]int32, 0, len(members))
 	for _, name := range members {
@@ -399,9 +462,13 @@ func (s *Server) resolveDatapackItemTagIDs(tagName string) []int32 {
 }
 
 func (s *Server) resolveDatapackEnchantmentTagIDs(tagName string) []int32 {
+	tagID := normalizeNamespacedID(strings.TrimPrefix(strings.TrimSpace(tagName), "#"))
+	if tagID != "" && !s.r1507HasDatapackTag("minecraft:enchantment", tagID) {
+		return registry.SyncTagEntries("minecraft:enchantment", tagID)
+	}
 	members := s.resolveDatapackTagMembers("minecraft:enchantment", tagName)
 	if len(members) == 0 {
-		return registry.SyncTagEntries("minecraft:enchantment", normalizeNamespacedID(strings.TrimPrefix(tagName, "#")))
+		return registry.SyncTagEntries("minecraft:enchantment", tagID)
 	}
 	out := make([]int32, 0, len(members))
 	for _, name := range members {
@@ -529,10 +596,14 @@ func parseSNBTFlatMap(src string) (map[string]string, bool) {
 		return nil, false
 	}
 	inner := strings.TrimSpace(s[1 : len(s)-1])
-	out := make(map[string]string)
 	if inner == "" {
-		return out, true
+		return map[string]string{}, true
 	}
+	hint := strings.Count(inner, ":")
+	if hint > 32 {
+		hint = 32
+	}
+	out := make(map[string]string, hint)
 	i := 0
 	for i < len(inner) {
 		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
@@ -692,7 +763,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 				chance = linear.Base + float64(ctx.Luck-1)*linear.PerLevelAbove1
 			}
 		}
-		if chance <= 0 {
+		if !finiteFloat64(chance) || chance <= 0 {
 			return false
 		}
 		if chance >= 1 {
@@ -715,7 +786,7 @@ func lootConditionPassExtended(server *Server, condition lootCondition, ctx loot
 			idx = len(wire.Chances) - 1
 		}
 		chance := wire.Chances[idx]
-		if chance <= 0 {
+		if !finiteFloat64(chance) || chance <= 0 {
 			return false
 		}
 		if chance >= 1 {
@@ -887,6 +958,18 @@ var lootFurnaceSmeltMap = map[string]string{
 	"minecraft:netherrack":  "minecraft:nether_brick",
 }
 
+var r2108FurnaceSmeltByID = sync.OnceValue(func() map[int32]int32 {
+	m := make(map[int32]int32, len(lootFurnaceSmeltMap))
+	for rawName, cookedName := range lootFurnaceSmeltMap {
+		rawID, okRaw := registry.ItemIDs[rawName]
+		cookedID, okCooked := registry.ItemIDs[cookedName]
+		if okRaw && okCooked {
+			m[rawID] = cookedID
+		}
+	}
+	return m
+})
+
 // applyLootFunctionExtended 处理扩展的 1.21.11 战利品表函数。
 func applyLootFunctionExtended(server *Server, function lootFunction, stack item.Stack, ctx lootRollContext) item.Stack {
 	if stack.IsEmpty() {
@@ -966,6 +1049,9 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			}
 			stack.Count = int32(next)
 		case "minecraft:binomial_with_bonus_count":
+			if !finiteFloat64(wire.Parameters.Probability) || wire.Parameters.Probability <= 0 {
+				return stack
+			}
 			trials := int64(lvl) + int64(wire.Parameters.Extra)
 			if trials < 0 {
 				trials = 0
@@ -1022,14 +1108,8 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 		return stack
 
 	case lootFunctionFurnaceSmelt:
-		name, ok := registry.ItemName(stack.ItemID)
-		if !ok {
-			return stack
-		}
-		if cooked, ok := lootFurnaceSmeltMap[name]; ok {
-			if cookedID, ok := registry.ItemIDs[cooked]; ok {
-				stack.ItemID = cookedID
-			}
+		if cookedID, ok := r2108FurnaceSmeltByID()[stack.ItemID]; ok {
+			stack.ItemID = cookedID
 		}
 		return stack
 
@@ -1079,6 +1159,9 @@ func applyLootFunctionExtended(server *Server, function lootFunction, stack item
 			var enchs map[string]int32
 			if err := json.Unmarshal(rawEnch, &enchs); err == nil {
 				for enchName, lvl := range enchs {
+					if lvl > 255 {
+						lvl = 255
+					}
 					if id, ok := registry.EnchantmentID(normalizeNamespacedID(enchName)); ok && lvl > 0 {
 						stack = stack.WithEnchantment(id, lvl)
 					}

@@ -78,8 +78,15 @@ func parseFunctionFile(data []byte) ([]string, error) {
 	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("不是有效的 UTF-8 文本")
 	}
+	if len(data) == 0 {
+		return make([]string, 0), nil
+	}
+	estLines := bytes.Count(data, []byte{'\n'}) + 1
+	if estLines < 8 {
+		estLines = 8
+	}
 	rest := string(data)
-	lines := make([]string, 0, 8)
+	lines := make([]string, 0, estLines)
 	for {
 		var line string
 		nl := strings.IndexByte(rest, '\n')
@@ -90,7 +97,7 @@ func parseFunctionFile(data []byte) ([]string, error) {
 			line = rest[:nl]
 			rest = rest[nl+1:]
 		}
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		line = r1510TrimSpace(line)
 		if line == "" || line[0] == '#' {
 			if nl < 0 {
 				break
@@ -98,7 +105,7 @@ func parseFunctionFile(data []byte) ([]string, error) {
 			continue
 		}
 		if line[0] == '/' {
-			line = strings.TrimSpace(line[1:])
+			line = r1510TrimSpace(line[1:])
 			if line == "" {
 				if nl < 0 {
 					break
@@ -114,20 +121,43 @@ func parseFunctionFile(data []byte) ([]string, error) {
 	return lines, nil
 }
 
+// r1510TrimSpace trims ASCII whitespace without scanning for Unicode unless needed.
+func r1510TrimSpace(s string) string {
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r' || s[end-1] == '\n') {
+		end--
+	}
+	if start < end && (s[start] >= 0x80 || s[end-1] >= 0x80) {
+		return strings.TrimSpace(s[start:end])
+	}
+	return s[start:end]
+}
+
 // normalizeFunctionID 规范化函数/标签 ID：去除空白、转小写；
 // 缺少命名空间时按原版补 minecraft:。
 func normalizeFunctionID(id string) string {
-	id = strings.TrimSpace(id)
+	id = r1510TrimSpace(id)
 	if id == "" {
 		return ""
 	}
+	hasColon := false
 	for i := 0; i < len(id); i++ {
-		if id[i] >= 'A' && id[i] <= 'Z' || id[i] >= 0x80 {
+		c := id[i]
+		if c == ':' {
+			hasColon = true
+		} else if c >= 'A' && c <= 'Z' || c >= 0x80 {
 			id = strings.ToLower(id)
+			if !hasColon {
+				hasColon = strings.IndexByte(id, ':') >= 0
+			}
 			break
 		}
 	}
-	if strings.IndexByte(id, ':') >= 0 {
+	if hasColon {
 		return id
 	}
 	return "minecraft:" + id
@@ -375,7 +405,7 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 		hadCycle := false
 		truncated := false
 		for _, value := range rawTags[id] {
-			value = strings.TrimSpace(value)
+			value = r1510TrimSpace(value)
 			if value == "" {
 				continue
 			}
@@ -412,8 +442,9 @@ func flattenFunctionTags(functions, rawTags map[string][]string) map[string][]st
 		}
 		return lines, hadCycle, truncated
 	}
+	stack := make(map[string]struct{})
 	for id := range rawTags {
-		lines, _, _ := expand(id, make(map[string]struct{}), maxFunctionTagExpandedLines)
+		lines, _, _ := expand(id, stack, maxFunctionTagExpandedLines)
 		flattened[id] = lines
 	}
 	return flattened
@@ -437,6 +468,9 @@ func (s *Server) handleFunctionCommand(executor, player *session, source command
 // 非宏函数收到参数对象时忽略参数（保守选择：不报错，避免破坏已有调用方）；
 // 函数标签不接受宏参数。
 func (s *Server) handleFunctionCommandWithExecution(executor, player *session, source commandSource, argument string, depth int, execution *functionExecution) (out commandResult) {
+	if execution == nil {
+		execution = newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	}
 	if depth >= maxFunctionRecursionDepth {
 		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
 			"函数递归深度超过限制（%d），已停止执行", maxFunctionRecursionDepth)))
@@ -446,7 +480,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 		player.tryWrite(protocol.EncodeSystemChat("加载数据包函数失败：" + err.Error()))
 		return
 	}
-	raw := strings.TrimSpace(argument)
+	raw := r1510TrimSpace(argument)
 	if raw == "" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/function <命名空间:路径> [JSON 宏参数] 或 /function #<命名空间:标签>"))
 		return
@@ -483,7 +517,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 			// 保证缺少参数时函数不会执行任何一行。
 			expanded := make([]string, 0, len(lines))
 			for _, line := range lines {
-				line = strings.TrimSpace(line)
+				line = r1510TrimSpace(line)
 				if !strings.HasPrefix(line, "$") {
 					continue
 				}
@@ -492,7 +526,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 					player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("函数 %s 宏替换失败：%v", target, err)))
 					return
 				}
-				if line = strings.TrimSpace(line); line != "" {
+				if line = r1510TrimSpace(line); line != "" {
 					expanded = append(expanded, line)
 				}
 			}
@@ -516,7 +550,7 @@ func (s *Server) handleFunctionCommandWithExecution(executor, player *session, s
 // 结尾 JSON 对象。参数值转换为字符串（字符串原样，数字/布尔值按 JSON
 // 文本），嵌套对象、数组与 null 会被拒绝。hasArgs 表示是否提供了对象。
 func parseFunctionMacroCall(argument string) (string, map[string]string, bool, error) {
-	raw := strings.TrimSpace(argument)
+	raw := r1510TrimSpace(argument)
 	if raw == "" {
 		return "", nil, false, nil
 	}
@@ -527,7 +561,7 @@ func parseFunctionMacroCall(argument string) (string, map[string]string, bool, e
 		}
 		return raw, nil, false, nil
 	}
-	target := strings.TrimSpace(raw[:index])
+	target := r1510TrimSpace(raw[:index])
 	decoder := json.NewDecoder(strings.NewReader(raw[index:]))
 	decoder.UseNumber()
 	var values map[string]any
@@ -574,10 +608,16 @@ func convertFunctionMacroValues(values map[string]any) (map[string]string, error
 // 整个函数就是宏函数。
 func isMacroFunction(lines []string) bool {
 	for _, line := range lines {
-		if line != "" && line[0] == '$' {
+		if line == "" {
+			continue
+		}
+		if line[0] == '$' {
 			return true
 		}
-		if strings.HasPrefix(strings.TrimSpace(line), "$") {
+		if line[0] > ' ' && line[0] < 0x80 {
+			continue
+		}
+		if trimmed := r1510TrimSpace(line); trimmed != "" && trimmed[0] == '$' {
 			return true
 		}
 	}
@@ -628,6 +668,9 @@ func expandFunctionMacroLine(line string, args map[string]string) (string, error
 		if !ok {
 			return "", fmt.Errorf("缺少宏参数：%s", name)
 		}
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return "", fmt.Errorf("宏参数 %s 包含非法控制字符", name)
+		}
 		if expanded.Len()+len(value) > maxFunctionMacroLineBytes {
 			return "", fmt.Errorf("宏展开单行长度超过上限（%d 字节）", maxFunctionMacroLineBytes)
 		}
@@ -673,7 +716,7 @@ func (s *Server) functionTagLines(tag string) ([]string, bool) {
 // handleCommandWithSource；嵌套的 /function 直接递归以传递深度计数
 // 与共享的命令链预算。
 func (s *Server) executeFunctionLine(executor, player *session, source commandSource, line string, depth int, execution *functionExecution) {
-	line = strings.TrimSpace(line)
+	line = r1510TrimSpace(line)
 	if line == "" {
 		return
 	}
@@ -687,7 +730,11 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 	}
 	// 函数文件允许一行以一个 '/' 开头（parseFunctionFile 已去掉一层）；
 	// 这里再容忍残留的 '/'，避免绕过递归深度限制。
-	if !strings.EqualFold(strings.TrimPrefix(name, "/"), "function") {
+	trimmedName := name
+	for len(trimmedName) > 0 && trimmedName[0] == '/' {
+		trimmedName = trimmedName[1:]
+	}
+	if !strings.EqualFold(trimmedName, "function") {
 		s.handleCommandWithSource(executor, player, source, line)
 		return
 	}
@@ -696,7 +743,7 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(command)))
 		return
 	}
-	s.handleFunctionCommandWithExecution(executor, player, source, strings.TrimSpace(line[len(name):]), depth, execution)
+	s.handleFunctionCommandWithExecution(executor, player, source, r1510TrimSpace(line[len(name):]), depth, execution)
 }
 
 // 计划函数（/schedule）与函数标签生命周期（#minecraft:load / #minecraft:tick）。
@@ -823,10 +870,10 @@ func (s *Server) handleScheduleCommand(player *session, argument string) {
 
 // normalizeScheduleTarget 规范化 /schedule 的目标并校验基本形状。
 func normalizeScheduleTarget(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
+	raw = r1510TrimSpace(raw)
 	tag := strings.HasPrefix(raw, "#")
 	if tag {
-		raw = strings.TrimSpace(strings.TrimPrefix(raw, "#"))
+		raw = r1510TrimSpace(strings.TrimPrefix(raw, "#"))
 	}
 	id := normalizeFunctionID(raw)
 	namespace, path, ok := strings.Cut(id, ":")
@@ -860,7 +907,7 @@ func scheduleTargetError(target string) string {
 // parseScheduleTime 解析 /schedule 的时间：整数 tick，或带 t/s/d 后缀的
 // 整数（1s=20t，1d=24000t）。拒绝非正数与溢出。
 func parseScheduleTime(text string) (int64, error) {
-	text = strings.ToLower(strings.TrimSpace(text))
+	text = toLowerIfNeeded(r1510TrimSpace(text))
 	if text == "" {
 		return 0, fmt.Errorf("缺少时间")
 	}
@@ -915,13 +962,24 @@ func (s *Server) claimLoadFunctionTag() bool {
 	return true
 }
 
+func r2110FunctionTagArg(tag string) string {
+	switch tag {
+	case "minecraft:load":
+		return "#minecraft:load"
+	case "minecraft:tick":
+		return "#minecraft:tick"
+	default:
+		return "#" + tag
+	}
+}
+
 // runFunctionTag 在标签存在且非空时以服务器来源执行它。
 func (s *Server) runFunctionTag(tag string) {
 	if lines, ok := s.functionTagLines(tag); !ok || len(lines) == 0 {
 		return
 	}
 	executor, source := s.functionExecutionSource("")
-	s.handleFunctionCommand(executor, executor, source, "#"+tag, 0)
+	s.handleFunctionCommand(executor, executor, source, r2110FunctionTagArg(tag), 0)
 }
 
 // runDueScheduledFunctions 取出并执行本帧到期的计划函数；执行在锁外进行。

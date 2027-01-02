@@ -7,6 +7,7 @@ package server
 import (
 	"sync"
 
+	"gmcs/internal/config"
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -59,18 +60,26 @@ var spyglassSounds = sync.OnceValue(func() spyglassSoundTable {
 
 // useSpyglass 开始（或保持）使用望远镜。重复的 Use Item 包不会重复广播。
 func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) || stack.IsEmpty() {
+		return
+	}
+	if slot < 0 || slot >= item.InventorySlots {
+		return
+	}
 	player.useMu.Lock()
 	already := player.scoping && player.scopingSlot == slot && player.scopingItemID == stack.ItemID
+	var flags byte
 	if !already {
 		player.scoping = true
 		player.scopingSlot = slot
 		player.scopingItemID = stack.ItemID
+		flags = player.r1908LivingFlagsLocked()
 	}
 	player.useMu.Unlock()
 	if already {
 		return
 	}
-	s.syncLivingFlags(player)
+	s.r1908SyncLivingFlagsValue(player, flags)
 	if st := spyglassSounds(); st.useOK {
 		s.playPlayerSoundID(player, st.useID)
 	}
@@ -79,15 +88,22 @@ func (s *Server) useSpyglass(player *session, slot int, stack item.Stack) {
 // stopSpyglass 结束使用望远镜（松开使用键/切换物品/换手/死亡）。
 // 返回原本是否正在使用。
 func (s *Server) stopSpyglass(player *session) bool {
+	if s == nil || player == nil {
+		return false
+	}
 	player.useMu.Lock()
 	active := player.scoping
 	player.scoping = false
 	player.scopingItemID = 0
+	var flags byte
+	if active {
+		flags = player.r1908LivingFlagsLocked()
+	}
 	player.useMu.Unlock()
 	if !active {
 		return false
 	}
-	s.syncLivingFlags(player)
+	s.r1908SyncLivingFlagsValue(player, flags)
 	if st := spyglassSounds(); st.stopOK {
 		s.playPlayerSoundID(player, st.stopID)
 	}
@@ -96,6 +112,9 @@ func (s *Server) stopSpyglass(player *session) bool {
 
 // isScoping 返回是否正在使用望远镜（并发安全）。
 func (s *session) isScoping() bool {
+	if s == nil {
+		return false
+	}
 	s.useMu.Lock()
 	active := s.scoping
 	s.useMu.Unlock()
@@ -104,6 +123,9 @@ func (s *session) isScoping() bool {
 
 // scopingState 返回进行中的望远镜使用状态：槽位、物品 ID 与是否进行中。
 func (s *session) scopingState() (slot int, itemID int32, active bool) {
+	if s == nil {
+		return 0, 0, false
+	}
 	s.useMu.Lock()
 	slot, itemID, active = s.scopingSlot, s.scopingItemID, s.scoping
 	s.useMu.Unlock()
@@ -127,22 +149,17 @@ func (s *Server) broadcastLivingFlags(player *session, flags byte) {
 	s.writeToNearbyPlayers(packet, player.dimensionID(), x, z, player)
 }
 
-// livingFlags 返回玩家当前所有“使用物品”状态对应的 living flags：
-// 望远镜 scoping、进食/饮用、拉弓、弩蓄力、三叉戟蓄力与盾牌格挡都置
-// 对应手的 USING_ITEM 位。
-// 字段读取约定：scoping/eating 受 useMu 保护，blocking 为原子字段；
-// 其余三项只由读循环与测试在会话 goroutine 中访问，与 cancelUseItem
-// 同一约定。
-func (s *session) livingFlags() byte {
+func (s *session) r1908LivingFlagsLocked() byte {
+	if s == nil {
+		return 0
+	}
 	flags := byte(0)
-	s.useMu.Lock()
 	if s.scoping {
 		flags |= livingFlagForSlot(s.scopingSlot)
 	}
 	if s.eating {
 		flags |= livingFlagForSlot(s.eatingSlot)
 	}
-	s.useMu.Unlock()
 	if s.bowCharging {
 		flags |= livingFlagForSlot(s.bowSlot)
 	}
@@ -161,14 +178,33 @@ func (s *session) livingFlags() byte {
 	return flags
 }
 
-// syncLivingFlags 按当前使用中状态重新同步 living flags（自己 + 附近玩家）；
-// 值未变化时不再发包（使用状态会在开火/切换物品/取消等多个路径上清除）。
-func (s *Server) syncLivingFlags(player *session) {
-	flags := player.livingFlags()
+// livingFlags 返回玩家当前所有“使用物品”状态对应的 living flags：
+// 望远镜 scoping、进食/饮用、拉弓、弩蓄力、三叉戟蓄力与盾牌格挡都置
+// 对应手的 USING_ITEM 位。
+// 字段读取约定：scoping/eating 受 useMu 保护，blocking 为原子字段；
+// 其余三项只由读循环与测试在会话 goroutine 中访问，与 cancelUseItem
+// 同一约定。
+func (s *session) livingFlags() byte {
+	if s == nil {
+		return 0
+	}
+	s.useMu.Lock()
+	flags := s.r1908LivingFlagsLocked()
+	s.useMu.Unlock()
+	return flags
+}
+
+func (s *Server) r1908SyncLivingFlagsValue(player *session, flags byte) {
 	if player.livingFlagsSent.Swap(uint32(flags)+1) == uint32(flags)+1 {
 		return
 	}
 	s.broadcastLivingFlags(player, flags)
+}
+
+// syncLivingFlags 按当前使用中状态重新同步 living flags（自己 + 附近玩家）；
+// 值未变化时不再发包（使用状态会在开火/切换物品/取消等多个路径上清除）。
+func (s *Server) syncLivingFlags(player *session) {
+	s.r1908SyncLivingFlagsValue(player, player.livingFlags())
 }
 
 // playPlayerSoundID 在玩家位置播放一次性音效（原版 SoundSource.PLAYERS）。

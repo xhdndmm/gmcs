@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -74,6 +75,36 @@ const (
 	creakingCarvedPumpkinItem = "minecraft:carved_pumpkin"
 )
 
+type r1609BlockStateRange struct {
+	start uint16
+	end   uint16
+	valid bool
+}
+
+var (
+	r1609CreakingHeartStateRange = sync.OnceValue(func() r1609BlockStateRange {
+		base, ok := registry.BlockStateIDs[creakingHeartBlockName]
+		if !ok {
+			return r1609BlockStateRange{}
+		}
+		r, ok := registry.BlockStateRangeOf(base)
+		if !ok || r.Name != creakingHeartBlockName || r.End-r.Start != 17 {
+			return r1609BlockStateRange{}
+		}
+		return r1609BlockStateRange{start: r.Start, end: r.End, valid: true}
+	})
+	r1609CreakingHeartAxes = [3]string{"x", "y", "z"}
+	r1609CarvedPumpkinID   = sync.OnceValue(func() int32 {
+		id, err := registry.ItemID(creakingCarvedPumpkinItem)
+		if err != nil {
+			return -1
+		}
+		return id
+	})
+)
+
+const r1609CreakingHeartBindDistSq = creakingHeartBindDistance * creakingHeartBindDistance
+
 // creakingHeartStateWith 返回保留 axis/natural、只改 creaking_heart_state 的
 // 状态（0 uprooted、1 dormant、2 awake）。reports/blocks.json 的 18 个状态
 // 按 axis 外层、state 中层、natural 内层排列。
@@ -81,21 +112,14 @@ func creakingHeartStateWith(state uint16, target int) (uint16, bool) {
 	if state == world.AirBlock || target < 0 || target > 2 {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
-	if !ok {
+	r := r1609CreakingHeartStateRange()
+	if !r.valid || state < r.start || state > r.end {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != creakingHeartBlockName || r.End-r.Start != 17 {
-		return 0, false
-	}
-	if state < r.Start || state > r.End {
-		return 0, false
-	}
-	offset := int(state - r.Start)
+	offset := int(state - r.start)
 	axis := offset / 6
 	natural := offset%2 == 0
-	next := r.Start + uint16(axis*6+target*2)
+	next := r.start + uint16(axis*6+target*2)
 	if !natural {
 		next++
 	}
@@ -107,24 +131,21 @@ func creakingHeartStateOf(state uint16) (int, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
-	if !ok {
+	r := r1609CreakingHeartStateRange()
+	if !r.valid || state < r.start || state > r.end {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != creakingHeartBlockName || r.End-r.Start != 17 {
-		return 0, false
-	}
-	if state < r.Start || state > r.End {
-		return 0, false
-	}
-	return int((state-r.Start)%6) / 2, true
+	return int((state-r.start)%6) / 2, true
 }
 
 // isCreakingHeartState 报告方块状态是否属于 minecraft:creaking_heart。
 func isCreakingHeartState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
+	}
+	r := r1609CreakingHeartStateRange()
+	if r.valid {
+		return state >= r.start && state <= r.end
 	}
 	name, ok := registry.BlockNameByState(state)
 	return ok && name == creakingHeartBlockName
@@ -136,25 +157,15 @@ func creakingHeartAxisOf(state uint16) (string, bool) {
 	if state == world.AirBlock {
 		return "", false
 	}
-	base, ok := registry.BlockStateIDs[creakingHeartBlockName]
-	if !ok {
+	r := r1609CreakingHeartStateRange()
+	if !r.valid || state < r.start || state > r.end {
 		return "", false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != creakingHeartBlockName || r.End-r.Start != 17 ||
-		state < r.Start || state > r.End {
+	axis := int(state-r.start) / 6
+	if axis < 0 || axis >= len(r1609CreakingHeartAxes) {
 		return "", false
 	}
-	switch int(state-r.Start) / 6 {
-	case 0:
-		return "x", true
-	case 1:
-		return "y", true
-	case 2:
-		return "z", true
-	default:
-		return "", false
-	}
+	return r1609CreakingHeartAxes[axis], true
 }
 
 var creakingHeartNeighborOffsets = [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
@@ -653,7 +664,7 @@ func (s *Server) tickCreakingHeartBindingLocked(m *mob) {
 	dx := float64(key.x) + 0.5 - m.X
 	dy := float64(key.y) + 0.5 - m.Y
 	dz := float64(key.z) + 0.5 - m.Z
-	if dx*dx+dy*dy+dz*dz > creakingHeartBindDistance*creakingHeartBindDistance {
+	if dx*dx+dy*dy+dz*dz > r1609CreakingHeartBindDistSq {
 		s.removeCreakingHeartProtectorLocked(m)
 	}
 }
@@ -679,8 +690,11 @@ func playerWearsCarvedPumpkin(player *session) bool {
 	if player == nil {
 		return false
 	}
-	name, ok := registry.ItemName(player.inventory.Get(item.SlotHead).ItemID)
-	return ok && name == creakingCarvedPumpkinItem
+	want := r1609CarvedPumpkinID()
+	if want < 0 {
+		return false
+	}
+	return player.inventory.Get(item.SlotHead).ItemID == want
 }
 
 // tickCreakingGazeLocked 复刻 Creaking.checkCanMove 的玩家注视规则：未激活时

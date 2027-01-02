@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/mcnbt"
@@ -35,6 +36,17 @@ const (
 	maxVanillaPlayerDatItems      = 256
 	maxVanillaPlayerDatAttributes = 64
 	maxVanillaPlayerDatEffects    = 64
+	r1609MaxPooledReadBuf         = 1 << 20
+)
+
+var (
+	r1609ReadBufPool = sync.Pool{
+		New: func() any {
+			buf := make([]byte, 0, 4096)
+			return &buf
+		},
+	}
+	r1609EnchantKeys = [2]string{"minecraft:enchantments", "minecraft:stored_enchantments"}
 )
 
 func vanillaPlayerDatUUIDString(uuid [16]byte) string {
@@ -118,30 +130,35 @@ func vanillaPlayerDatUUID(compound mcnbt.Compound) ([16]byte, bool) {
 
 func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 	slot := min(max(stored.Slot, 0), math.MaxInt8)
-	out := mcnbt.Compound{
-		"Slot":  int8(slot),
-		"id":    stored.Item,
-		"count": max(int32(1), stored.Count),
-	}
+	out := make(mcnbt.Compound, 5)
+	out["Slot"] = int8(slot)
+	out["id"] = stored.Item
+	out["count"] = max(int32(1), stored.Count)
 	var components mcnbt.Compound
-	setComponent := func(key string, val any) {
-		if components == nil {
-			components = mcnbt.Compound{}
-		}
-		components[key] = val
-	}
 	if stored.Damage > 0 {
-		setComponent("minecraft:damage", stored.Damage)
+		if components == nil {
+			components = make(mcnbt.Compound, 4)
+		}
+		components["minecraft:damage"] = stored.Damage
 	}
 	if stored.RepairCost > 0 {
-		setComponent("minecraft:repair_cost", stored.RepairCost)
+		if components == nil {
+			components = make(mcnbt.Compound, 4)
+		}
+		components["minecraft:repair_cost"] = stored.RepairCost
 	}
 	if stored.CustomName != "" {
-		setComponent("minecraft:custom_name", stored.CustomName)
+		if components == nil {
+			components = make(mcnbt.Compound, 4)
+		}
+		components["minecraft:custom_name"] = stored.CustomName
 	}
 	if stored.Potion > 0 {
 		if name := vanillaPotionComponentName(stored.Potion - 1); name != "" {
-			setComponent("minecraft:potion_contents", mcnbt.Compound{"potion": name})
+			if components == nil {
+				components = make(mcnbt.Compound, 2)
+			}
+			components["minecraft:potion_contents"] = mcnbt.Compound{"potion": name}
 		}
 	}
 	if len(stored.Enchantments) > 0 {
@@ -159,7 +176,10 @@ func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 			}
 		}
 		if len(enchantCompound) > 0 {
-			setComponent(enchantName, enchantCompound)
+			if components == nil {
+				components = make(mcnbt.Compound, 2)
+			}
+			components[enchantName] = enchantCompound
 		}
 	}
 	if len(components) > 0 {
@@ -167,23 +187,29 @@ func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 	}
 	// gmcs 私有组件：完整保留原始数据组件、纹饰等扩展字段，保证自身往返无损。
 	var private mcnbt.Compound
-	setPrivate := func(key string, val any) {
-		if private == nil {
-			private = mcnbt.Compound{}
-		}
-		private[key] = val
-	}
 	if stored.Potion > 0 {
-		setPrivate("potion", stored.Potion)
+		if private == nil {
+			private = make(mcnbt.Compound, 4)
+		}
+		private["potion"] = stored.Potion
 	}
 	if stored.RepairCost > 0 {
-		setPrivate("repair_cost", stored.RepairCost)
+		if private == nil {
+			private = make(mcnbt.Compound, 4)
+		}
+		private["repair_cost"] = stored.RepairCost
 	}
 	if stored.TrimPattern != "" {
-		setPrivate("trim_pattern", stored.TrimPattern)
+		if private == nil {
+			private = make(mcnbt.Compound, 4)
+		}
+		private["trim_pattern"] = stored.TrimPattern
 	}
 	if stored.TrimMaterial != "" {
-		setPrivate("trim_material", stored.TrimMaterial)
+		if private == nil {
+			private = make(mcnbt.Compound, 4)
+		}
+		private["trim_material"] = stored.TrimMaterial
 	}
 	if len(stored.Components) > 0 {
 		rawComponents := make([]any, 0, len(stored.Components))
@@ -192,7 +218,10 @@ func vanillaPlayerDatItemToNBT(stored playerItem) mcnbt.Compound {
 				"id": component.ID, "data": component.Data,
 			})
 		}
-		setPrivate("components", rawComponents)
+		if private == nil {
+			private = make(mcnbt.Compound, 2)
+		}
+		private["components"] = rawComponents
 	}
 	if len(private) > 0 {
 		out["gmcs_components"] = private
@@ -213,11 +242,10 @@ func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
 		slot = v
 	}
 	count := int32(1)
-	for _, key := range []string{"count", "Count"} {
-		if v, ok := nbtInt32Value(compound[key]); ok && v > 0 {
-			count = v
-			break
-		}
+	if v, ok := nbtInt32Value(compound["count"]); ok && v > 0 {
+		count = v
+	} else if v, ok := nbtInt32Value(compound["Count"]); ok && v > 0 {
+		count = v
 	}
 	out := playerItem{Slot: int(slot), Item: itemName, Count: count}
 	if components, ok := nbtCompound(compound["components"]); ok {
@@ -237,7 +265,7 @@ func vanillaPlayerDatItemFromNBT(compound mcnbt.Compound) (playerItem, bool) {
 				}
 			}
 		}
-		for _, key := range []string{"minecraft:enchantments", "minecraft:stored_enchantments"} {
+		for _, key := range r1609EnchantKeys {
 			if enchants, ok := nbtCompound(components[key]); ok {
 				for enchantName, rawLevel := range enchants {
 					level, ok := nbtInt32Value(rawLevel)
@@ -362,7 +390,7 @@ func writeVanillaPlayerDat(worldDir string, record playerRecord) error {
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return readErr
 	} else {
-		data = mcnbt.Compound{}
+		data = make(mcnbt.Compound, 20)
 	}
 	data["DataVersion"] = vanillaDataVersion
 	data["UUID"] = []int32{
@@ -502,7 +530,18 @@ func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
 	} else if sizeHint > maxVanillaPlayerDatSize+1 {
 		sizeHint = maxVanillaPlayerDatSize + 1
 	}
-	raw := make([]byte, 0, sizeHint)
+	bufPtr := r1609ReadBufPool.Get().(*[]byte)
+	raw := (*bufPtr)[:0]
+	if int64(cap(raw)) < sizeHint {
+		raw = make([]byte, 0, sizeHint)
+	}
+	returnBuf := true
+	defer func() {
+		if returnBuf && cap(raw) <= r1609MaxPooledReadBuf {
+			*bufPtr = raw[:0]
+			r1609ReadBufPool.Put(bufPtr)
+		}
+	}()
 	limited := io.LimitReader(f, maxVanillaPlayerDatSize+1)
 	for {
 		if len(raw) == cap(raw) {
@@ -520,8 +559,16 @@ func readVanillaPlayerDatCompound(path string) (mcnbt.Compound, error) {
 	if int64(len(raw)) > maxVanillaPlayerDatSize {
 		return nil, fmt.Errorf("playerdata 文件过大 (> %d): %s", maxVanillaPlayerDatSize, path)
 	}
+	// Uncompressed NBT decode may retain slices of raw; only return the buffer
+	// to the pool when input is gzip-compressed (mcnbt.Decode decompresses into
+	// its own pooled buffer).
+	isGzip := len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b
+	if !isGzip {
+		returnBuf = false
+	}
 	data, err := mcnbt.Decode(raw)
 	if err != nil {
+		returnBuf = true
 		return nil, fmt.Errorf("解析 %s：%w", path, err)
 	}
 	return data, nil

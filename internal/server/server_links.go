@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"sync"
+	"sync/atomic"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -25,6 +26,7 @@ var (
 	r1006ServerLinksCacheMu   sync.RWMutex
 	r1006ServerLinksCache     []r1006ServerLinksCacheEntry
 	r1006ServerLinksCacheNext int
+	r1903LinksLast            atomic.Pointer[r1006ServerLinksCacheEntry]
 )
 
 func r1201MixServerLinkString(h uint64, s string) uint64 {
@@ -74,12 +76,17 @@ func r1006EqualServerLinks(a, b []protocol.ServerLink) bool {
 
 func r1006CachedServerLinksPacket(links []protocol.ServerLink) []byte {
 	h := r1006HashServerLinks(links)
+	if last := r1903LinksLast.Load(); last != nil && last.hash == h && r1006EqualServerLinks(last.links, links) {
+		return last.packet
+	}
 	r1006ServerLinksCacheMu.RLock()
 	for i := range r1006ServerLinksCache {
 		e := &r1006ServerLinksCache[i]
 		if e.hash == h && r1006EqualServerLinks(e.links, links) {
 			pkt := e.packet
+			entryCopy := *e
 			r1006ServerLinksCacheMu.RUnlock()
+			r1903LinksLast.Store(&entryCopy)
 			return pkt
 		}
 	}
@@ -94,7 +101,9 @@ func r1006CachedServerLinksPacket(links []protocol.ServerLink) []byte {
 		e := &r1006ServerLinksCache[i]
 		if e.hash == h && r1006EqualServerLinks(e.links, linksCopy) {
 			existing := e.packet
+			entryCopy := *e
 			r1006ServerLinksCacheMu.Unlock()
+			r1903LinksLast.Store(&entryCopy)
 			return existing
 		}
 	}
@@ -113,6 +122,7 @@ func r1006CachedServerLinksPacket(links []protocol.ServerLink) []byte {
 		r1006ServerLinksCacheNext = (r1006ServerLinksCacheNext + 1) % r1006ServerLinksCacheCap
 	}
 	r1006ServerLinksCacheMu.Unlock()
+	r1903LinksLast.Store(&entry)
 	return pkt
 }
 

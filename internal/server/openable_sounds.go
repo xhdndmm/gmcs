@@ -55,6 +55,12 @@ func openableSoundGroupOf(name string) int {
 
 // resolveOpenableSounds 解析开合音效 ID（缺失时保持 0：播放时静默跳过）。
 func (s *Server) resolveOpenableSounds() {
+	if s == nil {
+		return
+	}
+	if s == nil {
+		return
+	}
 	var zero [openableSoundGroups]int32
 	s.soundDoorOpen, s.soundDoorClose = zero, zero
 	s.soundTrapdoorOpen, s.soundTrapdoorClose = zero, zero
@@ -92,6 +98,12 @@ func (s *Server) resolveOpenableSounds() {
 
 // playDoorSound 广播门的开合音效。
 func (s *Server) playDoorSound(dim world.Dimension, pos [3]int, name string, open bool) {
+	if s == nil {
+		return
+	}
+	if s == nil {
+		return
+	}
 	group := openableSoundGroupOf(name)
 	sound := s.soundDoorClose[group]
 	if open {
@@ -102,6 +114,12 @@ func (s *Server) playDoorSound(dim world.Dimension, pos [3]int, name string, ope
 
 // playTrapdoorSound 广播活板门的开合音效。
 func (s *Server) playTrapdoorSound(dim world.Dimension, pos [3]int, name string, open bool) {
+	if s == nil {
+		return
+	}
+	if s == nil {
+		return
+	}
 	group := openableSoundGroupOf(name)
 	sound := s.soundTrapdoorClose[group]
 	if open {
@@ -112,6 +130,12 @@ func (s *Server) playTrapdoorSound(dim world.Dimension, pos [3]int, name string,
 
 // playFenceGateSound 广播栅栏门的开合音效。
 func (s *Server) playFenceGateSound(dim world.Dimension, pos [3]int, open bool) {
+	if s == nil {
+		return
+	}
+	if s == nil {
+		return
+	}
 	sound := s.soundFenceGateClose
 	if open {
 		sound = s.soundFenceGateOpen
@@ -122,11 +146,17 @@ func (s *Server) playFenceGateSound(dim world.Dimension, pos [3]int, open bool) 
 // playBlockOpenSound 在方块中心播发音效（音高 0.9–1.0，与原版
 // nextFloat() * 0.1F + 0.9F 一致）。
 func (s *Server) playBlockOpenSound(dim world.Dimension, pos [3]int, sound int32) {
-	if sound == 0 {
+	if s == nil {
+		return
+	}
+	if s == nil || sound <= 0 {
 		return
 	}
 	// 音高抖动复用 fxRand（与天气共用一条独立的非玩法随机流）。
 	pitch := 0.9 + s.fxNextFloat()*0.1
+	if !isFiniteFloat32(pitch) {
+		pitch = 1
+	}
 	x := float64(pos[0]) + 0.5
 	y := float64(pos[1]) + 0.5
 	z := float64(pos[2]) + 0.5

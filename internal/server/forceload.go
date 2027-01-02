@@ -5,13 +5,15 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,7 +58,7 @@ func (s *Server) loadForceload() error {
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return fmt.Errorf("解析 %s：%w", forceloadFileName, err)
 	}
-	loaded := make(map[world.Dimension]map[world.ChunkPos]struct{})
+	loaded := make(map[world.Dimension]map[world.ChunkPos]struct{}, 3)
 	total := 0
 	for _, entry := range disk.Chunks {
 		dim, ok := parseDimensionName(entry.Dimension)
@@ -99,14 +101,14 @@ func (s *Server) saveForceload() error {
 		}
 	}
 	s.forceLoadMu.Unlock()
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Dimension != entries[j].Dimension {
-			return entries[i].Dimension < entries[j].Dimension
+	slices.SortFunc(entries, func(a, b diskForceloadChunk) int {
+		if c := cmp.Compare(a.Dimension, b.Dimension); c != 0 {
+			return c
 		}
-		if entries[i].X != entries[j].X {
-			return entries[i].X < entries[j].X
+		if c := cmp.Compare(a.X, b.X); c != 0 {
+			return c
 		}
-		return entries[i].Z < entries[j].Z
+		return cmp.Compare(a.Z, b.Z)
 	})
 	if len(entries) == 0 {
 		if err := os.Remove(s.forceloadPath()); err != nil && !os.IsNotExist(err) {
@@ -114,12 +116,12 @@ func (s *Server) saveForceload() error {
 		}
 		return nil
 	}
-	raw, err := json.MarshalIndent(diskForceload{Chunks: entries}, "", "  ")
+	buf, err := r1709MarshalIndentNewline(diskForceload{Chunks: entries})
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-	return writeAtomicFile(s.forceloadPath(), raw, 0o644)
+	defer r1709PutJSONBuf(buf)
+	return writeAtomicFile(s.forceloadPath(), buf.Bytes(), 0o644)
 }
 
 func parseDimensionName(name string) (world.Dimension, bool) {
@@ -330,13 +332,19 @@ func (s *Server) handleForceloadCommand(player *session, source commandSource, a
 			total += len(chunks)
 		}
 		lines := make([]string, 0, total)
+		var lineBuf [64]byte
 		for dim, chunks := range forced {
 			name := dimensionName(dim)
 			for pos := range chunks {
-				lines = append(lines, fmt.Sprintf("%s:%d,%d", name, pos.X, pos.Z))
+				b := append(lineBuf[:0], name...)
+				b = append(b, ':')
+				b = strconv.AppendInt(b, int64(pos.X), 10)
+				b = append(b, ',')
+				b = strconv.AppendInt(b, int64(pos.Z), 10)
+				lines = append(lines, string(b))
 			}
 		}
-		sort.Strings(lines)
+		slices.Sort(lines)
 		if len(lines) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有 forceload 区块"))
 		} else {

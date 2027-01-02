@@ -37,8 +37,37 @@ func readRegularFileBounded(path string, maxBytes int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("拒绝读取非普通文件 %s", path)
 	}
-	if info.Size() > maxBytes {
-		return nil, fmt.Errorf("文件过大 (%d > %d): %s", info.Size(), maxBytes, path)
+	size := info.Size()
+	if size > maxBytes {
+		return nil, fmt.Errorf("文件过大 (%d > %d): %s", size, maxBytes, path)
+	}
+	if size > 0 {
+		buf := make([]byte, 0, size+1)
+		for {
+			if int64(len(buf)) == maxBytes+1 {
+				return nil, fmt.Errorf("文件过大 (> %d): %s", maxBytes, path)
+			}
+			if len(buf) == cap(buf) {
+				nextCap := int64(cap(buf)) * 2
+				if nextCap > maxBytes+1 {
+					nextCap = maxBytes + 1
+				}
+				next := make([]byte, len(buf), nextCap)
+				copy(next, buf)
+				buf = next
+			}
+			n, readErr := f.Read(buf[len(buf):cap(buf)])
+			buf = buf[:len(buf)+n]
+			if readErr == io.EOF {
+				if int64(len(buf)) > maxBytes {
+					return nil, fmt.Errorf("文件过大 (> %d): %s", maxBytes, path)
+				}
+				return buf, nil
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {

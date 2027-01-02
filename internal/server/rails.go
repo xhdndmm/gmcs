@@ -17,35 +17,140 @@ import (
 
 const detectorRailPulseTicks = 20
 
-var railStateRanges = sync.OnceValue(func() [4]registry.BlockStateRange {
-	names := [4]string{
-		"minecraft:rail",
-		"minecraft:powered_rail",
-		"minecraft:detector_rail",
-		"minecraft:activator_rail",
+const (
+	r1704RailNone uint8 = iota
+	r1704RailNormal
+	r1704RailPowered
+	r1704RailDetector
+	r1704RailActivator
+)
+
+var r1704RailShapeNames = [10]string{
+	"north_south",
+	"east_west",
+	"ascending_east",
+	"ascending_west",
+	"ascending_north",
+	"ascending_south",
+	"south_east",
+	"south_west",
+	"north_west",
+	"north_east",
+}
+
+func r1704RailShapeIndex(shape string) uint8 {
+	for i, s := range r1704RailShapeNames {
+		if s == shape {
+			return uint8(i)
+		}
 	}
-	var ranges [4]registry.BlockStateRange
-	for i, name := range names {
-		if def, ok := registry.BlockStateIDs[name]; ok {
-			if r, ok := registry.BlockStateRangeOf(def); ok {
-				ranges[i] = r
+	return 255
+}
+
+type r1704RailEntry struct {
+	name      string
+	kind      uint8
+	shape     uint8
+	powered   bool
+	valid     bool
+	byShape   [10]uint16
+	hasShape  uint16
+	byPowered [2]uint16
+	hasPow    uint8
+}
+
+var r1704RailTable = sync.OnceValue(func() *[65536]r1704RailEntry {
+	table := new([65536]r1704RailEntry)
+	type shapeGroupKey struct {
+		name        string
+		waterlogged string
+		powered     string
+	}
+	type powGroupKey struct {
+		name        string
+		waterlogged string
+		shape       uint8
+	}
+	defs := [4]struct {
+		name string
+		kind uint8
+	}{
+		{"minecraft:rail", r1704RailNormal},
+		{"minecraft:powered_rail", r1704RailPowered},
+		{"minecraft:detector_rail", r1704RailDetector},
+		{"minecraft:activator_rail", r1704RailActivator},
+	}
+	shapeGroups := make(map[shapeGroupKey][10]uint16)
+	shapeMasks := make(map[shapeGroupKey]uint16)
+	powGroups := make(map[powGroupKey][2]uint16)
+	powMasks := make(map[powGroupKey]uint8)
+	for _, def := range defs {
+		states, ok := registry.BlockPropertyStates[def.name]
+		if !ok {
+			continue
+		}
+		for _, st := range states {
+			sh := r1704RailShapeIndex(st.Props["shape"])
+			wl := st.Props["waterlogged"]
+			pw := st.Props["powered"]
+			pow := pw == "true"
+			table[st.ID] = r1704RailEntry{
+				name:    def.name,
+				kind:    def.kind,
+				shape:   sh,
+				powered: pow,
+				valid:   true,
+			}
+			if sh < 10 {
+				gk := shapeGroupKey{name: def.name, waterlogged: wl, powered: pw}
+				arr := shapeGroups[gk]
+				arr[sh] = st.ID
+				shapeGroups[gk] = arr
+				shapeMasks[gk] |= uint16(1) << sh
+			}
+			if pw == "true" || pw == "false" {
+				pk := powGroupKey{name: def.name, waterlogged: wl, shape: sh}
+				arr := powGroups[pk]
+				var idx uint8
+				if pow {
+					idx = 1
+				}
+				arr[idx] = st.ID
+				powGroups[pk] = arr
+				powMasks[pk] |= uint8(1) << idx
 			}
 		}
 	}
-	return ranges
+	for _, def := range defs {
+		states, ok := registry.BlockPropertyStates[def.name]
+		if !ok {
+			continue
+		}
+		for _, st := range states {
+			sh := r1704RailShapeIndex(st.Props["shape"])
+			wl := st.Props["waterlogged"]
+			pw := st.Props["powered"]
+			gk := shapeGroupKey{name: def.name, waterlogged: wl, powered: pw}
+			e := &table[st.ID]
+			e.byShape = shapeGroups[gk]
+			e.hasShape = shapeMasks[gk]
+			pk := powGroupKey{name: def.name, waterlogged: wl, shape: sh}
+			e.byPowered = powGroups[pk]
+			e.hasPow = powMasks[pk]
+		}
+	}
+	return table
 })
 
 func railNameByState(state uint16) (string, bool) {
 	if state == world.AirBlock {
 		return "", false
 	}
-	ranges := railStateRanges()
-	for _, r := range ranges {
-		if r.Name != "" && state >= r.Start && state <= r.End {
-			return r.Name, true
-		}
+	e := r1704RailTable()[state]
+	if !e.valid {
+		return "", false
 	}
-	return "", false
+	return e.name, true
 }
 
 func isRailBlockName(name string) bool {
@@ -65,17 +170,15 @@ type detectorRailPress struct {
 // tickDetectorRail 在最后的计划刻到点（20 tick）时清零。
 func (s *Server) updateDetectorRail(w *world.World, press detectorRailPress) {
 	state := w.BlockAtNoLoad(press.pos[0], press.pos[1], press.pos[2])
-	if name, ok := railNameByState(state); !ok || name != "minecraft:detector_rail" {
+	e := r1704RailTable()[state]
+	if e.kind != r1704RailDetector {
 		return
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != "minecraft:detector_rail" {
-		return
-	}
-	if props["powered"] != "true" {
-		next := cloneProps(props)
-		next["powered"] = "true"
-		if !s.setRedstoneBlock(w, press.pos[0], press.pos[1], press.pos[2], name, next) {
+	if !e.powered {
+		if e.hasPow&(1<<1) == 0 {
+			return
+		}
+		if !s.r1408SetRedstoneState(w, press.pos[0], press.pos[1], press.pos[2], e.byPowered[1]) {
 			return
 		}
 	}
@@ -84,25 +187,33 @@ func (s *Server) updateDetectorRail(w *world.World, press detectorRailPress) {
 
 // isRailState 报告方块状态是否为任意铁轨（供红石消费者分派）。
 func isRailState(state uint16) bool {
-	_, ok := railNameByState(state)
-	return ok
+	if state == world.AirBlock {
+		return false
+	}
+	return r1704RailTable()[state].valid
 }
 
 // railStateShape 返回铁轨状态的 shape 属性。
 func railStateShape(state uint16) (string, bool) {
-	if !isRailState(state) {
+	if state == world.AirBlock {
 		return "", false
 	}
-	_, props, ok := registry.StateProps(state)
-	if !ok {
+	e := r1704RailTable()[state]
+	if !e.valid || e.shape >= 10 {
 		return "", false
 	}
-	shape, ok := props["shape"]
-	return shape, ok
+	return r1704RailShapeNames[e.shape], true
 }
 
 // railStateWithShape 复制当前铁轨状态并替换 shape（保留 powered/waterlogged 等属性）。
 func railStateWithShape(name string, current uint16, shape string) uint16 {
+	sh := r1704RailShapeIndex(shape)
+	if sh < 10 {
+		e := r1704RailTable()[current]
+		if e.valid && e.name == name && e.hasShape&(uint16(1)<<sh) != 0 {
+			return e.byShape[sh]
+		}
+	}
 	var props map[string]string
 	if _, old, ok := registry.StateProps(current); ok {
 		props = make(map[string]string, len(old)+1)
@@ -229,7 +340,10 @@ func (s *Server) railPlacementState(w *world.World, x, y, z int, name string, cu
 	if name == "minecraft:powered_rail" || name == "minecraft:activator_rail" {
 		if s.bestNeighborSignal(w, [3]int{x, y, z}) > 0 ||
 			s.bestNeighborSignal(w, [3]int{x, y + 1, z}) > 0 {
-			if _, props, ok := registry.StateProps(state); ok {
+			e := r1704RailTable()[state]
+			if e.valid && e.hasPow&(1<<1) != 0 {
+				state = e.byPowered[1]
+			} else if _, props, ok := registry.StateProps(state); ok {
 				next := cloneProps(props)
 				next["powered"] = "true"
 				if updated, ok := registry.BlockStateWithProps(name, next); ok {
@@ -244,24 +358,22 @@ func (s *Server) railPlacementState(w *world.World, x, y, z int, name string, cu
 // refreshRail 按红石信号更新动力/激活铁轨的 powered；探测铁轨由矿车脉冲
 // 控制，不使用普通红石输入。
 func (s *Server) refreshRail(w *world.World, pos [3]int, state uint16) {
-	if railName, ok := railNameByState(state); !ok || (railName != "minecraft:powered_rail" && railName != "minecraft:activator_rail") {
-		return
-	}
-	name, props, ok := registry.StateProps(state)
-	if !ok {
+	e := r1704RailTable()[state]
+	if e.kind != r1704RailPowered && e.kind != r1704RailActivator {
 		return
 	}
 	powered := s.bestNeighborSignal(w, pos) > 0 || s.bestNeighborSignal(w, [3]int{pos[0], pos[1] + 1, pos[2]}) > 0
-	if (props["powered"] == "true") == powered {
+	if e.powered == powered {
 		return
 	}
-	next := cloneProps(props)
+	var idx uint8
 	if powered {
-		next["powered"] = "true"
-	} else {
-		next["powered"] = "false"
+		idx = 1
 	}
-	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
+	if e.hasPow&(uint8(1)<<idx) == 0 {
+		return
+	}
+	s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], e.byPowered[idx])
 }
 
 // updateRailNeighbors 递归重算 (x,y,z) 附近铁轨的 shape，包括上下层
@@ -271,8 +383,11 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 		return
 	}
 	type railPos struct{ x, y, z int }
-	visited := make(map[railPos]bool)
-	queue := []railPos{{x, y, z}}
+	visited := make(map[railPos]bool, 32)
+	var stackQueue [64]railPos
+	stackQueue[0] = railPos{x, y, z}
+	queue := stackQueue[:1]
+	table := r1704RailTable()
 	for head := 0; head < len(queue); head++ {
 		current := queue[head]
 		if visited[current] || len(visited) > 512 {
@@ -287,17 +402,15 @@ func (s *Server) updateRailNeighbors(dim world.Dimension, w *world.World, x, y, 
 					}
 					nx, ny, nz := current.x+dx, current.y+dy, current.z+dz
 					state := w.BlockAtNoLoad(nx, ny, nz)
-					if _, ok := railNameByState(state); !ok {
-						continue
-					}
-					name, props, ok := registry.StateProps(state)
-					if !ok {
+					e := table[state]
+					if !e.valid {
 						continue
 					}
 					shape := desiredRailShape(w, nx, ny, nz)
 					updatedState := state
-					if props["shape"] != shape {
-						next := railStateWithShape(name, state, shape)
+					sh := r1704RailShapeIndex(shape)
+					if sh < 10 && e.shape != sh && e.hasShape&(uint16(1)<<sh) != 0 {
+						next := e.byShape[sh]
 						if next != state && w.SetBlock(nx, ny, nz, next) {
 							s.broadcastBlockUpdate(dim, nx, ny, nz, int32(next))
 							updatedState = next

@@ -125,12 +125,11 @@ var equipmentSyncedAttributes = [...]attributeID{attrArmor, attrArmorToughness, 
 // 为 1，钻石剑 +6 → 7、下界合金斧 +9 → 10，与原版一致。攻击速度不进入
 // 属性系统（gmcs 没有 attack_speed 属性），由 player_combat.go 直接按物品
 // 读取。每个槽位使用固定修饰符 ID，装备刷新时替换而不是累积。
-func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
+func r1406AppendEquipmentAttributeModifiers(modifiers []equipmentAttributeModifier, stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
 	if stacks == nil {
-		return nil
+		return modifiers
 	}
 	armorMeta := playerArmorModifierMeta()
-	modifiers := make([]equipmentAttributeModifier, 0, len(armorMeta)*2+1)
 	if mainHand := stacks[protocol.EquipmentMainHand]; !mainHand.IsEmpty() {
 		if stat, ok := registry.ItemCombatStat(mainHand.ItemID); ok && stat.AttackDamage != 0 {
 			modifiers = append(modifiers, equipmentAttributeModifier{
@@ -180,6 +179,14 @@ func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack
 	return modifiers
 }
 
+func equipmentAttributeModifiers(stacks *[protocol.EquipmentSlotCount]item.Stack) []equipmentAttributeModifier {
+	if stacks == nil {
+		return nil
+	}
+	modifiers := make([]equipmentAttributeModifier, 0, len(playerArmorModifierMeta())*2+1)
+	return r1406AppendEquipmentAttributeModifiers(modifiers, stacks)
+}
+
 // refreshEquipmentSnapshot 重算装备快照并在有变化时标记待广播。
 // 必须在会话读循环（会话 goroutine）内调用：物品栏由会话串行访问。
 func (s *session) refreshEquipmentSnapshot() {
@@ -203,7 +210,8 @@ func (s *session) refreshEquipmentSnapshot() {
 		s.equipPending = true
 		s.equipDirty.Store(true)
 		// 装备变化同时重建护甲/韧性属性修饰符；固定 ID 保证替换而非累积。
-		s.replaceEquipmentAttributeModifiersLocked(equipmentAttributeModifiers(&current))
+		var modBuf [9]equipmentAttributeModifier
+		s.replaceEquipmentAttributeModifiersLocked(r1406AppendEquipmentAttributeModifiers(modBuf[:0], &current))
 		// 装备属性修饰符（护甲/韧性/主手攻击）必须随装备变化同步给客户端，
 		// 否则客户端护甲条与属性缓存不会更新。
 		for _, id := range equipmentSyncedAttributes {

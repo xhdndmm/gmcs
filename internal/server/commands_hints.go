@@ -30,6 +30,8 @@ func commandArguments(name string) []protocol.CommandArg {
 	return commandArgumentsCache()[name]
 }
 
+var r1710EntityFlags = [4][1]byte{{0}, {1}, {2}, {3}}
+
 func buildCommandArguments(name string) []protocol.CommandArg {
 	str := func(name string, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
 		return protocol.CommandArg{Name: name, Parser: protocol.BrigadierStringParser, Executable: executable, Children: children}
@@ -44,34 +46,38 @@ func buildCommandArguments(name string) []protocol.CommandArg {
 		return protocol.CommandArg{Name: name, Parser: protocol.BrigadierStringParser, Greedy: true, Executable: true}
 	}
 	intArg := func(name string, minValue, maxValue int32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
-		properties := []byte{3} // 同时带 min 与 max
-		properties = binary.BigEndian.AppendUint32(properties, uint32(minValue))
-		properties = binary.BigEndian.AppendUint32(properties, uint32(maxValue))
+		properties := make([]byte, 9)
+		properties[0] = 3 // 同时带 min 与 max
+		binary.BigEndian.PutUint32(properties[1:5], uint32(minValue))
+		binary.BigEndian.PutUint32(properties[5:9], uint32(maxValue))
 		return protocol.CommandArg{
 			Name: name, Parser: protocol.BrigadierIntegerParser, Executable: executable,
 			Properties: properties, Children: children,
 		}
 	}
 	floatArg := func(name string, minValue, maxValue float32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
-		properties := []byte{3}
-		properties = binary.BigEndian.AppendUint32(properties, math.Float32bits(minValue))
-		properties = binary.BigEndian.AppendUint32(properties, math.Float32bits(maxValue))
+		properties := make([]byte, 9)
+		properties[0] = 3
+		binary.BigEndian.PutUint32(properties[1:5], math.Float32bits(minValue))
+		binary.BigEndian.PutUint32(properties[5:9], math.Float32bits(maxValue))
 		return protocol.CommandArg{
 			Name: name, Parser: protocol.BrigadierFloatParser, Executable: executable,
 			Properties: properties, Children: children,
 		}
 	}
 	doubleArg := func(name string, minValue, maxValue float64, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
-		properties := []byte{3}
-		properties = binary.BigEndian.AppendUint64(properties, math.Float64bits(minValue))
-		properties = binary.BigEndian.AppendUint64(properties, math.Float64bits(maxValue))
+		properties := make([]byte, 17)
+		properties[0] = 3
+		binary.BigEndian.PutUint64(properties[1:9], math.Float64bits(minValue))
+		binary.BigEndian.PutUint64(properties[9:17], math.Float64bits(maxValue))
 		return protocol.CommandArg{
 			Name: name, Parser: protocol.BrigadierDoubleParser, Executable: executable,
 			Properties: properties, Children: children,
 		}
 	}
 	timeArg := func(name string, minTicks int32, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
-		properties := binary.BigEndian.AppendUint32(nil, uint32(minTicks))
+		properties := make([]byte, 4)
+		binary.BigEndian.PutUint32(properties, uint32(minTicks))
 		return protocol.CommandArg{
 			Name: name, Parser: protocol.TimeParser, Executable: executable,
 			Properties: properties, Children: children,
@@ -88,14 +94,14 @@ func buildCommandArguments(name string) []protocol.CommandArg {
 		if single {
 			flags = 3 // players, single
 		}
-		return protocol.CommandArg{Name: "targets", Parser: protocol.EntityParser, Executable: executable, Properties: []byte{flags}, Children: children}
+		return protocol.CommandArg{Name: "targets", Parser: protocol.EntityParser, Executable: executable, Properties: r1710EntityFlags[flags][:], Children: children}
 	}
 	entityAny := func(single, executable bool, children ...protocol.CommandArg) protocol.CommandArg {
 		flags := byte(0) // all entities, multiple
 		if single {
 			flags = 1 // all entities, single
 		}
-		return protocol.CommandArg{Name: "entities", Parser: protocol.EntityParser, Executable: executable, Properties: []byte{flags}, Children: children}
+		return protocol.CommandArg{Name: "entities", Parser: protocol.EntityParser, Executable: executable, Properties: r1710EntityFlags[flags][:], Children: children}
 	}
 	switch name {
 	case "help":
@@ -432,9 +438,8 @@ func buildCommandArguments(name string) []protocol.CommandArg {
 			lit("entity", false, entityAny(false, false, run)),
 			lit("score", false, entity(false, false, str("objective", false, str("operation", false, str("source", false, str("sourceObjective", true)))))),
 			lit("data", false, lit("entity", false, entityAny(false, false, str("path", false, run)))),
+			lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", false, run))),
 		}
-		conditionData := []protocol.CommandArg{lit("block", false, arg("pos", protocol.BlockPosParser, false, str("path", false, run)))}
-		condition = append(condition, conditionData...)
 		ifClause := lit("if", false, condition...)
 		unlessClause := lit("unless", false, condition...)
 		ifClause.Executable = false

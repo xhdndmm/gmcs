@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -109,6 +110,13 @@ func (s *Server) spawnPotionProjectile(dim world.Dimension, x, y, z, vx, vy, vz 
 		ItemID:    itemID,
 	}
 	s.entityMu.Lock()
+	if s.arrows == nil {
+		s.arrows = make(map[int32]*arrowEntity)
+	}
+	if len(s.arrows) >= maxArrows {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.arrows[a.ID] = a
 	targets := s.markTrackedNearbyLocked(dim, a.X, a.Z, nil, a.ID)
 	packets := append([][]byte{s.arrowAddEntityPacket(a)}, s.arrowMetadataPackets(a)...)
@@ -158,7 +166,7 @@ type potionCloud struct {
 // addPotionCloud 在药水碎裂位置创建滞留效果云。原版水瓶走
 // AbstractThrownPotion 的灭火分支，不生成 AreaEffectCloud。
 func (s *Server) addPotionCloud(shatter potionShatter) {
-	if shatter.potionID == registry.PotionWater+1 ||
+	if shatter.potionID <= 0 || shatter.potionID == registry.PotionWater+1 ||
 		!finiteFloat(shatter.x) || !finiteFloat(shatter.y) || !finiteFloat(shatter.z) {
 		return
 	}
@@ -184,7 +192,8 @@ func (s *Server) tickPotionClouds(players []*session) {
 		return
 	}
 	active := s.potionClouds[:0]
-	steps := make([]potionCloud, 0, len(active))
+	var stepsBuf [4]potionCloud
+	steps := stepsBuf[:0]
 	for _, cloud := range s.potionClouds {
 		cloud.age++
 		// 原版 serverTick：age - waitTime >= duration 时消散。
@@ -230,25 +239,36 @@ func potionInstantEffect(id int32) bool {
 
 // potionDistanceSqToBox 返回点到轴对齐碰撞盒的最近距离平方。
 func potionDistanceSqToBox(x, y, z float64, box world.Box) float64 {
-	axis := func(origin, minValue, maxValue float64) float64 {
-		switch {
-		case origin < minValue:
-			delta := minValue - origin
-			return delta * delta
-		case origin > maxValue:
-			delta := origin - maxValue
-			return delta * delta
-		}
-		return 0
+	var dx, dy, dz float64
+	if x < box.MinX {
+		d := box.MinX - x
+		dx = d * d
+	} else if x > box.MaxX {
+		d := x - box.MaxX
+		dx = d * d
 	}
-	return axis(x, box.MinX, box.MaxX) + axis(y, box.MinY, box.MaxY) + axis(z, box.MinZ, box.MaxZ)
+	if y < box.MinY {
+		d := box.MinY - y
+		dy = d * d
+	} else if y > box.MaxY {
+		d := y - box.MaxY
+		dy = d * d
+	}
+	if z < box.MinZ {
+		d := box.MinZ - z
+		dz = d * d
+	} else if z > box.MaxZ {
+		d := z - box.MaxZ
+		dz = d * d
+	}
+	return dx + dy + dz
 }
 
 // potionEffectsAt 返回喷溅药水在爆点半径内的效果副本。
 // 对照 1.21.6+（含 1.21.11）语义：喷溅药水在有效半径内统一施加完整效果强度，
 // 不再按到爆点的距离衰减持续时间；超出半径则不施加任何效果。
 func potionEffectsAt(effects []registry.PotionEffect, distanceSq, radius float64) []registry.PotionEffect {
-	if !finiteFloat(radius) || radius <= 0 || !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radius*radius {
+	if len(effects) == 0 || !finiteFloat(radius) || radius <= 0 || !finiteFloat(distanceSq) || distanceSq < 0 || distanceSq > radius*radius {
 		return nil
 	}
 	uniform := make([]registry.PotionEffect, len(effects))
@@ -281,6 +301,9 @@ func (s *Server) applyPotionCloudAoe(dim world.Dimension, x, y, z float64, potio
 		return
 	}
 	radiusSq := radius * radius
+	if !finiteFloat(radiusSq) {
+		return
+	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
 			player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -316,6 +339,9 @@ func (s *Server) applyPotionAoeScaled(dim world.Dimension, x, y, z float64, poti
 		return
 	}
 	radiusSq := radius * radius
+	if !finiteFloat(radiusSq) {
+		return
+	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != dim || player.isDead() ||
 			player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -359,9 +385,17 @@ func (s *Server) applyPotionMobAoeWithScale(dim world.Dimension, x, y, z, radius
 		x, z    float64
 		packets [][]byte
 	}
-	results := make([]mobPotionResult, 0, 4)
+	var resultsBuf [4]mobPotionResult
+	results := resultsBuf[:0]
 	radiusSq := radius * radius
+	if !finiteFloat(radiusSq) {
+		return
+	}
 	s.entityMu.Lock()
+	if len(s.mobs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != dim {
 			continue
@@ -419,8 +453,13 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 		x, z    float64
 		packets [][]byte
 	}
-	results := make([]mobWaterResult, 0, 4)
+	var resultsBuf [4]mobWaterResult
+	results := resultsBuf[:0]
 	s.entityMu.Lock()
+	if len(s.mobs) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dim != dim || m.Dead {
 			continue
@@ -457,10 +496,19 @@ func (s *Server) extinguishPotionAoe(dim world.Dimension, x, y, z float64, playe
 // registryPotionHarming 是喷溅伤害药水的 potion_contents 编码（1-based）。
 const registryPotionHarming = registry.PotionHarming + 1
 
-// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
-func splashPotionItemID() int32 {
+var r1707SplashPotionItemID = sync.OnceValue(func() int32 {
 	id, _ := registry.ItemID("minecraft:splash_potion")
 	return id
+})
+
+var r1707EnderPearlItemID = sync.OnceValue(func() int32 {
+	id, _ := registry.ItemID("minecraft:ender_pearl")
+	return id
+})
+
+// splashPotionItemID 返回喷溅药水物品 ID（注册表缺失时为 0）。
+func splashPotionItemID() int32 {
+	return r1707SplashPotionItemID()
 }
 
 // throwEnderPearl 投掷末影珍珠；命中后由 tickArrows 结算传送。
@@ -472,12 +520,13 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	if !s.arrowsEnabled || s.enderPearlTypeID == 0 {
 		return
 	}
-	if player.enderPearlCooldown.Load() > 0 {
+	if !player.enderPearlCooldown.CompareAndSwap(0, enderPearlCooldownTicks) {
 		return
 	}
 	x, y, z, yaw, pitch := player.playerPosition()
 	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
 		!finiteFloat(float64(yaw)) || !finiteFloat(float64(pitch)) {
+		player.enderPearlCooldown.Store(0)
 		return
 	}
 	yawRad := float64(yaw) * math.Pi / 180
@@ -486,14 +535,16 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	dirX := -math.Cos(pitchRad) * math.Sin(yawRad)
 	dirY := -math.Sin(pitchRad)
 	dirZ := math.Cos(pitchRad) * math.Cos(yawRad)
-	itemID, _ := registry.ItemID("minecraft:ender_pearl")
+	itemID := r1707EnderPearlItemID()
 	if !s.consumeItemMatching(player, slot, itemID) {
+		player.enderPearlCooldown.Store(0)
 		return
 	}
 	projectile := s.spawnProjectile(player.dimensionID(), x, y+player.eyeHeight()-0.1, z,
 		dirX*speed, dirY*speed, dirZ*speed, 0, player.entityID, 0, false, 0,
 		s.enderPearlTypeID, itemID, "")
 	if projectile == nil {
+		player.enderPearlCooldown.Store(0)
 		if player.gameModeID() != uint8(config.GameModeCreative) {
 			refund := stack
 			refund.Count = 1
@@ -507,6 +558,5 @@ func (s *Server) throwEnderPearl(player *session, slot int, stack item.Stack) {
 	s.entityMu.Unlock()
 	// 原版 use_cooldown 组件在物品使用后应用 20 tick 冷却（创造模式同样生效）；
 	// 客户端据此禁用快捷栏。
-	player.enderPearlCooldown.Store(enderPearlCooldownTicks)
 	player.tryWrite(protocol.EncodeSetCooldown("minecraft:ender_pearl", enderPearlCooldownTicks))
 }

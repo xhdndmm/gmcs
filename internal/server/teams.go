@@ -67,7 +67,7 @@ func (s *Server) commandEntityTeam(name string) string {
 	s.scoreboardMu.Lock()
 	defer s.scoreboardMu.Unlock()
 	for teamName, team := range s.teams {
-		if team == nil {
+		if team == nil || len(team.members) == 0 {
 			continue
 		}
 		if _, ok := team.members[name]; ok {
@@ -91,10 +91,10 @@ func commandTeamMatches(actual, wanted string) bool {
 		}
 		return !strings.EqualFold(actual, wanted[1:])
 	}
-	wanted = strings.TrimSpace(wanted)
+	wanted = r1610TrimSpace(wanted)
 	negate := strings.HasPrefix(wanted, "!")
 	if negate {
-		wanted = strings.TrimPrefix(wanted, "!")
+		wanted = wanted[1:]
 	}
 	match := strings.EqualFold(actual, wanted)
 	if negate {
@@ -116,12 +116,13 @@ func commandTeamMatches(actual, wanted string) bool {
 // 与原版一致，加入队伍会先从旧队伍移除；队伍参数通过 Set Player Team
 // 广播，客户端据此渲染名字颜色、前后缀和可见性。
 func (s *Server) handleTeamCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [12]string
+	fields := r1610SplitFields(argument, fieldBuf[:])
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/team add|remove|empty|join|leave|list|modify ..."))
 		return
 	}
-	switch strings.ToLower(fields[0]) {
+	switch r1610LowerASCII(fields[0]) {
 	case "add":
 		s.handleTeamAdd(player, fields[1:])
 	case "remove":
@@ -244,7 +245,7 @@ func (s *Server) handleTeamJoin(player *session, source commandSource, fields []
 		player.tryWrite(protocol.EncodeSystemChat("没有匹配的成员。"))
 		return
 	}
-	var oldTeams = make(map[string][]string)
+	var oldTeams map[string][]string
 	var joined []string
 	s.scoreboardMu.Lock()
 	team := s.teams[name]
@@ -261,11 +262,14 @@ func (s *Server) handleTeamJoin(player *session, source commandSource, fields []
 			break
 		}
 		for otherName, other := range s.teams {
-			if otherName == name {
+			if otherName == name || other == nil || len(other.members) == 0 {
 				continue
 			}
 			if _, exists := other.members[member]; exists {
 				delete(other.members, member)
+				if oldTeams == nil {
+					oldTeams = make(map[string][]string)
+				}
 				oldTeams[otherName] = append(oldTeams[otherName], member)
 			}
 		}
@@ -292,12 +296,18 @@ func (s *Server) handleTeamLeave(player *session, source commandSource, fields [
 		player.tryWrite(protocol.EncodeSystemChat("没有匹配的成员。"))
 		return
 	}
-	leaving := make(map[string][]string)
+	var leaving map[string][]string
 	s.scoreboardMu.Lock()
 	for _, member := range members {
 		for name, team := range s.teams {
+			if team == nil || len(team.members) == 0 {
+				continue
+			}
 			if _, exists := team.members[member]; exists {
 				delete(team.members, member)
+				if leaving == nil {
+					leaving = make(map[string][]string)
+				}
 				leaving[name] = append(leaving[name], member)
 				break
 			}
@@ -350,7 +360,7 @@ func (s *Server) handleTeamModify(player *session, fields []string) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/team modify <队伍> <选项> <值>"))
 		return
 	}
-	name, option := fields[0], strings.ToLower(fields[1])
+	name, option := fields[0], r1610LowerASCII(fields[1])
 	value := strings.Trim(strings.Join(fields[2:], " "), `"'`)
 	s.scoreboardMu.Lock()
 	team := s.teams[name]
@@ -454,7 +464,14 @@ func (s *Server) handleTeamModify(player *session, fields []string) {
 }
 
 func (s *Server) resolveTeamMemberNames(player *session, source commandSource, fields []string) []string {
-	seen := make(map[string]struct{})
+	if len(fields) == 1 && !strings.HasPrefix(fields[0], "@") {
+		name := strings.Trim(fields[0], `"'`)
+		if name == "" {
+			return nil
+		}
+		return []string{name}
+	}
+	seen := make(map[string]struct{}, len(fields))
 	names := make([]string, 0, len(fields))
 	add := func(name string) {
 		name = strings.Trim(name, `"'`)
@@ -484,7 +501,7 @@ func (s *Server) resolveTeamMemberNames(player *session, source commandSource, f
 }
 
 func parseTeamBool(value string) (bool, bool) {
-	switch strings.ToLower(value) {
+	switch r1610LowerASCII(value) {
 	case "true":
 		return true, true
 	case "false":
@@ -516,7 +533,7 @@ func teamColorID(value string) (int32, bool) {
 }
 
 func teamVisibilityID(value string) (byte, bool) {
-	switch strings.ToLower(value) {
+	switch r1610LowerASCII(value) {
 	case "always":
 		return 0, true
 	case "never":
@@ -531,7 +548,7 @@ func teamVisibilityID(value string) (byte, bool) {
 }
 
 func teamCollisionID(value string) (byte, bool) {
-	switch strings.ToLower(value) {
+	switch r1610LowerASCII(value) {
 	case "always":
 		return 0, true
 	case "never":
@@ -562,6 +579,9 @@ func (s *Server) friendlyFireAllowed(attacker, victim *session) bool {
 	s.scoreboardMu.Lock()
 	defer s.scoreboardMu.Unlock()
 	for _, team := range s.teams {
+		if team == nil || len(team.members) == 0 {
+			continue
+		}
 		_, attackerIn := team.members[attacker.name]
 		if !attackerIn {
 			continue

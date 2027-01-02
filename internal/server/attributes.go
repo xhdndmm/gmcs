@@ -104,6 +104,9 @@ func isEquipmentAttributeModifier(modifierID string) bool {
 // 修饰符，其他来源的修饰符保持不变。装备刷新是幂等的：同 ID 的旧修饰符
 // 会先被清除，因此重复调用不会产生重复条目。调用方必须持有 stateMu。
 func (s *session) replaceEquipmentAttributeModifiersLocked(modifiers []equipmentAttributeModifier) {
+	if len(s.attributes) == 0 && len(modifiers) == 0 {
+		return
+	}
 	for id, instance := range s.attributes {
 		if instance == nil || len(instance.Modifiers) == 0 {
 			continue
@@ -161,28 +164,23 @@ type storedAttributeModifier struct {
 	Operation string  `json:"operation"`
 }
 
+var r1606AttrNames = [attrWaypointReceiveRange + 1]string{
+	attrMaxHealth:             "max_health",
+	attrMovementSpeed:         "movement_speed",
+	attrAttackDamage:          "attack_damage",
+	attrArmor:                 "armor",
+	attrArmorToughness:        "armor_toughness",
+	attrLuck:                  "luck",
+	attrWaypointTransmitRange: "waypoint_transmit_range",
+	attrWaypointReceiveRange:  "waypoint_receive_range",
+}
+
 // attributeName 返回属性在 players.json 中的稳定名称。
 func attributeName(id attributeID) string {
-	switch id {
-	case attrMaxHealth:
-		return "max_health"
-	case attrMovementSpeed:
-		return "movement_speed"
-	case attrAttackDamage:
-		return "attack_damage"
-	case attrArmor:
-		return "armor"
-	case attrArmorToughness:
-		return "armor_toughness"
-	case attrLuck:
-		return "luck"
-	case attrWaypointTransmitRange:
-		return "waypoint_transmit_range"
-	case attrWaypointReceiveRange:
-		return "waypoint_receive_range"
-	default:
-		return ""
+	if int(id) < len(r1606AttrNames) {
+		return r1606AttrNames[id]
 	}
+	return ""
 }
 
 // attributeIDFromName 把持久化名称解析为属性 ID；未知名返回 false。
@@ -242,21 +240,33 @@ func attributeOperationFromName(name string) (attributeOperation, bool) {
 // （默认 0.1 / 0.1 = 1 倍，保持原有行为）。
 const movementSpeedAttributeBaseline = 0.1
 
-// attributeDefaultBase 返回属性的原版基础值。未知属性按 0 处理。
-func attributeDefaultBase(id attributeID) float64 {
-	switch id {
-	case attrMaxHealth:
-		return float64(maxPlayerHealth)
-	case attrMovementSpeed:
-		return movementSpeedAttributeBaseline
-	case attrAttackDamage:
+var r1606AttrDefaultBases = [attrWaypointReceiveRange + 1]float64{
+	attrMaxHealth:             float64(maxPlayerHealth),
+	attrMovementSpeed:         movementSpeedAttributeBaseline,
+	attrAttackDamage:          1,
+	attrArmor:                 0,
+	attrArmorToughness:        0,
+	attrLuck:                  0,
+	attrWaypointTransmitRange: 60000000,
+	attrWaypointReceiveRange:  60000000,
+}
+
+func r1606ClampAttributeValue(id attributeID, value float64) float64 {
+	if id == attrMaxHealth && value < 1 {
 		return 1
-	case attrWaypointTransmitRange, attrWaypointReceiveRange:
-		// 原版 1.21.11 Player.createAttributes() 默认 6.0E7（0..6.0E7）。
-		return 60000000
-	default:
+	}
+	if value < 0 {
 		return 0
 	}
+	return value
+}
+
+// attributeDefaultBase 返回属性的原版基础值。未知属性按 0 处理。
+func attributeDefaultBase(id attributeID) float64 {
+	if int(id) < len(r1606AttrDefaultBases) {
+		return r1606AttrDefaultBases[id]
+	}
+	return 0
 }
 
 // attributeInstanceLocked 返回属性实例，按需用默认基础值创建。
@@ -284,18 +294,27 @@ func (s *session) attributeInstanceLocked(id attributeID) *attributeInstance {
 func (s *session) attributeValueLocked(id attributeID) float64 {
 	// 读取默认值时不创建属性实例：旧 players.json / 零值 session 只读属性
 	// 不应产生额外分配（写入路径仍通过 attributeInstanceLocked 惰性创建）。
-	base := attributeDefaultBase(id)
-	modifiers := []attributeModifier(nil)
-	if instance := s.attributes[id]; instance != nil {
-		if finiteFloat64(instance.Base) {
-			base = instance.Base
-		}
-		modifiers = instance.Modifiers
+	defaultBase := attributeDefaultBase(id)
+	if len(s.attributes) == 0 {
+		return r1606ClampAttributeValue(id, defaultBase)
+	}
+	instance := s.attributes[id]
+	if instance == nil {
+		return r1606ClampAttributeValue(id, defaultBase)
+	}
+	base := defaultBase
+	if finiteFloat64(instance.Base) {
+		base = instance.Base
+	}
+	modifiers := instance.Modifiers
+	if len(modifiers) == 0 {
+		return r1606ClampAttributeValue(id, base)
 	}
 	add := 0.0
 	multiplyBase := 0.0
 	multiplyTotal := 0.0
-	for _, modifier := range modifiers {
+	for i := range modifiers {
+		modifier := modifiers[i]
 		if !finiteFloat64(modifier.Amount) {
 			continue
 		}
@@ -310,15 +329,9 @@ func (s *session) attributeValueLocked(id attributeID) float64 {
 	}
 	value := (base + add) * (1 + multiplyBase) * (1 + multiplyTotal)
 	if !finiteFloat64(value) {
-		value = attributeDefaultBase(id)
+		value = defaultBase
 	}
-	if id == attrMaxHealth && value < 1 {
-		return 1
-	}
-	if value < 0 {
-		return 0
-	}
-	return value
+	return r1606ClampAttributeValue(id, value)
 }
 
 // attributeValue 返回属性的最终值（会加 stateMu）。
@@ -495,27 +508,22 @@ func sanitizeStoredAttributes(entries []storedAttribute) ([]storedAttribute, boo
 // attributeProtocolID 返回属性在 1.21.11 minecraft:attribute 注册表中的 ID。
 // 该注册表是客户端内置的静态注册表，取值依据见 internal/protocol/attributes.go
 // 中记录的注册顺序。未知属性返回 false。
+var r1606AttrProtocolIDs = [attrWaypointReceiveRange + 1]int32{
+	attrMaxHealth:             protocol.AttributeRegistryMaxHealth,
+	attrMovementSpeed:         protocol.AttributeRegistryMovementSpeed,
+	attrAttackDamage:          protocol.AttributeRegistryAttackDamage,
+	attrArmor:                 protocol.AttributeRegistryArmor,
+	attrArmorToughness:        protocol.AttributeRegistryArmorToughness,
+	attrLuck:                  protocol.AttributeRegistryLuck,
+	attrWaypointTransmitRange: protocol.AttributeRegistryWaypointTransmitRange,
+	attrWaypointReceiveRange:  protocol.AttributeRegistryWaypointReceiveRange,
+}
+
 func attributeProtocolID(id attributeID) (int32, bool) {
-	switch id {
-	case attrMaxHealth:
-		return protocol.AttributeRegistryMaxHealth, true
-	case attrMovementSpeed:
-		return protocol.AttributeRegistryMovementSpeed, true
-	case attrAttackDamage:
-		return protocol.AttributeRegistryAttackDamage, true
-	case attrArmor:
-		return protocol.AttributeRegistryArmor, true
-	case attrArmorToughness:
-		return protocol.AttributeRegistryArmorToughness, true
-	case attrLuck:
-		return protocol.AttributeRegistryLuck, true
-	case attrWaypointTransmitRange:
-		return protocol.AttributeRegistryWaypointTransmitRange, true
-	case attrWaypointReceiveRange:
-		return protocol.AttributeRegistryWaypointReceiveRange, true
-	default:
-		return 0, false
+	if int(id) < len(r1606AttrProtocolIDs) {
+		return r1606AttrProtocolIDs[id], true
 	}
+	return 0, false
 }
 
 // attributeUpdatePacketLocked 构造只包含 id 一个条目的 Update Attributes 包。
@@ -572,7 +580,7 @@ func attributeModifierProtocolID(modifierID string) (string, bool) {
 	if modifierID == "" {
 		return "", false
 	}
-	if strings.Contains(modifierID, ":") {
+	if strings.IndexByte(modifierID, ':') >= 0 {
 		if protocol.ValidIdentifier(modifierID) {
 			return modifierID, true
 		}

@@ -9,12 +9,30 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var (
+	r1510MobKindOnce sync.Once
+	r1510MobKindMap  map[string]mobKind
+)
+
+func r1510LookupMobKind(name string) (mobKind, bool) {
+	r1510MobKindOnce.Do(func() {
+		m := make(map[string]mobKind, mobKindCount)
+		for i := mobKind(0); i < mobKindCount; i++ {
+			m[mobKinds[i].name] = i
+		}
+		r1510MobKindMap = m
+	})
+	kind, ok := r1510MobKindMap[name]
+	return kind, ok
+}
 
 // handleSummonCommand 实现 /summon <entity> [x y z] [NBT]。
 func (s *Server) handleSummonCommand(player *session, source commandSource, argument string) (out commandResult) {
@@ -76,15 +94,7 @@ func (s *Server) handleSummonCommand(player *session, source commandSource, argu
 		player.tryWrite(protocol.EncodeSystemChat("已生成 " + displayTypeName(display)))
 		return commandSuccess(1)
 	}
-	var kind mobKind
-	found := false
-	for i := mobKind(0); i < mobKindCount; i++ {
-		if mobKinds[i].name == wanted {
-			kind = i
-			found = true
-			break
-		}
-	}
+	kind, found := r1510LookupMobKind(wanted)
 	if !found {
 		player.tryWrite(protocol.EncodeSystemChat("不支持的实体：" + fields[0]))
 		return
@@ -467,9 +477,10 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 					return false, true
 				}
 			} else {
-				switch strings.ToLower(trimmed) {
+				lowered := toLowerIfNeeded(trimmed)
+				switch lowered {
 				case "down", "up", "north", "south", "west", "east":
-					facing = strings.ToLower(trimmed)
+					facing = lowered
 				default:
 					player.tryWrite(protocol.EncodeSystemChat("Facing 无效：" + trimmed))
 					return false, true
@@ -943,7 +954,7 @@ func (s *Server) summonSimpleEntity(player *session, dim world.Dimension, wanted
 		player.tryWrite(protocol.EncodeSystemChat("已生成 " + wanted))
 		return true, true
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的实体：%s", wanted)))
+	player.tryWrite(protocol.EncodeSystemChat("不支持的实体：" + wanted))
 	return false, true
 }
 
@@ -1016,7 +1027,7 @@ func (s *Server) removeSummonedMob(m *mob) {
 // splitSummonFields 与普通命令词法不同：它保留 NBT 复合值中的引号，并只在
 // 顶层空白处切分，允许 /summon <实体> {CustomName:"a b"} 这种写法。
 func splitSummonFields(line string) ([]string, error) {
-	line = strings.TrimSpace(line)
+	line = r1510TrimSpace(line)
 	if line == "" {
 		return nil, nil
 	}
@@ -1099,7 +1110,7 @@ func (e *summonParseError) Error() string { return e.message }
 
 // qualifyEntityName 补全默认命名空间并转小写。
 func qualifyEntityName(name string) string {
-	name = toLowerIfNeeded(strings.TrimSpace(name))
+	name = toLowerIfNeeded(r1510TrimSpace(name))
 	if name == "" {
 		return ""
 	}

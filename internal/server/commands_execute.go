@@ -60,10 +60,10 @@ type executeContext struct {
 // 不改变 actor，因此后续 run 仍由原执行者派发。
 func (s *Server) handleExecuteCommand(executor, actor *session, source commandSource, argument string) (out commandResult) {
 	if source.executeDepth >= maxExecuteNestingDepth {
-		actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 嵌套深度超过限制（%d），已停止执行", maxExecuteNestingDepth)))
+		actor.tryWrite(protocol.EncodeSystemChat("execute 嵌套深度超过限制（" + strconv.Itoa(maxExecuteNestingDepth) + "），已停止执行"))
 		return
 	}
-	argument = strings.TrimSpace(argument)
+	argument = r1510TrimSpace(argument)
 	spans, err := splitCommandTokensWithOffsets(argument)
 	if err != nil {
 		actor.tryWrite(protocol.EncodeSystemChat("命令语法错误：" + err.Error()))
@@ -92,10 +92,10 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 	for i := 0; i < len(tokens); {
 		clauses++
 		if clauses > maxExecuteClauses {
-			actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 子命令链长度超过限制（%d），已中止执行", maxExecuteClauses)))
+			actor.tryWrite(protocol.EncodeSystemChat("execute 子命令链长度超过限制（" + strconv.Itoa(maxExecuteClauses) + "），已中止执行"))
 			return
 		}
-		clause := strings.ToLower(tokens[i])
+		clause := toLowerIfNeeded(tokens[i])
 		lastWasCondition = false
 		switch clause {
 		case "run":
@@ -108,7 +108,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					strings.EqualFold(tokens[i+1], "summon") ||
 					strings.EqualFold(tokens[i+1], "data") ||
 					strings.EqualFold(tokens[i+1], "function")) {
-				command = strings.TrimSpace(argument[spans[i].end:])
+				command = r1510TrimSpace(argument[spans[i].end:])
 			} else if i+2 == len(tokens) {
 				command = tokens[i+1]
 			} else if i+1 < len(tokens) {
@@ -150,7 +150,9 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				if idx > 0 {
 					conditionTokens = tokens[i : i+consumed]
 				}
-				matched, used, err := s.parseExecuteCondition(ctx.actor, ctx.source, conditionTokens, negate)
+				condSource := ctx.source
+				condSource.executeDepth = source.executeDepth + 1
+				matched, used, err := s.parseExecuteConditionWithExecutor(executor, ctx.actor, condSource, conditionTokens, negate)
 				if err != nil {
 					actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 					return
@@ -193,12 +195,12 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 				actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> <score|block|entity|bossbar> ..."))
 				return
 			}
-			mode := strings.ToLower(tokens[i+1])
+			mode := toLowerIfNeeded(tokens[i+1])
 			if mode != "result" && mode != "success" {
 				actor.tryWrite(protocol.EncodeSystemChat("execute store 模式必须是 result 或 success"))
 				return
 			}
-			targetKind := strings.ToLower(tokens[i+2])
+			targetKind := toLowerIfNeeded(tokens[i+2])
 			switch targetKind {
 			case "score":
 				if i+4 >= len(tokens) {
@@ -221,7 +223,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> entity <目标> <路径> <byte|short|int|long|float|double> <缩放> ..."))
 					return
 				}
-				selector, path, dataType := tokens[i+3], tokens[i+4], strings.ToLower(tokens[i+5])
+				selector, path, dataType := tokens[i+3], tokens[i+4], toLowerIfNeeded(tokens[i+5])
 				switch dataType {
 				case "byte", "short", "int", "long", "float", "double":
 				default:
@@ -247,7 +249,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute store <result|success> block <x> <y> <z> <路径> <byte|short|int|long|float|double> <缩放> ..."))
 					return
 				}
-				path, dataType := tokens[i+6], strings.ToLower(tokens[i+7])
+				path, dataType := tokens[i+6], toLowerIfNeeded(tokens[i+7])
 				switch dataType {
 				case "byte", "short", "int", "long", "float", "double":
 				default:
@@ -278,7 +280,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					return
 				}
 				id := normalizeBossBarID(tokens[i+3])
-				field := strings.ToLower(tokens[i+4])
+				field := toLowerIfNeeded(tokens[i+4])
 				if field != "value" && field != "max" {
 					actor.tryWrite(protocol.EncodeSystemChat("execute store bossbar 字段必须是 value 或 max"))
 					return
@@ -351,7 +353,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					}
 					child.source.dim = entity.dim
 					if len(next) >= maxCommandForkCount {
-						actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+						actor.tryWrite(protocol.EncodeSystemChat("execute 分支数量超过上限（" + strconv.Itoa(maxCommandForkCount) + "），已中止执行"))
 						return
 					}
 					next = append(next, child)
@@ -398,7 +400,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					child.source.yaw, child.source.pitch = entity.yaw, entity.pitch
 					child.source.dim = entity.dim
 					if len(next) >= maxCommandForkCount {
-						actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+						actor.tryWrite(protocol.EncodeSystemChat("execute 分支数量超过上限（" + strconv.Itoa(maxCommandForkCount) + "），已中止执行"))
 						return
 					}
 					next = append(next, child)
@@ -416,7 +418,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned as <实体> ..."))
 					return
 				}
-				next := make([]executeContext, 0, len(contexts))
+				var next []executeContext
+				singleCtx := len(contexts) == 1
+				if !singleCtx {
+					next = make([]executeContext, 0, len(contexts))
+				}
 				for _, ctx := range contexts {
 					sourceSession := ctx.actor
 					if sourceSession == nil {
@@ -427,12 +433,23 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 						return
 					}
+					if singleCtx && len(entities) == 1 {
+						entity := entities[0]
+						ctx.source.x, ctx.source.y, ctx.source.z = entity.x, entity.y, entity.z
+						ctx.source.dim = entity.dim
+						contexts[0] = ctx
+						next = contexts
+						break
+					}
+					if next == nil && len(entities) > 0 {
+						next = make([]executeContext, 0, len(entities))
+					}
 					for _, entity := range entities {
 						child := ctx
 						child.source.x, child.source.y, child.source.z = entity.x, entity.y, entity.z
 						child.source.dim = entity.dim
 						if len(next) >= maxCommandForkCount {
-							actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+							actor.tryWrite(protocol.EncodeSystemChat("execute 分支数量超过上限（" + strconv.Itoa(maxCommandForkCount) + "），已中止执行"))
 							return
 						}
 						next = append(next, child)
@@ -447,7 +464,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute positioned over <heightmap> <x> <z> ..."))
 					return
 				}
-				heightmap := strings.ToLower(strings.TrimPrefix(tokens[i+2], "minecraft:"))
+				heightmap := toLowerIfNeeded(strings.TrimPrefix(tokens[i+2], "minecraft:"))
 				for n := range contexts {
 					ctx := &contexts[n]
 					x, _, z, err := parseCommandPositionFrom(ctx.source, tokens[i+3], "~", tokens[i+4])
@@ -494,7 +511,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 					actor.tryWrite(protocol.EncodeSystemChat("用法：/execute rotated as <实体> ..."))
 					return
 				}
-				next := make([]executeContext, 0, len(contexts))
+				var next []executeContext
+				singleCtx := len(contexts) == 1
+				if !singleCtx {
+					next = make([]executeContext, 0, len(contexts))
+				}
 				for _, ctx := range contexts {
 					sourceSession := ctx.actor
 					if sourceSession == nil {
@@ -505,12 +526,23 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						actor.tryWrite(protocol.EncodeSystemChat(err.Error()))
 						return
 					}
+					if singleCtx && len(entities) == 1 {
+						entity := entities[0]
+						ctx.source.yaw, ctx.source.pitch = entity.yaw, entity.pitch
+						ctx.source.dim = entity.dim
+						contexts[0] = ctx
+						next = contexts
+						break
+					}
+					if next == nil && len(entities) > 0 {
+						next = make([]executeContext, 0, len(entities))
+					}
 					for _, entity := range entities {
 						child := ctx
 						child.source.yaw, child.source.pitch = entity.yaw, entity.pitch
 						child.source.dim = entity.dim
 						if len(next) >= maxCommandForkCount {
-							actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+							actor.tryWrite(protocol.EncodeSystemChat("execute 分支数量超过上限（" + strconv.Itoa(maxCommandForkCount) + "），已中止执行"))
 							return
 						}
 						next = append(next, child)
@@ -605,7 +637,11 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						return
 					}
 				}
-				next := make([]executeContext, 0, len(contexts))
+				var next []executeContext
+				singleCtx := len(contexts) == 1
+				if !singleCtx {
+					next = make([]executeContext, 0, len(contexts))
+				}
 				for _, ctx := range contexts {
 					sourceSession := ctx.actor
 					if sourceSession == nil {
@@ -617,12 +653,22 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 						return
 					}
 					fromX, fromY, fromZ := ctx.executeAnchorPosition()
+					if singleCtx && len(entities) == 1 {
+						toX, toY, toZ := executeEntityAnchorPosition(entities[0], anchor)
+						ctx.source.yaw, ctx.source.pitch = executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ)
+						contexts[0] = ctx
+						next = contexts
+						break
+					}
+					if next == nil && len(entities) > 0 {
+						next = make([]executeContext, 0, len(entities))
+					}
 					for _, entity := range entities {
 						toX, toY, toZ := executeEntityAnchorPosition(entity, anchor)
 						child := ctx
 						child.source.yaw, child.source.pitch = executeFacingRotation(fromX, fromY, fromZ, toX, toY, toZ)
 						if len(next) >= maxCommandForkCount {
-							actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("execute 分支数量超过上限（%d），已中止执行", maxCommandForkCount)))
+							actor.tryWrite(protocol.EncodeSystemChat("execute 分支数量超过上限（" + strconv.Itoa(maxCommandForkCount) + "），已中止执行"))
 							return
 						}
 						next = append(next, child)
@@ -677,7 +723,7 @@ func (s *Server) handleExecuteCommand(executor, actor *session, source commandSo
 			}
 			i += 2
 		default:
-			actor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("不支持的 execute 子命令：%s", tokens[i])))
+			actor.tryWrite(protocol.EncodeSystemChat("不支持的 execute 子命令：" + tokens[i]))
 			return
 		}
 	}
@@ -758,7 +804,7 @@ func commandHeightmapY(w *world.World, heightmap string, x, z int) (int, error) 
 // isExecuteSubcommand 报告 token 是否是 execute 的链式子命令关键字。
 // facing entity 用它区分“省略锚点后紧跟下一个子命令”与非法锚点。
 func isExecuteSubcommand(text string) bool {
-	switch strings.ToLower(strings.TrimSpace(text)) {
+	switch toLowerIfNeeded(r1510TrimSpace(text)) {
 	case "run", "if", "unless", "store", "as", "at", "positioned", "rotated", "align", "anchored", "facing", "in":
 		return true
 	default:
@@ -768,7 +814,7 @@ func isExecuteSubcommand(text string) bool {
 
 // parseExecuteAnchor 解析 /execute anchored 与 facing entity 的锚点参数。
 func parseExecuteAnchor(text string) (executeAnchor, bool) {
-	switch strings.ToLower(strings.TrimSpace(text)) {
+	switch toLowerIfNeeded(r1510TrimSpace(text)) {
 	case "feet":
 		return executeAnchorFeet, true
 	case "eyes":
@@ -781,29 +827,29 @@ func parseExecuteAnchor(text string) (executeAnchor, bool) {
 // parseExecuteAlignAxes 解析 /execute align 的轴集合。1.21.11 的原版
 // align 参数是 x/y/z 的 EnumSet：接受任意顺序并拒绝重复轴。
 func parseExecuteAlignAxes(text string) (floorX, floorY, floorZ bool, err error) {
-	text = strings.ToLower(strings.TrimSpace(text))
+	text = r1510TrimSpace(text)
 	if text == "" {
 		return false, false, false, fmt.Errorf("align 轴不能为空")
 	}
 	for i := 0; i < len(text); i++ {
 		switch text[i] {
-		case 'x':
+		case 'x', 'X':
 			if floorX {
-				return false, false, false, fmt.Errorf("align 轴不能重复：%s", text)
+				return false, false, false, fmt.Errorf("align 轴不能重复：%s", toLowerIfNeeded(text))
 			}
 			floorX = true
-		case 'y':
+		case 'y', 'Y':
 			if floorY {
-				return false, false, false, fmt.Errorf("align 轴不能重复：%s", text)
+				return false, false, false, fmt.Errorf("align 轴不能重复：%s", toLowerIfNeeded(text))
 			}
 			floorY = true
-		case 'z':
+		case 'z', 'Z':
 			if floorZ {
-				return false, false, false, fmt.Errorf("align 轴不能重复：%s", text)
+				return false, false, false, fmt.Errorf("align 轴不能重复：%s", toLowerIfNeeded(text))
 			}
 			floorZ = true
 		default:
-			return false, false, false, fmt.Errorf("align 轴必须是 x、y、z 的组合：%s", text)
+			return false, false, false, fmt.Errorf("align 轴必须是 x、y、z 的组合：%s", toLowerIfNeeded(text))
 		}
 	}
 	return floorX, floorY, floorZ, nil

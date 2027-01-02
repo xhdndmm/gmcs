@@ -82,13 +82,20 @@ var zeroNormalNoise = &NormalNoise{zero: true}
 // name 可以带或不带 minecraft: 前缀；未定义的噪声参数会 panic（数据包与实现
 // 不匹配是编程错误，不应静默产出 0 噪声）。
 func (r *NoiseRegistry) Noise(name string) *NormalNoise {
+	if snap := r.cachePtr.Load(); snap != nil {
+		if noise, ok := (*snap)[name]; ok {
+			return noise
+		}
+	}
 	key := qualify(name)
 	if r.legacy && key == "minecraft:offset" {
 		return zeroNormalNoise
 	}
-	if snap := r.cachePtr.Load(); snap != nil {
-		if noise, ok := (*snap)[key]; ok {
-			return noise
+	if key != name {
+		if snap := r.cachePtr.Load(); snap != nil {
+			if noise, ok := (*snap)[key]; ok {
+				return noise
+			}
 		}
 	}
 	r.mu.Lock()

@@ -257,12 +257,11 @@ func projectileFirstBlockHit(w *world.World, x0, y0, z0, x1, y1, z1 float64) (pr
 			if state != world.AirBlock {
 				fx, fy, fz := float64(x), float64(y), float64(z)
 				for _, shape := range registry.BlockStateShape(state) {
-					box := world.Box{
-						MinX: fx + float64(shape.X1)*inv16, MinY: fy + float64(shape.Y1)*inv16,
-						MinZ: fz + float64(shape.Z1)*inv16, MaxX: fx + float64(shape.X2)*inv16,
-						MaxY: fy + float64(shape.Y2)*inv16, MaxZ: fz + float64(shape.Z2)*inv16,
-					}
-					t, ok := segmentBoxEntryDelta(x0, y0, z0, dx, dy, dz, box)
+					t, ok := r1704SegmentBoxEntryDelta(
+						x0, y0, z0, dx, dy, dz,
+						fx+float64(shape.X1)*inv16, fy+float64(shape.Y1)*inv16, fz+float64(shape.Z1)*inv16,
+						fx+float64(shape.X2)*inv16, fy+float64(shape.Y2)*inv16, fz+float64(shape.Z2)*inv16,
+					)
 					if !ok || t >= bestT {
 						continue
 					}
@@ -305,18 +304,22 @@ func segmentBoxEntry(x0, y0, z0, x1, y1, z1 float64, box world.Box) (float64, bo
 	return segmentBoxEntryDelta(x0, y0, z0, x1-x0, y1-y0, z1-z0, box)
 }
 
-func segmentBoxEntryDelta(x0, y0, z0, dx, dy, dz float64, box world.Box) (float64, bool) {
+func r1704SegmentBoxEntryDelta(x0, y0, z0, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ float64) (float64, bool) {
 	tmin, tmax := 0.0, 1.0
-	if !clipSlab(dx, x0, box.MinX, box.MaxX, &tmin, &tmax) {
+	if !clipSlab(dx, x0, minX, maxX, &tmin, &tmax) {
 		return 0, false
 	}
-	if !clipSlab(dy, y0, box.MinY, box.MaxY, &tmin, &tmax) {
+	if !clipSlab(dy, y0, minY, maxY, &tmin, &tmax) {
 		return 0, false
 	}
-	if !clipSlab(dz, z0, box.MinZ, box.MaxZ, &tmin, &tmax) {
+	if !clipSlab(dz, z0, minZ, maxZ, &tmin, &tmax) {
 		return 0, false
 	}
 	return tmin, true
+}
+
+func segmentBoxEntryDelta(x0, y0, z0, dx, dy, dz float64, box world.Box) (float64, bool) {
+	return r1704SegmentBoxEntryDelta(x0, y0, z0, dx, dy, dz, box.MinX, box.MinY, box.MinZ, box.MaxX, box.MaxY, box.MaxZ)
 }
 
 // setTargetPower 把标靶方块状态写为指定 power，并通知周边红石。

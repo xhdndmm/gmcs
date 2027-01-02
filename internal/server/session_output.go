@@ -43,6 +43,9 @@ const (
 	// 填满。溢出缓冲让这些突发帧继续排队而不是直接断开连接；超过上限
 	// （真正不读数据的客户端）才断开并记录 WARN。
 	sessionOutputOverflowLimit = 16384
+	// sessionOutputOverflowMaxBytes 是溢出缓冲的总字节上限（32 MiB），
+	// 防止慢客户端在大帧（如区块包）突发下按消息数上限造成数 GiB 内存放大。
+	sessionOutputOverflowMaxBytes = 32 * 1024 * 1024
 )
 
 var errSessionOutputClosed = errors.New("session output closed")
@@ -71,6 +74,7 @@ type sessionOutput struct {
 	spill        []outboundMessage
 	spillHead    int
 	spillCount   int
+	spillBytes   int
 	spillPending atomic.Bool
 	// overflowWarned 保证每个会话最多记录一次溢出断开日志（避免高频
 	// 重复广播把日志本身变成瓶颈）。
@@ -142,6 +146,7 @@ func (o *sessionOutput) drainAndReleaseRemaining() {
 			}
 			o.spillHead = 0
 			o.spillCount = 0
+			o.spillBytes = 0
 			o.spillPending.Store(false)
 			o.spillMu.Unlock()
 			return
@@ -252,9 +257,6 @@ func (o *sessionOutput) loop() {
 			totalBytes := 0
 			for _, item := range batch {
 				totalBytes += len(item.frame)
-				if item.closeAfter {
-					closeAfter = true
-				}
 			}
 			// 同步路径（测试/登录阶段）可能与 writer goroutine 并发替换或
 			// 写入 writer；整批写入期间持有 writeMu，保证 writer 读写无竞态。
@@ -393,7 +395,7 @@ func (o *sessionOutput) enqueueMessage(message outboundMessage) error {
 		default:
 		}
 	}
-	if o.spillCount >= sessionOutputOverflowLimit {
+	if o.spillCount >= sessionOutputOverflowLimit || o.spillBytes+len(message.frame) > sessionOutputOverflowMaxBytes {
 		o.spillMu.Unlock()
 		if message.pooled != nil {
 			message.pooled.Release()
@@ -429,6 +431,7 @@ func (o *sessionOutput) pushSpillLocked(message outboundMessage) {
 	tail := (o.spillHead + o.spillCount) % len(o.spill)
 	o.spill[tail] = message
 	o.spillCount++
+	o.spillBytes += len(message.frame)
 }
 
 // appendSpill 从溢出缓冲取出最多 n 条消息（FIFO），追加到调用方提供的
@@ -439,6 +442,7 @@ func (o *sessionOutput) appendSpill(dst []outboundMessage, n int) []outboundMess
 	}
 	o.spillMu.Lock()
 	if o.spillCount == 0 {
+		o.spillBytes = 0
 		o.spillPending.Store(false)
 		o.spillMu.Unlock()
 		return dst
@@ -451,10 +455,16 @@ func (o *sessionOutput) appendSpill(dst []outboundMessage, n int) []outboundMess
 	if first > n {
 		first = n
 	}
+	for i := o.spillHead; i < o.spillHead+first; i++ {
+		o.spillBytes -= len(o.spill[i].frame)
+	}
 	dst = append(dst, o.spill[o.spillHead:o.spillHead+first]...)
 	clear(o.spill[o.spillHead : o.spillHead+first])
 	if first < n {
 		rest := n - first
+		for i := 0; i < rest; i++ {
+			o.spillBytes -= len(o.spill[i].frame)
+		}
 		dst = append(dst, o.spill[:rest]...)
 		clear(o.spill[:rest])
 	}
@@ -462,7 +472,10 @@ func (o *sessionOutput) appendSpill(dst []outboundMessage, n int) []outboundMess
 	o.spillCount -= n
 	if o.spillCount == 0 {
 		o.spillHead = 0
+		o.spillBytes = 0
 		o.spillPending.Store(false)
+	} else if o.spillBytes < 0 {
+		o.spillBytes = 0
 	}
 	o.spillMu.Unlock()
 	return dst

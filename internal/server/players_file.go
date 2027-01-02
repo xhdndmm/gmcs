@@ -5,16 +5,18 @@
 package server
 
 import (
+	"bytes"
+	"cmp"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -218,14 +220,25 @@ func storedEnchantments(entries []item.EnchantmentEntry) []storedEnchantment {
 
 // itemEnchantments 把持久化附魔列表转为物品附魔（跳过未知/非法条目，按 ID 升序）。
 func itemEnchantments(entries []storedEnchantment) []item.EnchantmentEntry {
+	if len(entries) == 0 {
+		return nil
+	}
 	out := make([]item.EnchantmentEntry, 0, len(entries))
+	sorted := true
+	prevID := int32(-1)
 	for _, entry := range entries {
 		if entry.ID < 0 || entry.ID >= registry.EnchantmentCount || entry.Level <= 0 {
 			continue
 		}
+		if entry.ID < prevID {
+			sorted = false
+		}
+		prevID = entry.ID
 		out = append(out, item.EnchantmentEntry{ID: entry.ID, Level: entry.Level})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if !sorted && len(out) > 1 {
+		slices.SortFunc(out, func(a, b item.EnchantmentEntry) int { return cmp.Compare(a.ID, b.ID) })
+	}
 	return out
 }
 
@@ -451,6 +464,14 @@ func (s *Server) savePlayerData(player *session) {
 	}
 }
 
+var r1509PlayerJSONBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+const r1509MaxPooledJSONBufCap = 4 << 20
+
 // writePlayerFileLocked 把全部玩家数据原子写入磁盘；调用方必须持有 playerDataMu。
 func (s *Server) writePlayersJSONLocked() ([]playerRecord, error) {
 	records := make([]playerRecord, 0, len(s.playerData))
@@ -458,13 +479,22 @@ func (s *Server) writePlayersJSONLocked() ([]playerRecord, error) {
 		sanitizePlayerRecord(&record)
 		records = append(records, record)
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].UUID < records[j].UUID })
-	content, err := json.MarshalIndent(playerFile{Players: records}, "", "  ")
-	if err != nil {
+	slices.SortFunc(records, func(a, b playerRecord) int { return cmp.Compare(a.UUID, b.UUID) })
+	buf := r1509PlayerJSONBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(playerFile{Players: records}); err != nil {
+		if buf.Cap() <= r1509MaxPooledJSONBufCap {
+			r1509PlayerJSONBufPool.Put(buf)
+		}
 		return nil, err
 	}
-	content = append(content, '\n')
-	if err := writeAtomicFileWithBackup(filepath.Join(s.config.WorldDir, playerFileName), content, 0o644); err != nil {
+	err := writeAtomicFileWithBackup(filepath.Join(s.config.WorldDir, playerFileName), buf.Bytes(), 0o644)
+	if buf.Cap() <= r1509MaxPooledJSONBufCap {
+		r1509PlayerJSONBufPool.Put(buf)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return records, nil
@@ -563,6 +593,42 @@ func sanitizePlayerRecordSlices(record *playerRecord) bool {
 // 非正数量与空物品名；同一槽位的重复记录保留最后一条（与
 // applyPlayerRecord 的覆盖顺序一致），并按槽位升序输出。未知物品名保留，
 // 避免旧版本服务器读取新版本存档后做破坏性删除（恢复时会跳过并记录日志）。
+func r1509IsTrimmed(s string) bool {
+	if s == "" {
+		return true
+	}
+	first, last := s[0], s[len(s)-1]
+	if first == ' ' || first == '\t' || first == '\n' || first == '\r' ||
+		last == ' ' || last == '\t' || last == '\n' || last == '\r' {
+		return false
+	}
+	if first < 0x80 && last < 0x80 {
+		return true
+	}
+	return strings.TrimSpace(s) == s
+}
+
+func r1509IsTrimmedLowerASCII(s string) bool {
+	if s == "" {
+		return true
+	}
+	first, last := s[0], s[len(s)-1]
+	if first == ' ' || first == '\t' || first == '\n' || first == '\r' ||
+		last == ' ' || last == '\t' || last == '\n' || last == '\r' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(strings.TrimSpace(s)) == s
+		}
+		if c >= 'A' && c <= 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 func sanitizeStoredItemSlots(entries []playerItem, slots int) ([]playerItem, bool) {
 	if len(entries) == 0 {
 		return nil, false
@@ -571,7 +637,7 @@ func sanitizeStoredItemSlots(entries []playerItem, slots int) ([]playerItem, boo
 	prevSlot := -1
 	clean := true
 	for _, entry := range entries {
-		if entry.Slot <= prevSlot || entry.Slot >= slots || entry.Count <= 0 || entry.Item == "" || strings.TrimSpace(entry.Item) != entry.Item {
+		if entry.Slot <= prevSlot || entry.Slot >= slots || entry.Count <= 0 || entry.Item == "" || !r1509IsTrimmed(entry.Item) {
 			clean = false
 			break
 		}
@@ -678,7 +744,7 @@ func sanitizeStoredRecipeOverrides(entries []recipeOverrideRecord) ([]recipeOver
 			clean = false
 			break
 		}
-		if strings.ToLower(strings.TrimSpace(name)) != name || (name != "*" && !strings.Contains(name, ":")) {
+		if !r1509IsTrimmedLowerASCII(name) || (name != "*" && !strings.Contains(name, ":")) {
 			clean = false
 			break
 		}
@@ -721,7 +787,7 @@ func sanitizeStoredRecipeOverrides(entries []recipeOverrideRecord) ([]recipeOver
 	for name := range byName {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	out := make([]recipeOverrideRecord, 0, len(names))
 	for _, name := range names {
 		out = append(out, recipeOverrideRecord{Name: name, Unlocked: byName[name]})
@@ -748,7 +814,7 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 			break
 		}
 		for j, raw := range entry.Criteria {
-			if raw == "" || strings.TrimSpace(raw) != raw || (j > 0 && raw <= entry.Criteria[j-1]) {
+			if raw == "" || !r1509IsTrimmed(raw) || (j > 0 && raw <= entry.Criteria[j-1]) {
 				clean = false
 				break
 			}
@@ -800,7 +866,7 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 	for id := range byID {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	out := make([]advancementProgressRecord, 0, len(ids))
 	for _, id := range ids {
 		criteria := byID[id]
@@ -812,7 +878,7 @@ func sanitizeStoredAdvancementProgress(entries []advancementProgressRecord) ([]a
 		for name := range criteria {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		out = append(out, advancementProgressRecord{ID: id, Criteria: names})
 	}
 	if len(out) == 0 {
@@ -835,8 +901,8 @@ func sanitizeStoredStats(entries []storedStat) ([]storedStat, bool) {
 			clean = false
 			break
 		}
-		if strings.ToLower(strings.TrimSpace(entry.Category)) != entry.Category ||
-			strings.ToLower(strings.TrimSpace(entry.Stat)) != entry.Stat {
+		if !r1509IsTrimmedLowerASCII(entry.Category) ||
+			!r1509IsTrimmedLowerASCII(entry.Stat) {
 			clean = false
 			break
 		}
@@ -881,11 +947,11 @@ func sanitizeStoredStats(entries []storedStat) ([]storedStat, bool) {
 	if len(out) == 0 {
 		return nil, changed
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Category != out[j].Category {
-			return out[i].Category < out[j].Category
+	slices.SortFunc(out, func(a, b storedStat) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
 		}
-		return out[i].Stat < out[j].Stat
+		return cmp.Compare(a.Stat, b.Stat)
 	})
 	return out, changed
 }
@@ -932,7 +998,7 @@ func playerRecordFromSession(player *session) playerRecord {
 	}
 	shoulderLeft, shoulderRight := snapshotShoulderParrots(player.uuid)
 	return playerRecord{
-		UUID:                hex.EncodeToString(player.uuid[:]),
+		UUID:                r1509FormatUUIDHex(player.uuid),
 		Name:                player.name,
 		Dimension:           player.dimensionID().Name(),
 		X:                   x,

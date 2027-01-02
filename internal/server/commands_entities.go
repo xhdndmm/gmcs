@@ -98,7 +98,7 @@ func (e commandEntity) commandDisplayKind() displayKind {
 }
 
 func commandNameMatches(actualName, wanted string) bool {
-	wanted = strings.TrimSpace(wanted)
+	wanted = r1101TrimSpaceASCII(wanted)
 	negate := strings.HasPrefix(wanted, "!")
 	if negate {
 		wanted = strings.TrimPrefix(wanted, "!")
@@ -111,7 +111,7 @@ func commandNameMatches(actualName, wanted string) bool {
 }
 
 func parseCommandNBTFilter(expression string) (map[string]string, error) {
-	expression = strings.TrimSpace(expression)
+	expression = r1101TrimSpaceASCII(expression)
 	if len(expression) < 2 || expression[0] != '{' || expression[len(expression)-1] != '}' {
 		return nil, fmt.Errorf("nbt 必须是复合值")
 	}
@@ -203,9 +203,9 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if target == nil {
 			return nil, fmt.Errorf("玩家不在线：%s", text)
 		}
-		entity := snapshotPlayerEntity(target)
-		s.attachCommandEntityTags([]commandEntity{entity})
-		return []commandEntity{entity}, nil
+		out := []commandEntity{snapshotPlayerEntity(target)}
+		s.attachCommandEntityTags(out)
+		return out, nil
 	}
 	if len(text) < 2 {
 		return nil, fmt.Errorf("目标选择器无效")
@@ -264,15 +264,15 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 	)
 	var spatial selectorSpatial
 	spatial.init(source.x, source.y, source.z)
-	if strings.TrimSpace(options) != "" {
-		for _, option := range splitTopLevel(options, ',') {
-			option = strings.TrimSpace(option)
+	if r1101TrimSpaceASCII(options) != "" {
+		for pos := 0; pos <= len(options); {
+			option, next := r1410NextTopLevel(options, ',', pos)
 			key, value, ok := strings.Cut(option, "=")
 			if !ok {
 				return nil, fmt.Errorf("目标选择器选项无效：%s", option)
 			}
-			key = strings.ToLower(strings.TrimSpace(key))
-			value = strings.TrimSpace(value)
+			key = r1101LowerASCII(r1101TrimSpaceASCII(key))
+			value = r1101TrimSpaceASCII(value)
 			switch key {
 			case "limit":
 				parsed, err := strconv.Atoi(value)
@@ -281,9 +281,10 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 				limit = parsed
 			case "sort":
-				switch strings.ToLower(value) {
+				lowerVal := r1101LowerASCII(value)
+				switch lowerVal {
 				case "nearest", "furthest", "random", "arbitrary":
-					sortMode = strings.ToLower(value)
+					sortMode = lowerVal
 				default:
 					return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
 				}
@@ -294,7 +295,7 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				}
 				minDist, maxDist = lower, upper
 			case "type":
-				typeName = strings.ToLower(strings.TrimSpace(value))
+				typeName = r1101LowerASCII(r1101TrimSpaceASCII(value))
 			case "name":
 				nameOnly = strings.Trim(value, `"'`)
 			case "tag":
@@ -344,6 +345,10 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 			default:
 				return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 			}
+			if next < 0 {
+				break
+			}
+			pos = next
 		}
 	}
 	if scoresOnly != "" {
@@ -363,7 +368,21 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		nbtEnabled = true
 	}
 	entities := s.snapshotCommandEntities()
-	filtered := make([]commandEntity, 0, len(entities))
+	wantDistSort := sortMode == "nearest" || sortMode == "furthest"
+	type distEntity struct {
+		entity commandEntity
+		distSq float64
+	}
+	var (
+		filtered     []commandEntity
+		distFiltered []distEntity
+	)
+	if wantDistSort {
+		distFiltered = make([]distEntity, 0, len(entities))
+	} else {
+		filtered = make([]commandEntity, 0, len(entities))
+	}
+	sx, sy, sz := source.x, source.y, source.z
 	minDistSq := minDist * minDist
 	maxDistSq := maxDist * maxDist
 	nbtEvaluations := 0
@@ -418,7 +437,6 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 		if !spatial.contains(entity.x, entity.y, entity.z) {
 			continue
 		}
-		sx, sy, sz := source.x, source.y, source.z
 		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
 		distanceSq := dx*dx + dy*dy + dz*dz
 		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
@@ -433,20 +451,52 @@ func (s *Server) resolveCommandEntitiesFrom(sourceSession *session, source comma
 				continue
 			}
 		}
-		filtered = append(filtered, entity)
+		if wantDistSort {
+			distFiltered = append(distFiltered, distEntity{entity: entity, distSq: distanceSq})
+		} else {
+			filtered = append(filtered, entity)
+		}
+	}
+	if wantDistSort {
+		if len(distFiltered) == 0 {
+			return nil, fmt.Errorf("没有匹配的目标")
+		}
+		if limit == 1 && len(distFiltered) > 1 {
+			best := distFiltered[0]
+			if sortMode == "nearest" {
+				for _, de := range distFiltered[1:] {
+					if de.distSq < best.distSq {
+						best = de
+					}
+				}
+			} else {
+				for _, de := range distFiltered[1:] {
+					if de.distSq > best.distSq {
+						best = de
+					}
+				}
+			}
+			return []commandEntity{best.entity}, nil
+		}
+		if len(distFiltered) > 1 {
+			if sortMode == "nearest" {
+				sort.SliceStable(distFiltered, func(i, j int) bool { return distFiltered[i].distSq < distFiltered[j].distSq })
+			} else {
+				sort.SliceStable(distFiltered, func(i, j int) bool { return distFiltered[i].distSq > distFiltered[j].distSq })
+			}
+		}
+		outLen := len(distFiltered)
+		if limit >= 0 && outLen > limit {
+			outLen = limit
+		}
+		out := make([]commandEntity, outLen)
+		for i := 0; i < outLen; i++ {
+			out[i] = distFiltered[i].entity
+		}
+		return out, nil
 	}
 	entities = filtered
-	sx, sy, sz := source.x, source.y, source.z
-	distanceSq := func(entity commandEntity) float64 {
-		dx, dy, dz := entity.x-sx, entity.y-sy, entity.z-sz
-		return dx*dx + dy*dy + dz*dz
-	}
-	switch sortMode {
-	case "nearest":
-		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) < distanceSq(entities[j]) })
-	case "furthest":
-		sort.SliceStable(entities, func(i, j int) bool { return distanceSq(entities[i]) > distanceSq(entities[j]) })
-	case "random":
+	if sortMode == "random" {
 		s.shuffleCommandEntities(entities)
 	}
 	if limit >= 0 && len(entities) > limit {
@@ -651,37 +701,43 @@ func (s *Server) resolveActorEntitySelectorWithSource(entity commandEntity, sour
 }
 
 func validateActorSelectorDistance(entity commandEntity, source commandSource, options string) error {
-	if strings.TrimSpace(options) == "" {
+	if r1101TrimSpaceASCII(options) == "" {
 		return nil
 	}
-	for _, option := range splitTopLevel(options, ',') {
-		key, value, ok := strings.Cut(strings.TrimSpace(option), "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(key), "distance") {
-			continue
+	for pos := 0; pos <= len(options); {
+		option, next := r1410NextTopLevel(options, ',', pos)
+		key, value, ok := strings.Cut(option, "=")
+		if ok && strings.EqualFold(r1101TrimSpaceASCII(key), "distance") {
+			lower, upper, err := parseSelectorDistance(r1101TrimSpaceASCII(value))
+			if err != nil {
+				return err
+			}
+			dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
+			distanceSq := dx*dx + dy*dy + dz*dz
+			minDistSq := lower * lower
+			maxDistSq := upper * upper
+			if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
+				return fmt.Errorf("没有匹配的目标")
+			}
 		}
-		lower, upper, err := parseSelectorDistance(strings.TrimSpace(value))
-		if err != nil {
-			return err
+		if next < 0 {
+			break
 		}
-		dx, dy, dz := entity.x-source.x, entity.y-source.y, entity.z-source.z
-		distanceSq := dx*dx + dy*dy + dz*dz
-		minDistSq := lower * lower
-		maxDistSq := upper * upper
-		if math.IsNaN(distanceSq) || math.IsInf(distanceSq, 0) || math.IsNaN(minDistSq) || math.IsNaN(maxDistSq) || distanceSq < minDistSq || distanceSq > maxDistSq {
-			return fmt.Errorf("没有匹配的目标")
-		}
+		pos = next
 	}
 	return nil
 }
 
-func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
-	wanted = strings.ToLower(strings.TrimSpace(wanted))
-	negate := strings.HasPrefix(wanted, "!")
-	wanted = strings.TrimPrefix(wanted, "!")
-	if wanted == "" {
-		return false
+func r2110NormalizeSelectorType(wanted string) (normalized string, negate bool) {
+	wanted = toLowerIfNeeded(r1101TrimSpaceASCII(wanted))
+	if strings.HasPrefix(wanted, "!") {
+		negate = true
+		wanted = wanted[1:]
 	}
-	if !strings.Contains(wanted, ":") {
+	if wanted == "" {
+		return "", negate
+	}
+	if strings.IndexByte(wanted, ':') < 0 {
 		switch wanted {
 		case "player":
 			wanted = "minecraft:player"
@@ -691,7 +747,15 @@ func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
 			wanted = "minecraft:" + wanted
 		}
 	}
-	match := strings.EqualFold(entity.typeName, wanted)
+	return wanted, negate
+}
+
+func commandEntityTypeMatches(entity commandEntity, wanted string) bool {
+	normalized, negate := r2110NormalizeSelectorType(wanted)
+	if normalized == "" {
+		return false
+	}
+	match := strings.EqualFold(entity.typeName, normalized)
 	if negate {
 		return !match
 	}
@@ -1233,25 +1297,24 @@ func (s *Server) teleportCommandEntity(entity commandEntity, dim world.Dimension
 
 // parseSelectorFloatRange 解析浮点范围（例如 -45..45、..90、0..、15），用于 x_rotation / y_rotation。
 func parseSelectorFloatRange(raw string) (float64, float64, error) {
-	raw = strings.TrimSpace(raw)
+	raw = r1101TrimSpaceASCII(raw)
 	if raw == "" {
 		return 0, 0, fmt.Errorf("范围不能为空")
 	}
-	if strings.Contains(raw, "..") {
-		parts := strings.SplitN(raw, "..", 2)
+	if loRaw, hiRaw, ok := strings.Cut(raw, ".."); ok {
 		lower := math.Inf(-1)
 		upper := math.Inf(1)
-		if strings.TrimSpace(parts[0]) != "" {
-			v, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		if lo := r1101TrimSpaceASCII(loRaw); lo != "" {
+			v, err := strconv.ParseFloat(lo, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return 0, 0, fmt.Errorf("无效下界：%s", parts[0])
+				return 0, 0, fmt.Errorf("无效下界：%s", loRaw)
 			}
 			lower = v
 		}
-		if strings.TrimSpace(parts[1]) != "" {
-			v, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if hi := r1101TrimSpaceASCII(hiRaw); hi != "" {
+			v, err := strconv.ParseFloat(hi, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return 0, 0, fmt.Errorf("无效上界：%s", parts[1])
+				return 0, 0, fmt.Errorf("无效上界：%s", hiRaw)
 			}
 			upper = v
 		}
@@ -1281,36 +1344,41 @@ const maxSelectorAdvancementEntries = 64
 
 // parseSelectorAdvancements 解析 advancements={id=true/false,...} 条件。
 func parseSelectorAdvancements(raw string) (map[string]bool, error) {
-	raw = strings.TrimSpace(raw)
+	raw = r1101TrimSpaceASCII(raw)
 	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
 		return nil, fmt.Errorf("advancements 必须是花括号对象：%s", raw)
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1101TrimSpaceASCII(raw[1 : len(raw)-1])
 	out := make(map[string]bool)
 	if body == "" {
 		return out, nil
 	}
-	for _, entry := range splitTopLevel(body, ',') {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
+	start := 0
+	for start <= len(body) {
+		entry, next := r1410NextTopLevel(body, ',', start)
+		entry = r1101TrimSpaceASCII(entry)
+		if entry != "" {
+			if len(out) >= maxSelectorAdvancementEntries {
+				return nil, fmt.Errorf("advancements 条件数量超出上限 %d", maxSelectorAdvancementEntries)
+			}
+			kRaw, vRaw, ok := strings.Cut(entry, "=")
+			if !ok {
+				return nil, fmt.Errorf("advancements 条目无效：%s", entry)
+			}
+			id := strings.Trim(r1101TrimSpaceASCII(kRaw), `"'`)
+			if strings.IndexByte(id, ':') < 0 {
+				id = "minecraft:" + id
+			}
+			val, err := parseSNBTBool(r1101TrimSpaceASCII(vRaw))
+			if err != nil {
+				return nil, fmt.Errorf("advancements 值无效：%s", vRaw)
+			}
+			out[id] = val
 		}
-		if len(out) >= maxSelectorAdvancementEntries {
-			return nil, fmt.Errorf("advancements 条件数量超出上限 %d", maxSelectorAdvancementEntries)
+		if next < 0 {
+			break
 		}
-		kv := strings.SplitN(entry, "=", 2)
-		if len(kv) != 2 {
-			return nil, fmt.Errorf("advancements 条目无效：%s", entry)
-		}
-		id := strings.Trim(strings.TrimSpace(kv[0]), `"'`)
-		if !strings.Contains(id, ":") {
-			id = "minecraft:" + id
-		}
-		val, err := parseSNBTBool(strings.TrimSpace(kv[1]))
-		if err != nil {
-			return nil, fmt.Errorf("advancements 值无效：%s", kv[1])
-		}
-		out[id] = val
+		start = next
 	}
 	return out, nil
 }

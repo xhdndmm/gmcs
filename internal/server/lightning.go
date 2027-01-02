@@ -125,7 +125,8 @@ func (s *Server) tickLightning(players []*session) {
 
 // expireLightningBolts 递减已有闪电的寿命并广播移除。
 func (s *Server) expireLightningBolts(players []*session) {
-	var removed []int32
+	var removedBuf [16]int32
+	removed := removedBuf[:0]
 	s.entityMu.Lock()
 	for id, bolt := range s.lightningBolts {
 		if bolt == nil {
@@ -286,13 +287,69 @@ var lightningRodStateRanges = sync.OnceValue(func() []registry.BlockStateRange {
 	return ranges
 })
 
-func isLightningRodState(state uint16) bool {
-	for _, r := range lightningRodStateRanges() {
-		if state >= r.Start && state <= r.End {
-			return true
+type r1705LightningRodTransition struct {
+	isRod    bool
+	powered  bool
+	onState  uint16
+	offState uint16
+}
+
+type r1705LightningTableData struct {
+	rodBits [1024]uint64
+	rodInfo [65536]r1705LightningRodTransition
+}
+
+var r1705LightningTables = sync.OnceValue(func() r1705LightningTableData {
+	var d r1705LightningTableData
+	for name := range lightningRodBlockNames {
+		def, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		for s := int(r.Start); s <= int(r.End); s++ {
+			st := uint16(s)
+			d.rodBits[st>>6] |= 1 << (st & 63)
+			_, props, ok := registry.StateProps(st)
+			if !ok {
+				continue
+			}
+			isPowered := props["powered"] == "true"
+			onState := st
+			offState := st
+			if isPowered {
+				offProps := cloneProps(props)
+				offProps["powered"] = "false"
+				if next, ok := registry.BlockStateWithProps(name, offProps); ok {
+					offState = next
+				}
+			} else {
+				onProps := cloneProps(props)
+				onProps["powered"] = "true"
+				if next, ok := registry.BlockStateWithProps(name, onProps); ok {
+					onState = next
+				}
+			}
+			d.rodInfo[st] = r1705LightningRodTransition{
+				isRod:    true,
+				powered:  isPowered,
+				onState:  onState,
+				offState: offState,
+			}
 		}
 	}
-	return false
+	return d
+})
+
+func isLightningRodState(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	t := r1705LightningTables()
+	return t.rodBits[state>>6]&(1<<(state&63)) != 0
 }
 
 // powerLightningRod 结算“雷击落在避雷针上”的红石输出（原版
@@ -303,14 +360,16 @@ func (s *Server) powerLightningRod(w *world.World, pos [3]int) {
 	if w == nil {
 		return
 	}
-	name, props, ok := registry.StateProps(w.BlockAtNoLoad(pos[0], pos[1], pos[2]))
-	if !ok || !isLightningRodName(name) {
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	if state == world.AirBlock {
 		return
 	}
-	if props["powered"] != "true" {
-		next := cloneProps(props)
-		next["powered"] = "true"
-		if !s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next) {
+	info := r1705LightningTables().rodInfo[state]
+	if !info.isRod {
+		return
+	}
+	if !info.powered {
+		if info.onState == state || !s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], info.onState) {
 			return
 		}
 	}
@@ -321,13 +380,14 @@ func (s *Server) powerLightningRod(w *world.World, pos [3]int) {
 // （原版 LightningRodBlock.tick）。按方块家族的当前状态复位，因此氧化成
 // exposed/weathered/oxidized 变体不会打断计时。
 func (s *Server) tickLightningRod(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	name, props, ok := registry.StateProps(state)
-	if !ok || !isLightningRodName(name) || props["powered"] != "true" {
+	if state == world.AirBlock {
 		return
 	}
-	next := cloneProps(props)
-	next["powered"] = "false"
-	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
+	info := r1705LightningTables().rodInfo[state]
+	if !info.isRod || !info.powered || info.offState == state {
+		return
+	}
+	s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], info.offState)
 }
 
 type lightningChunkKey struct {

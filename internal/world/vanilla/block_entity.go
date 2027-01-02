@@ -5,7 +5,6 @@
 package vanilla
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -162,6 +161,45 @@ func nbtByteBool(value any) (bool, bool) {
 	}
 }
 
+func r1701SignColorID(name string) (uint8, bool) {
+	switch name {
+	case "white":
+		return 0, true
+	case "orange":
+		return 1, true
+	case "magenta":
+		return 2, true
+	case "light_blue":
+		return 3, true
+	case "yellow":
+		return 4, true
+	case "lime":
+		return 5, true
+	case "pink":
+		return 6, true
+	case "gray":
+		return 7, true
+	case "light_gray":
+		return 8, true
+	case "cyan":
+		return 9, true
+	case "purple":
+		return 10, true
+	case "blue":
+		return 11, true
+	case "brown":
+		return 12, true
+	case "green":
+		return 13, true
+	case "red":
+		return 14, true
+	case "black":
+		return 15, true
+	default:
+		return 0, false
+	}
+}
+
 // signTextStyle 读取告示牌一侧的 color 与 has_glowing_text。缺省颜色为黑色
 // （原版 SignText.DEFAULT_COLOR / DyeColor.BLACK，ID 15）。
 func signTextStyle(data nbtCompound, side string) (color uint8, glowing, hasColor, hasGlow bool) {
@@ -172,21 +210,12 @@ func signTextStyle(data nbtCompound, side string) (color uint8, glowing, hasColo
 	}
 	if raw, ok := nbtStringValue(text["color"]); ok {
 		hasColor = true
-		matched := false
-		for id, candidate := range signColorNames {
-			if raw == candidate {
-				color = uint8(id)
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		if id, matched := r1701SignColorID(raw); matched {
+			color = id
+		} else {
 			name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "minecraft:")
-			for id, candidate := range signColorNames {
-				if name == candidate {
-					color = uint8(id)
-					break
-				}
+			if id, matched := r1701SignColorID(name); matched {
+				color = id
 			}
 		}
 	}
@@ -255,10 +284,11 @@ func plainTextComponentDepth(component nbtCompound, depth int) string {
 
 // SetBlockEntity 设置生成区块中的方块实体；越界坐标忽略。
 func (c *GeneratedChunk) SetBlockEntity(x, y, z int, entity GeneratedBlockEntity) {
-	if c.captureEntities != nil && (!c.captureOutside || !c.InRange(x, y, z)) {
+	inRange := c.InRange(x, y, z)
+	if c.captureEntities != nil && (!c.captureOutside || !inRange) {
 		c.captureEntities[[3]int{x, y, z}] = entity
 	}
-	if !c.InRange(x, y, z) {
+	if !inRange {
 		return
 	}
 	if c.blockEntities == nil {
@@ -295,21 +325,21 @@ func decodeTextComponent(raw string) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	trimmed := bytes.TrimSpace([]byte(raw))
+	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return raw
 	}
 	switch trimmed[0] {
 	case '"':
 		var text string
-		if json.Unmarshal(trimmed, &text) == nil {
+		if json.Unmarshal([]byte(trimmed), &text) == nil {
 			return text
 		}
 	case '{':
 		var component struct {
 			Text string `json:"text"`
 		}
-		if json.Unmarshal(trimmed, &component) == nil {
+		if json.Unmarshal([]byte(trimmed), &component) == nil {
 			return component.Text
 		}
 	}

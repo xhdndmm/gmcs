@@ -68,40 +68,43 @@ type pendingEndermanBlockPlace struct {
 	state   uint16
 }
 
-var endermanPlacementStateSets = sync.OnceValues(func() (bush, extraSupport map[uint16]struct{}) {
-	bush = make(map[uint16]struct{}, len(endermanBushPlacementBlocks))
-	extraSupport = make(map[uint16]struct{}, 5)
+type r1805EndermanPlacementTable struct {
+	bush    r1805BlockStateBitset
+	support r1805BlockStateBitset
+}
+
+var r1805EndermanPlacementTables = sync.OnceValue(func() *r1805EndermanPlacementTable {
+	t := new(r1805EndermanPlacementTable)
 	for id := uint16(0); int(id) < registry.BlockWaterloggedStateCount; id++ {
+		if registry.BlockTagContains("minecraft:dirt", id) {
+			t.support.set(id)
+		}
 		name, ok := registry.BlockNameByState(id)
 		if !ok {
 			continue
 		}
 		if endermanBushPlacementBlocks[name] {
-			bush[id] = struct{}{}
+			t.bush.set(id)
 			continue
 		}
 		switch name {
 		case "minecraft:farmland", "minecraft:crimson_nylium", "minecraft:warped_nylium",
 			"minecraft:soul_soil", "minecraft:soul_sand":
-			extraSupport[id] = struct{}{}
+			t.support.set(id)
 		}
 	}
-	return bush, extraSupport
+	return t
 })
 
 // endermanCarriedCanSurvive 近似原版 BlockState.canSurvive：植物类携带方块
 // （见 endermanBushPlacementBlocks）要求下方是 #minecraft:dirt（含耕地）、
 // 菌岩或灵魂土/灵魂沙；其它方块直接返回 true。
 func endermanCarriedCanSurvive(carried, below uint16) bool {
-	bush, extraSupport := endermanPlacementStateSets()
-	if _, ok := bush[carried]; !ok {
+	tables := r1805EndermanPlacementTables()
+	if !tables.bush.has(carried) {
 		return true
 	}
-	if registry.BlockTagContains("minecraft:dirt", below) {
-		return true
-	}
-	_, ok := extraSupport[below]
-	return ok
+	return tables.support.has(below)
 }
 
 // endermanPlacementClear 报告目标方块格内没有活体实体的碰撞盒。原版放置前

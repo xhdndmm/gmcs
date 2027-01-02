@@ -6,6 +6,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -26,6 +27,25 @@ const (
 
 // spawnEggMobKinds 是生成蛋物品名 → 生物种类的反查表。
 var spawnEggMobKinds = buildSpawnEggMobKinds()
+
+type r1908SpawnEggMeta struct {
+	kind      mobKind
+	itemID    int32
+	hasItemID bool
+}
+
+var r1908SpawnEggMetaTable = sync.OnceValue(func() map[string]r1908SpawnEggMeta {
+	table := make(map[string]r1908SpawnEggMeta, len(spawnEggMobKinds))
+	for eggName, kind := range spawnEggMobKinds {
+		entry := r1908SpawnEggMeta{kind: kind}
+		if id, err := registry.ItemID(eggName); err == nil {
+			entry.itemID = id
+			entry.hasItemID = true
+		}
+		table[eggName] = entry
+	}
+	return table
+})
 
 // buildSpawnEggMobKinds 由 mobKinds 的注册表条目名构建生成蛋反查表。
 func buildSpawnEggMobKinds() map[string]mobKind {
@@ -67,10 +87,14 @@ func (s *Server) tryUseSpawnEgg(player *session, w *world.World, dim world.Dimen
 	if s == nil || player == nil || w == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return false
 	}
-	kind, ok := spawnEggMobKind(name)
+	if !strings.HasSuffix(name, spawnEggItemSuffix) {
+		return false
+	}
+	meta, ok := r1908SpawnEggMetaTable()[name]
 	if !ok {
 		return false
 	}
+	kind := meta.kind
 	if s.peaceful() && mobVanillaCategoryOf(kind) == vanillaMobMonster {
 		return false
 	}
@@ -102,11 +126,10 @@ func (s *Server) tryUseSpawnEgg(player *session, w *world.World, dim world.Dimen
 	slot := player.selectedHotbarSlot()
 	var eggItemID int32
 	if !creative {
-		id, err := registry.ItemID(name)
-		if err != nil {
+		if !meta.hasItemID {
 			return false
 		}
-		eggItemID = id
+		eggItemID = meta.itemID
 		held := player.inventory.Get(slot)
 		if held.IsEmpty() || held.ItemID != eggItemID || held.Count <= 0 {
 			return false
@@ -117,7 +140,8 @@ func (s *Server) tryUseSpawnEgg(player *session, w *world.World, dim world.Dimen
 	}
 	if !creative {
 		if after, ok := player.inventory.ConsumeMatching(slot, eggItemID, 1); ok {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
+			var slotBuf [64]byte
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(slotBuf[:0])))
 		}
 	}
 	return true

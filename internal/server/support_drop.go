@@ -6,11 +6,112 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type r1705SupportDropTableData struct {
+	attachedOffset [65536]uint8
+	vineSupport    [1024]uint64
+	doublePlant    [1024]uint64
+	sugarCaneStart uint16
+	sugarCaneEnd   uint16
+	sugarCaneOK    bool
+	vineStart      uint16
+	vineEnd        uint16
+	vineOK         bool
+	waterState     uint16
+	waterOK        bool
+}
+
+const (
+	r1705AttachNone uint8 = iota
+	r1705AttachDown
+	r1705AttachUp
+	r1705AttachNorth
+	r1705AttachSouth
+	r1705AttachWest
+	r1705AttachEast
+)
+
+func r1705EncodeAttachOffset(dx, dy, dz int) uint8 {
+	switch {
+	case dx == 0 && dy == -1 && dz == 0:
+		return r1705AttachDown
+	case dx == 0 && dy == 1 && dz == 0:
+		return r1705AttachUp
+	case dx == 0 && dy == 0 && dz == -1:
+		return r1705AttachNorth
+	case dx == 0 && dy == 0 && dz == 1:
+		return r1705AttachSouth
+	case dx == -1 && dy == 0 && dz == 0:
+		return r1705AttachWest
+	case dx == 1 && dy == 0 && dz == 0:
+		return r1705AttachEast
+	}
+	return r1705AttachNone
+}
+
+func r1705DecodeAttachOffset(code uint8) (dx, dy, dz int, ok bool) {
+	switch code {
+	case r1705AttachDown:
+		return 0, -1, 0, true
+	case r1705AttachUp:
+		return 0, 1, 0, true
+	case r1705AttachNorth:
+		return 0, 0, -1, true
+	case r1705AttachSouth:
+		return 0, 0, 1, true
+	case r1705AttachWest:
+		return -1, 0, 0, true
+	case r1705AttachEast:
+		return 1, 0, 0, true
+	}
+	return 0, 0, 0, false
+}
+
+var r1705SupportDropTables = sync.OnceValue(func() r1705SupportDropTableData {
+	var d r1705SupportDropTableData
+	if water, ok := registry.BlockStateIDs["minecraft:water"]; ok {
+		d.waterState, d.waterOK = water, true
+	}
+	if def, ok := registry.BlockStateIDs["minecraft:sugar_cane"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok {
+			d.sugarCaneStart, d.sugarCaneEnd, d.sugarCaneOK = r.Start, r.End, true
+		}
+	}
+	if def, ok := registry.BlockStateIDs["minecraft:vine"]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End-r.Start == 31 {
+			d.vineStart, d.vineEnd, d.vineOK = r.Start, r.End, true
+		}
+	}
+	for name, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		isDouble := doublePlants[name] || name == "minecraft:pitcher_crop"
+		for s := int(r.Start); s <= int(r.End); s++ {
+			st := uint16(s)
+			if st == world.AirBlock {
+				continue
+			}
+			if isDouble {
+				d.doublePlant[st>>6] |= 1 << (st & 63)
+			}
+			if !registry.IsWaterState(st) && !registry.IsLavaState(st) && len(registry.BlockStateShape(st)) > 0 {
+				d.vineSupport[st>>6] |= 1 << (st & 63)
+			}
+			if dx, dy, dz, aok := attachedSupportOffset(st, name); aok {
+				d.attachedOffset[st] = r1705EncodeAttachOffset(dx, dy, dz)
+			}
+		}
+	}
+	return d
+})
 
 // supportedPlants 是下方方块被移除后应一并破坏的农作物/花草/菌类。
 // 原版由 BushBlock/CropBlock.canSurvive 的邻居更新完成；这里按方块名
@@ -83,6 +184,7 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 	if w == nil {
 		return
 	}
+	t := r1705SupportDropTables()
 	var toBreak [6][3]int
 	nBreak := 0
 	for _, off := range neighborOffsets6 {
@@ -91,11 +193,10 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 			continue
 		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
-		name := blockNameOfState(state)
-		if name == "" {
+		if state == world.AirBlock {
 			continue
 		}
-		dx, dy, dz, ok := attachedSupportOffset(state, name)
+		dx, dy, dz, ok := r1705DecodeAttachOffset(t.attachedOffset[state])
 		if !ok || cx+dx != x || cy+dy != y || cz+dz != z {
 			continue
 		}
@@ -107,17 +208,14 @@ func (s *Server) dropUnsupportedAttachedBlocks(dim world.Dimension, x, y, z int)
 		if state == world.AirBlock {
 			continue
 		}
-		name := blockNameOfState(state)
 		// 双格植物：先移除另一半且不掉落，再由当前格统一结算一次掉落。
-		if doublePlants[name] || name == "minecraft:pitcher_crop" {
+		if t.doublePlant[state>>6]&(1<<(state&63)) != 0 {
 			s.removeDoublePlantPair(w, dim, pos[0], pos[1], pos[2], state)
 		}
 		next := uint16(world.AirBlock)
-		if registry.IsWaterloggedState(state) {
+		if registry.IsWaterloggedState(state) && t.waterOK {
 			// 含水方块失去支撑时保留水源（与 removeBlockAndBroadcast 一致）。
-			if water, ok := registry.BlockStateIDs["minecraft:water"]; ok {
-				next = water
-			}
+			next = t.waterState
 		}
 		if !w.SetBlockLoaded(pos[0], pos[1], pos[2], next) {
 			continue
@@ -273,6 +371,10 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
+	t := r1705SupportDropTables()
+	if !t.sugarCaneOK {
+		return
+	}
 	candidates := [6][3]int{
 		{x, y + 1, z},
 		{x + 1, y + 1, z},
@@ -281,18 +383,13 @@ func (s *Server) dropUnsupportedSugarCane(dim world.Dimension, x, y, z int) {
 		{x, y + 1, z - 1},
 		{x, y, z},
 	}
-	seen := make(map[[3]int]bool, len(candidates))
 	for _, pos := range candidates {
 		cx, cy, cz := pos[0], pos[1], pos[2]
-		if seen[pos] {
-			continue
-		}
-		seen[pos] = true
 		if _, ok := world.SectionIndex(cy); !ok {
 			continue
 		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
-		if blockNameOfState(state) != "minecraft:sugar_cane" {
+		if state == world.AirBlock || state < t.sugarCaneStart || state > t.sugarCaneEnd {
 			continue
 		}
 		if sugarCaneCanSurvive(w, cx, cy, cz) {
@@ -350,20 +447,20 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
+	t := r1705SupportDropTables()
+	if !t.vineOK {
+		return
+	}
 	for _, off := range neighborOffsets6 {
 		cx, cy, cz := x+off[0], y+off[1], z+off[2]
 		if _, ok := world.SectionIndex(cy); !ok {
 			continue
 		}
 		state := w.BlockAtNoLoad(cx, cy, cz)
-		if blockNameOfState(state) != "minecraft:vine" {
+		if state == world.AirBlock || state < t.vineStart || state > t.vineEnd {
 			continue
 		}
-		r, ok := registry.BlockStateRangeOf(state)
-		if !ok || r.End-r.Start != 31 {
-			continue
-		}
-		oldMask := 31 - int(state-r.Start)
+		oldMask := 31 - int(state-t.vineStart)
 		newMask := 0
 		for _, face := range vineSupportFaces {
 			if oldMask&face.bit == 0 {
@@ -383,7 +480,7 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 			}
 			continue
 		}
-		next := r.Start + uint16(31-newMask)
+		next := t.vineStart + uint16(31-newMask)
 		if w.SetBlockLoaded(cx, cy, cz, next) {
 			s.broadcastBlockUpdate(dim, cx, cy, cz, int32(next))
 		}
@@ -393,8 +490,9 @@ func (s *Server) updateVinesAround(dim world.Dimension, x, y, z int) {
 // vineSupport 近似 VineBlock 的 isAcceptableNeighbour：非空气/流体且有
 // 碰撞形状的方块面可以支撑藤蔓。
 func vineSupport(state uint16) bool {
-	if state == world.AirBlock || registry.IsWaterState(state) || registry.IsLavaState(state) {
+	if state == world.AirBlock {
 		return false
 	}
-	return len(registry.BlockStateShape(state)) > 0
+	t := r1705SupportDropTables()
+	return t.vineSupport[state>>6]&(1<<(state&63)) != 0
 }

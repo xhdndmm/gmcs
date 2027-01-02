@@ -6,10 +6,97 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 )
+
+type r1708SpecialItemIDTable struct {
+	decoratedPot    int32
+	hasDecoratedPot bool
+	shield          int32
+	hasShield       bool
+	mapItem         int32
+	hasMapItem      bool
+	paper           int32
+	hasPaper        bool
+	gunpowder       int32
+	hasGunpowder    bool
+	glowstoneDust   int32
+	hasGlowstone    bool
+	diamond         int32
+	hasDiamond      bool
+	fireworkStar    int32
+	hasFireworkStar bool
+	fireworkRocket  int32
+	hasRocket       bool
+	shapeByID       map[int32]int32
+	bannerColorByID map[int32]int32
+}
+
+var r1708SpecialIDs = sync.OnceValue(func() r1708SpecialItemIDTable {
+	var t r1708SpecialItemIDTable
+	if id, err := registry.ItemID("minecraft:decorated_pot"); err == nil {
+		t.decoratedPot, t.hasDecoratedPot = id, true
+	}
+	if id, err := registry.ItemID("minecraft:shield"); err == nil {
+		t.shield, t.hasShield = id, true
+	}
+	if id, err := registry.ItemID("minecraft:map"); err == nil {
+		t.mapItem, t.hasMapItem = id, true
+	}
+	if id, err := registry.ItemID("minecraft:paper"); err == nil {
+		t.paper, t.hasPaper = id, true
+	}
+	if id, err := registry.ItemID("minecraft:gunpowder"); err == nil {
+		t.gunpowder, t.hasGunpowder = id, true
+	}
+	if id, err := registry.ItemID("minecraft:glowstone_dust"); err == nil {
+		t.glowstoneDust, t.hasGlowstone = id, true
+	}
+	if id, err := registry.ItemID("minecraft:diamond"); err == nil {
+		t.diamond, t.hasDiamond = id, true
+	}
+	if id, err := registry.ItemID("minecraft:firework_star"); err == nil {
+		t.fireworkStar, t.hasFireworkStar = id, true
+	}
+	if id, err := registry.ItemID("minecraft:firework_rocket"); err == nil {
+		t.fireworkRocket, t.hasRocket = id, true
+	}
+	shapes := []struct {
+		name  string
+		shape int32
+	}{
+		{"minecraft:fire_charge", 1},
+		{"minecraft:feather", 4},
+		{"minecraft:gold_nugget", 2},
+		{"minecraft:skeleton_skull", 3},
+		{"minecraft:wither_skeleton_skull", 3},
+		{"minecraft:player_head", 3},
+		{"minecraft:zombie_head", 3},
+		{"minecraft:creeper_head", 3},
+		{"minecraft:dragon_head", 3},
+		{"minecraft:piglin_head", 3},
+	}
+	t.shapeByID = make(map[int32]int32, len(shapes))
+	for _, s := range shapes {
+		if id, err := registry.ItemID(s.name); err == nil {
+			t.shapeByID[id] = s.shape
+		}
+	}
+	t.bannerColorByID = make(map[int32]int32, len(dyeColorNames))
+	for colorIdx, dyeName := range dyeColorNames {
+		if len(dyeName) <= len("minecraft:_dye") {
+			continue
+		}
+		short := dyeName[len("minecraft:") : len(dyeName)-len("_dye")]
+		if id, err := registry.ItemID("minecraft:" + short + "_banner"); err == nil {
+			t.bannerColorByID[id] = int32(colorIdx)
+		}
+	}
+	return t
+})
 
 // 原版 crafting_special_* 配方（1.21.11 反编译逐条移植）。
 //
@@ -65,16 +152,9 @@ func decoratedPotRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	if len(grid) != 9 {
 		return specialCraftRecipe{}, false
 	}
-	slots := []int{1, 3, 5, 7}
 	for slot, stack := range grid {
 		occupied := !stack.IsEmpty()
-		wanted := false
-		for _, candidate := range slots {
-			if slot == candidate {
-				wanted = true
-				break
-			}
-		}
+		wanted := slot == 1 || slot == 3 || slot == 5 || slot == 7
 		if occupied != wanted {
 			return specialCraftRecipe{}, false
 		}
@@ -82,11 +162,11 @@ func decoratedPotRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			return specialCraftRecipe{}, false
 		}
 	}
-	potID, err := registry.ItemID("minecraft:decorated_pot")
-	if err != nil {
+	ids := r1708SpecialIDs()
+	if !ids.hasDecoratedPot {
 		return specialCraftRecipe{}, false
 	}
-	result := item.Stack{ItemID: potID, Count: 1}
+	result := item.Stack{ItemID: ids.decoratedPot, Count: 1}
 	result.SetPotDecorations([]int32{
 		grid[1].ItemID, // back
 		grid[3].ItemID, // left
@@ -117,8 +197,9 @@ var armorDyeColors = [16]int32{
 // armorDyeRecipe 实现 crafting_special_armordye（原版 ArmorDyeRecipe）：
 // 一件可染色物品 + 任意数量染料，结果为混合后的染色副本。
 func armorDyeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
-	var dyeable []int
-	var dyes []int
+	dyeableIdx := -1
+	var dyesBuf [9]int
+	dyes := dyesBuf[:0]
 	for i, stack := range grid {
 		if stack.IsEmpty() {
 			continue
@@ -128,15 +209,18 @@ func armorDyeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			continue
 		}
 		if registry.ItemInTag("minecraft:dyeable", stack.ItemID) {
-			dyeable = append(dyeable, i)
+			if dyeableIdx >= 0 {
+				return specialCraftRecipe{}, false
+			}
+			dyeableIdx = i
 			continue
 		}
 		return specialCraftRecipe{}, false
 	}
-	if len(dyeable) != 1 || len(dyes) == 0 {
+	if dyeableIdx < 0 || len(dyes) == 0 {
 		return specialCraftRecipe{}, false
 	}
-	base := grid[dyeable[0]]
+	base := grid[dyeableIdx]
 	if base.Count != 1 {
 		return specialCraftRecipe{}, false
 	}
@@ -183,40 +267,33 @@ func dyeColorIndex(stack item.Stack) int32 {
 
 // bannerItemColor 返回旗帜物品的底色（物品名决定，0–15）。
 func bannerItemColor(stack item.Stack) (int32, bool) {
-	name, ok := specialItemName(stack)
-	if !ok {
-		return 0, false
-	}
-	suffix := "_banner"
-	if len(name) <= len(suffix) || name[len(name)-len(suffix):] != suffix {
-		return 0, false
-	}
-	short := name[len("minecraft:") : len(name)-len(suffix)]
-	for id, color := range dyeColorNames {
-		if color == "minecraft:"+short+"_dye" {
-			return int32(id), true
-		}
-	}
-	return 0, false
+	color, ok := r1708SpecialIDs().bannerColorByID[stack.ItemID]
+	return color, ok
 }
 
 // bannerDuplicateRecipe 实现 crafting_special_bannerduplicate：两面同底色旗帜
 // （一面有图案、一面无图案）→ 带图案的旗帜（原版结果数量为 1）。
 func bannerDuplicateRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
-	var banners []int
+	firstIdx, secondIdx := -1, -1
 	for i, stack := range grid {
 		if stack.IsEmpty() {
 			continue
 		}
-		if !isBannerItem(stack) {
+		if _, ok := bannerItemColor(stack); !ok {
 			return specialCraftRecipe{}, false
 		}
-		banners = append(banners, i)
+		if firstIdx < 0 {
+			firstIdx = i
+		} else if secondIdx < 0 {
+			secondIdx = i
+		} else {
+			return specialCraftRecipe{}, false
+		}
 	}
-	if len(banners) != 2 {
+	if firstIdx < 0 || secondIdx < 0 {
 		return specialCraftRecipe{}, false
 	}
-	first, second := grid[banners[0]], grid[banners[1]]
+	first, second := grid[firstIdx], grid[secondIdx]
 	colorA, okA := bannerItemColor(first)
 	colorB, okB := bannerItemColor(second)
 	if !okA || !okB || colorA != colorB {
@@ -249,19 +326,20 @@ func bannerDuplicateRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 // 保持一致（近似：原版合法路径不可能得到超过 6 层的旗帜，此校验只影响
 // 异常/损坏组件）。
 func shieldDecorationRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
+	ids := r1708SpecialIDs()
 	var shieldIndex, bannerIndex = -1, -1
 	for i, stack := range grid {
 		if stack.IsEmpty() {
 			continue
 		}
-		if name, ok := specialItemName(stack); ok && name == "minecraft:shield" {
+		if ids.hasShield && stack.ItemID == ids.shield {
 			if shieldIndex >= 0 {
 				return specialCraftRecipe{}, false
 			}
 			shieldIndex = i
 			continue
 		}
-		if isBannerItem(stack) {
+		if _, ok := ids.bannerColorByID[stack.ItemID]; ok {
 			if bannerIndex >= 0 {
 				return specialCraftRecipe{}, false
 			}
@@ -348,6 +426,7 @@ func bookCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 // mapCloningRecipe 实现 crafting_special_mapcloning：
 // 一张已填充地图 + N 张空地图 → N+1 张相同地图。
 func mapCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
+	ids := r1708SpecialIDs()
 	var mapIndex = -1
 	emptyMaps := int32(0)
 	for i, stack := range grid {
@@ -361,7 +440,7 @@ func mapCloningRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			mapIndex = i
 			continue
 		}
-		if name, ok := specialItemName(stack); ok && name == "minecraft:map" {
+		if ids.hasMapItem && stack.ItemID == ids.mapItem {
 			if stack.Count > math.MaxInt32-emptyMaps {
 				emptyMaps = math.MaxInt32
 			} else {
@@ -401,12 +480,15 @@ func mapExtendingRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	if len(grid) != 9 {
 		return specialCraftRecipe{}, false
 	}
+	ids := r1708SpecialIDs()
+	if !ids.hasPaper {
+		return specialCraftRecipe{}, false
+	}
 	for i, stack := range grid {
 		if i == 4 {
 			continue
 		}
-		name, ok := specialItemName(stack)
-		if stack.IsEmpty() || !ok || name != "minecraft:paper" {
+		if stack.IsEmpty() || stack.ItemID != ids.paper {
 			return specialCraftRecipe{}, false
 		}
 	}
@@ -439,20 +521,18 @@ func fireworkStarShape(name string) (int32, bool) {
 // fireworkStarRecipe 实现 crafting_special_firework_star：火药 + 染料 + 可选
 // 形状材料/萤石粉（尾迹）/钻石（闪烁）→ 烟花之星。
 func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
+	ids := r1708SpecialIDs()
 	shape := int32(0)
 	hasShape := false
 	trail, twinkle := false, false
-	var colors []int32
+	var colorsBuf [9]int32
+	colors := colorsBuf[:0]
 	hasGunpowder := false
 	for _, stack := range grid {
 		if stack.IsEmpty() {
 			continue
 		}
-		name, ok := specialItemName(stack)
-		if !ok {
-			return specialCraftRecipe{}, false
-		}
-		if name == "minecraft:gunpowder" {
+		if ids.hasGunpowder && stack.ItemID == ids.gunpowder {
 			// 原版 FireworkStarRecipe 用布尔标记记录火药/形状/尾迹/闪烁材料，
 			// 第二次出现同类材料直接不匹配（染料可多份）。
 			if hasGunpowder {
@@ -468,21 +548,21 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			colors = append(colors, armorDyeColors[color])
 			continue
 		}
-		if name == "minecraft:glowstone_dust" {
+		if ids.hasGlowstone && stack.ItemID == ids.glowstoneDust {
 			if trail {
 				return specialCraftRecipe{}, false
 			}
 			trail = true
 			continue
 		}
-		if name == "minecraft:diamond" {
+		if ids.hasDiamond && stack.ItemID == ids.diamond {
 			if twinkle {
 				return specialCraftRecipe{}, false
 			}
 			twinkle = true
 			continue
 		}
-		if value, ok := fireworkStarShape(name); ok {
+		if value, ok := ids.shapeByID[stack.ItemID]; ok {
 			if hasShape {
 				return specialCraftRecipe{}, false
 			}
@@ -492,15 +572,14 @@ func fireworkStarRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 		}
 		return specialCraftRecipe{}, false
 	}
-	if !hasGunpowder || len(colors) == 0 {
+	if !hasGunpowder || len(colors) == 0 || !ids.hasFireworkStar {
 		return specialCraftRecipe{}, false
 	}
-	star, err := item.FromName("minecraft:firework_star", 1)
-	if err != nil {
-		return specialCraftRecipe{}, false
-	}
+	outColors := make([]int32, len(colors))
+	copy(outColors, colors)
+	star := item.Stack{ItemID: ids.fireworkStar, Count: 1}
 	result := star.WithFireworkExplosion(item.FireworkExplosion{
-		Shape: shape, Colors: colors, Trail: trail, Twinkle: twinkle,
+		Shape: shape, Colors: outColors, Trail: trail, Twinkle: twinkle,
 	})
 	return specialCraftRecipe{result: result, consume: consumedPerSlot(grid)}, true
 }
@@ -514,7 +593,8 @@ const (
 // 烟花之星 + 染料 → 追加淡出颜色。
 func fireworkStarFadeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 	var starIndex = -1
-	var fades []int32
+	var fadesBuf [9]int32
+	fades := fadesBuf[:0]
 	for i, stack := range grid {
 		if stack.IsEmpty() {
 			continue
@@ -561,24 +641,22 @@ func fireworkStarFadeRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 // fireworkRocketRecipe 实现 crafting_special_firework_rocket：
 // 纸 + 1–3 火药 + 至多 7 个烟花之星 → 3 个烟花火箭。
 func fireworkRocketRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
+	ids := r1708SpecialIDs()
 	paper := false
 	gunpowder := int32(0)
-	var explosions []item.FireworkExplosion
+	var expBuf [7]item.FireworkExplosion
+	explosions := expBuf[:0]
 	for _, stack := range grid {
 		if stack.IsEmpty() {
 			continue
 		}
-		name, ok := specialItemName(stack)
-		if !ok {
-			return specialCraftRecipe{}, false
-		}
 		switch {
-		case name == "minecraft:paper":
+		case ids.hasPaper && stack.ItemID == ids.paper:
 			if paper {
 				return specialCraftRecipe{}, false
 			}
 			paper = true
-		case name == "minecraft:gunpowder":
+		case ids.hasGunpowder && stack.ItemID == ids.gunpowder:
 			if stack.Count <= 0 || stack.Count > 3-gunpowder {
 				return specialCraftRecipe{}, false
 			}
@@ -591,13 +669,15 @@ func fireworkRocketRecipe(grid []item.Stack) (specialCraftRecipe, bool) {
 			explosions = append(explosions, explosion)
 		}
 	}
-	if !paper || gunpowder < 1 {
+	if !paper || gunpowder < 1 || !ids.hasRocket {
 		return specialCraftRecipe{}, false
 	}
-	rocket, err := item.FromName("minecraft:firework_rocket", 3)
-	if err != nil {
-		return specialCraftRecipe{}, false
+	var outExplosions []item.FireworkExplosion
+	if len(explosions) > 0 {
+		outExplosions = make([]item.FireworkExplosion, len(explosions))
+		copy(outExplosions, explosions)
 	}
-	result := rocket.WithFireworks(item.FireworkRocket{Flight: gunpowder, Explosions: explosions})
+	rocket := item.Stack{ItemID: ids.fireworkRocket, Count: 3}
+	result := rocket.WithFireworks(item.FireworkRocket{Flight: gunpowder, Explosions: outExplosions})
 	return specialCraftRecipe{result: result, consume: consumedPerSlot(grid)}, true
 }

@@ -136,6 +136,12 @@ func isOxidizableCopperState(state uint16) bool {
 }
 
 func (s *Server) registerCopperAt(dim world.Dimension, x, y, z int) {
+	if s == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	s.farmMu.Lock()
 	if s.copperBlocks == nil {
@@ -146,6 +152,9 @@ func (s *Server) registerCopperAt(dim world.Dimension, x, y, z int) {
 }
 
 func (s *Server) unregisterCopperAt(dim world.Dimension, x, y, z int) {
+	if s == nil {
+		return
+	}
 	s.farmMu.Lock()
 	delete(s.copperBlocks, containerKey{dim: dim, x: x, y: y, z: z})
 	s.farmMu.Unlock()
@@ -157,6 +166,13 @@ func (s *Server) nextRandomFloat24() float64 {
 
 // tickCopperAt 执行一个已登记铜方块的随机刻。
 func (s *Server) tickCopperAt(key containerKey) {
+	if s == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(key.y); !ok {
+		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
+		return
+	}
 	w := s.worldFor(key.dim)
 	if w == nil || !w.ChunkLoaded(key.x, key.z) {
 		s.unregisterCopperAt(key.dim, key.x, key.y, key.z)
@@ -183,6 +199,12 @@ func (s *Server) tickCopperAt(key containerKey) {
 
 // applyCopperOxidation 应用一次已判定成功的氧化转换，保留方块属性。
 func (s *Server) applyCopperOxidation(w *world.World, key containerKey, next string) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(key.y); !ok {
+		return false
+	}
 	state, loaded := w.BlockAtLoaded(key.x, key.y, key.z)
 	if !loaded {
 		return false
@@ -210,6 +232,12 @@ func (s *Server) applyCopperOxidation(w *world.World, key containerKey, next str
 
 // copperOxidationTarget 计算 ChangeOverTimeBlock 的邻域判定和目标状态。
 func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name string) (string, bool) {
+	if s == nil || w == nil {
+		return "", false
+	}
+	if _, ok := world.SectionIndex(key.y); !ok {
+		return "", false
+	}
 	if s.nextRandomFloat24() >= copperOxidationBaseChance {
 		return "", false
 	}
@@ -219,6 +247,9 @@ func (s *Server) copperOxidationTarget(w *world.World, key containerKey, name st
 	older, same, newer := 0, 0, 0
 	for dx := -4; dx <= 4; dx++ {
 		for dy := -4; dy <= 4; dy++ {
+			if _, ok := world.SectionIndex(key.y + dy); !ok {
+				continue
+			}
 			for dz := -4; dz <= 4; dz++ {
 				if dx == 0 && dy == 0 && dz == 0 {
 					continue

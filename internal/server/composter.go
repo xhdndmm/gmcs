@@ -84,7 +84,8 @@ func (s *Server) tickComposters() {
 		key composterKey
 		due int64
 	}
-	var due []dueEntry
+	var dueBuf [16]dueEntry
+	due := dueBuf[:0]
 	s.composterMu.Lock()
 	if len(s.composterDue) > 0 {
 		for key, at := range s.composterDue {
@@ -274,18 +275,19 @@ func (c *composterTransferCommit) apply(target *transferTarget) {
 		return
 	}
 	state := w.BlockAtNoLoad(c.pos[0], c.pos[1], c.pos[2])
-	if composterLevelOf(state) < 0 {
+	level := composterLevelOf(state)
+	if level < 0 {
 		return
 	}
 	if c.output {
-		if !target.items[0].IsEmpty() || composterLevelOf(state) != 8 {
+		if !target.items[0].IsEmpty() || level != 8 {
 			return
 		}
 		c.server.composterEmpty(c.dim, w, c.pos[0], c.pos[1], c.pos[2])
 		return
 	}
 	inserted := target.items[0]
-	if inserted.IsEmpty() || composterLevelOf(state) >= 7 {
+	if inserted.IsEmpty() || level >= 7 {
 		return
 	}
 	success := c.server.composterAddItem(c.dim, w, c.pos[0], c.pos[1], c.pos[2], state, inserted.ItemID)
@@ -302,9 +304,36 @@ func (c *composterTransferCommit) setHopperCooldown(int64) {}
 // close 无额外资源。
 func (c *composterTransferCommit) close() {}
 
+type r1708ComposterSoundTable struct {
+	readyID int32
+	readyOK bool
+	emptyID int32
+	emptyOK bool
+}
+
+var r1708ComposterSounds = sync.OnceValue(func() r1708ComposterSoundTable {
+	var t r1708ComposterSoundTable
+	t.readyID, t.readyOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.composter.ready")
+	t.emptyID, t.emptyOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.composter.empty")
+	return t
+})
+
 // playComposterSound 向堆肥桶附近玩家播放方块音效（原版 level.playSound(null, ...)）。
 func (s *Server) playComposterSound(dim world.Dimension, x, y, z int, soundName string) {
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	var (
+		soundID int32
+		ok      bool
+	)
+	switch soundName {
+	case "minecraft:block.composter.ready":
+		t := r1708ComposterSounds()
+		soundID, ok = t.readyID, t.readyOK
+	case "minecraft:block.composter.empty":
+		t := r1708ComposterSounds()
+		soundID, ok = t.emptyID, t.emptyOK
+	default:
+		soundID, ok = registry.StaticEntryID("minecraft:sound_event", soundName)
+	}
 	if !ok {
 		return
 	}

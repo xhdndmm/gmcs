@@ -417,10 +417,10 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 	// 溺水：仅当眼睛（头部）浸水时氧气下降。
 	// 呼吸附魔按原版 oxygen_bonus 属性把上限提高到 300 + 等级×20
 	// （LivingEntity.getMaxAirSupply）；上限缓存在 airCapacity。
-	maxAir := s.airCapacityValue()
-	air := s.air.Load()
-	waterBreathing := s.hasEffect(registry.MobEffectWaterBreathing)
-	if inWater && !waterBreathing && headInWater(w, x, y, z) {
+	maxAir := int32(s.airCapacityValue())
+	origAir := s.air.Load()
+	air := origAir
+	if inWater && headInWater(w, x, y, z) && !s.hasEffect(registry.MobEffectWaterBreathing) {
 		if air > -20 {
 			air--
 		}
@@ -429,12 +429,12 @@ func (s *session) tickEnvironment(server *Server, players []*session) {
 			server.damagePlayerWithMessage(s, envDrownDamage, "drowning", 0, server.drownDamageTypeID, nil,
 				"%s drowned")
 		}
-	} else if waterBreathing && air < int32(maxAir) {
-		air = int32(maxAir)
-	} else if air < int32(maxAir) {
-		air = int32(maxAir)
+	} else if air < maxAir {
+		air = maxAir
 	}
-	s.air.Store(air)
+	if air != origAir {
+		s.air.Store(air)
+	}
 	s.syncEnvironmentMetadata(server, players, x, z)
 }
 
@@ -504,14 +504,23 @@ type environmentBlocks struct {
 	sweetBerryAge int
 }
 
+func r1606AllFinite6(a, b, c, d, e, f float64) bool {
+	const expMask uint64 = 0x7ff0000000000000
+	return math.Float64bits(a)&expMask != expMask &&
+		math.Float64bits(b)&expMask != expMask &&
+		math.Float64bits(c)&expMask != expMask &&
+		math.Float64bits(d)&expMask != expMask &&
+		math.Float64bits(e)&expMask != expMask &&
+		math.Float64bits(f)&expMask != expMask
+}
+
 // environmentInBox 扫描实体盒覆盖的方块，报告是否包含火/灵魂火、
 // 与水相交（按流体顶面判定，见 boxInWater）、岩浆（任意等级）或仙人掌。
 // 每 (x,z) 列做一次按列批量读取
 // （玩家/生物盒最多覆盖 2×2 列、每列 1–3 层）。
 func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 	var blocks environmentBlocks
-	if w == nil || !isFiniteFloat64(box.MinX) || !isFiniteFloat64(box.MinY) || !isFiniteFloat64(box.MinZ) ||
-		!isFiniteFloat64(box.MaxX) || !isFiniteFloat64(box.MaxY) || !isFiniteFloat64(box.MaxZ) {
+	if w == nil || !r1606AllFinite6(box.MinX, box.MinY, box.MinZ, box.MaxX, box.MaxY, box.MaxZ) {
 		return blocks
 	}
 	waterSeen := false
@@ -529,26 +538,26 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 				}
 				n := w.LoadedColumn(x, y, to, z, buf[:to-y+1])
 				for i := 0; i < n; i++ {
+					state := buf[i]
 					// 一次位表查询判定各类别（消息热路径每格一次）。
-					kind := registry.StateKindOf(buf[i])
-					switch {
-					case kind&registry.StateKindFire != 0:
-						blocks.fire = true
-					case kind&registry.StateKindWater != 0:
-						waterSeen = true
-					case kind&registry.StateKindWaterlogged != 0:
-						waterSeen = true
-					case kind&registry.StateKindLava != 0:
-						blocks.lava = true
-					case kind&registry.StateKindCactus != 0:
-						blocks.cactus = true
-					case kind&registry.StateKindPowderSnow != 0:
-						blocks.powderSnow = true
-						blocks.powderSnowBlocks++
+					if kind := registry.StateKindOf(state); kind != 0 {
+						switch {
+						case kind&registry.StateKindFire != 0:
+							blocks.fire = true
+						case kind&(registry.StateKindWater|registry.StateKindWaterlogged) != 0:
+							waterSeen = true
+						case kind&registry.StateKindLava != 0:
+							blocks.lava = true
+						case kind&registry.StateKindCactus != 0:
+							blocks.cactus = true
+						case kind&registry.StateKindPowderSnow != 0:
+							blocks.powderSnow = true
+							blocks.powderSnowBlocks++
+						}
 					}
-					if isSweetBerryBushState(buf[i]) {
+					if isSweetBerryBushState(state) {
 						blocks.sweetBerry = true
-						if age, ok := registry.BlockStateAge(buf[i]); ok && age > blocks.sweetBerryAge {
+						if age, ok := registry.BlockStateAge(state); ok && age > blocks.sweetBerryAge {
 							blocks.sweetBerryAge = age
 						}
 					}
@@ -566,5 +575,5 @@ func environmentInBox(w *world.World, box world.Box) environmentBlocks {
 
 // headInWater 报告玩家眼睛位置浸水（原版溺水判定按眼睛；任意等级的水）。
 func headInWater(w *world.World, x, y, z float64) bool {
-	return fluidKindAt(w, x, y+1.5, z) == waterBlockName
+	return isWaterState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+1.5)), int(math.Floor(z))))
 }

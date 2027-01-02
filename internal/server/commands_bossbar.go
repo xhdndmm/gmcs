@@ -8,8 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
-	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,7 +20,18 @@ import (
 // customBossBar 是 /bossbar 创建的服务端 Boss 条。字段由 Server.customBossMu
 // 保护；players 为 nil 表示没有玩家可见。titleNBT/players 在更新时整体替换，
 // 因此快照可以在锁外安全读取旧值。
-const maxBossBarTitleBytes = 4096
+const (
+	maxBossBarTitleBytes = 4096
+	r1710MaxCustomBars   = 256
+	r1710MaxBossBarIDLen = 128
+)
+
+var (
+	r1710BossBarIDLenMsg    = "Boss 条 ID 长度不能超过 " + strconv.Itoa(r1710MaxBossBarIDLen) + " 字节"
+	r1710BossBarCompLongMsg = "Boss 条名称组件过长（最多 " + strconv.Itoa(maxBossBarTitleBytes) + " 字节）"
+	r1710BossBarNameLongMsg = "Boss 条名称过长（最多 " + strconv.Itoa(maxBossBarTitleBytes) + " 字节）"
+	r1710BossBarMaxCountMsg = "自定义 Boss 条数量已达上限（" + strconv.Itoa(r1710MaxCustomBars) + "）"
+)
 
 type customBossBar struct {
 	id       string
@@ -56,11 +66,11 @@ func newBossBarUUID() [16]byte {
 }
 
 func normalizeBossBarID(id string) string {
-	id = strings.ToLower(strings.TrimSpace(id))
+	id = toLowerIfNeeded(r1710TrimSpaceASCII(id))
 	if id == "" {
 		return ""
 	}
-	if !strings.Contains(id, ":") {
+	if strings.IndexByte(id, ':') < 0 {
 		id = "minecraft:" + id
 	}
 	return id
@@ -107,7 +117,7 @@ func (s *Server) handleBossBarCommand(player *session, source commandSource, arg
 		player.tryWrite(protocol.EncodeSystemChat("用法：/bossbar add|remove|list|get|set ..."))
 		return
 	}
-	action := strings.ToLower(spans[0].text)
+	action := toLowerIfNeeded(spans[0].text)
 	switch action {
 	case "add":
 		s.bossBarAdd(player, argument, spans)
@@ -134,17 +144,13 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 		player.tryWrite(protocol.EncodeSystemChat("Boss 条 id 不能为空"))
 		return
 	}
-	const (
-		maxCustomBossBars = 256
-		maxBossBarIDLen   = 128
-	)
-	if len(id) > maxBossBarIDLen {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条 ID 长度不能超过 %d 字节", maxBossBarIDLen)))
+	if len(id) > r1710MaxBossBarIDLen {
+		player.tryWrite(protocol.EncodeSystemChat(r1710BossBarIDLenMsg))
 		return
 	}
 	nameJSON := bossBarComponentArgument(argument, spans, 1)
 	if len(nameJSON) > maxBossBarTitleBytes {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称组件过长（最多 %d 字节）", maxBossBarTitleBytes)))
+		player.tryWrite(protocol.EncodeSystemChat(r1710BossBarCompLongMsg))
 		return
 	}
 	titleNBT, err := encodeBossBarTitle(nameJSON)
@@ -153,7 +159,7 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 		return
 	}
 	if len(titleNBT) > maxBossBarTitleBytes {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称过长（最多 %d 字节）", maxBossBarTitleBytes)))
+		player.tryWrite(protocol.EncodeSystemChat(r1710BossBarNameLongMsg))
 		return
 	}
 	s.customBossMu.Lock()
@@ -162,9 +168,9 @@ func (s *Server) bossBarAdd(player *session, argument string, spans []commandTok
 		player.tryWrite(protocol.EncodeSystemChat("Boss 条已存在：" + id))
 		return
 	}
-	if len(s.customBossBars) >= maxCustomBossBars {
+	if len(s.customBossBars) >= r1710MaxCustomBars {
 		s.customBossMu.Unlock()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("自定义 Boss 条数量已达上限（%d）", maxCustomBossBars)))
+		player.tryWrite(protocol.EncodeSystemChat(r1710BossBarMaxCountMsg))
 		return
 	}
 	if s.customBossBars == nil {
@@ -209,11 +215,11 @@ func (s *Server) bossBarList(player *session) {
 		ids = append(ids, id)
 	}
 	s.customBossMu.Unlock()
-	sort.Strings(ids)
 	if len(ids) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat("当前没有 Boss 条"))
 		return
 	}
+	slices.Sort(ids)
 	player.tryWrite(protocol.EncodeSystemChat("Boss 条：" + strings.Join(ids, ", ")))
 }
 
@@ -223,7 +229,7 @@ func (s *Server) bossBarGet(player *session, argument string, spans []commandTok
 		return
 	}
 	id := normalizeBossBarID(spans[1].text)
-	field := strings.ToLower(spans[2].text)
+	field := toLowerIfNeeded(spans[2].text)
 	s.customBossMu.Lock()
 	bar, ok := s.customBossBars[id]
 	if !ok {
@@ -232,25 +238,41 @@ func (s *Server) bossBarGet(player *session, argument string, spans []commandTok
 		return
 	}
 	value, maximum, visible := bar.value, bar.max, bar.visible
-	players := make([]string, 0, len(bar.players))
-	for _, name := range bar.players {
-		players = append(players, name)
+	var players []string
+	if field == "players" && len(bar.players) > 0 {
+		players = make([]string, 0, len(bar.players))
+		for _, name := range bar.players {
+			players = append(players, name)
+		}
 	}
 	s.customBossMu.Unlock()
-	sort.Strings(players)
+	var buf [192]byte
 	switch field {
 	case "value":
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条 %s 的值为 %d", id, value)))
+		b := append(buf[:0], "Boss 条 "...)
+		b = append(b, id...)
+		b = append(b, " 的值为 "...)
+		b = strconv.AppendInt(b, int64(value), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "max":
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条 %s 的最大值为 %d", id, maximum)))
+		b := append(buf[:0], "Boss 条 "...)
+		b = append(b, id...)
+		b = append(b, " 的最大值为 "...)
+		b = strconv.AppendInt(b, int64(maximum), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	case "players":
 		if len(players) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("Boss 条 " + id + " 没有玩家"))
 		} else {
+			slices.Sort(players)
 			player.tryWrite(protocol.EncodeSystemChat("Boss 条 " + id + " 的玩家：" + strings.Join(players, ", ")))
 		}
 	case "visible":
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条 %s 可见性：%t", id, visible)))
+		b := append(buf[:0], "Boss 条 "...)
+		b = append(b, id...)
+		b = append(b, " 可见性："...)
+		b = strconv.AppendBool(b, visible)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	default:
 		player.tryWrite(protocol.EncodeSystemChat("未知查询字段：" + field))
 	}
@@ -262,14 +284,14 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 		return
 	}
 	id := normalizeBossBarID(spans[1].text)
-	field := strings.ToLower(spans[2].text)
-	value := strings.TrimSpace(argument[spans[3].start:])
+	field := toLowerIfNeeded(spans[2].text)
+	value := r1710TrimSpaceASCII(argument[spans[3].start:])
 	switch field {
 	case "name":
 		// 名称组件可能包含空格；从 name 字面量之后取原始子串。
 		value = bossBarComponentArgument(argument, spans, 2)
 	case "players":
-		value = strings.TrimSpace(argument[spans[2].end:])
+		value = r1710TrimSpaceASCII(argument[spans[2].end:])
 	}
 	if value == "" {
 		player.tryWrite(protocol.EncodeSystemChat("缺少 " + field + " 的值"))
@@ -288,7 +310,7 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 	case "name":
 		if len(value) > maxBossBarTitleBytes {
 			s.customBossMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称组件过长（最多 %d 字节）", maxBossBarTitleBytes)))
+			player.tryWrite(protocol.EncodeSystemChat(r1710BossBarCompLongMsg))
 			return
 		}
 		titleNBT, err := encodeBossBarTitle(value)
@@ -299,7 +321,7 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 		}
 		if len(titleNBT) > maxBossBarTitleBytes {
 			s.customBossMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("Boss 条名称过长（最多 %d 字节）", maxBossBarTitleBytes)))
+			player.tryWrite(protocol.EncodeSystemChat(r1710BossBarNameLongMsg))
 			return
 		}
 		bar.titleNBT = titleNBT
@@ -331,7 +353,8 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 			return
 		}
 		bar.value = int32(number)
-		message = fmt.Sprintf("已更新值为 %d", bar.value)
+		var buf [48]byte
+		message = string(strconv.AppendInt(append(buf[:0], "已更新值为 "...), number, 10))
 	case "max":
 		number, err := strconv.ParseInt(value, 10, 32)
 		if err != nil || number < 1 {
@@ -340,7 +363,8 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 			return
 		}
 		bar.max = int32(number)
-		message = fmt.Sprintf("已更新最大值为 %d", bar.max)
+		var buf [48]byte
+		message = string(strconv.AppendInt(append(buf[:0], "已更新最大值为 "...), number, 10))
 	case "visible":
 		visible, ok := parseBool(value)
 		if !ok {
@@ -349,7 +373,11 @@ func (s *Server) bossBarSet(player *session, source commandSource, argument stri
 			return
 		}
 		bar.visible = visible
-		message = fmt.Sprintf("已设置可见性：%t", visible)
+		if visible {
+			message = "已设置可见性：true"
+		} else {
+			message = "已设置可见性：false"
+		}
 	case "players":
 		// 目标解析需要读在线玩家，放在锁外会破坏 bar 状态一致性；
 		// 先解析再重新加锁更清晰。这里只解析选择器语法。
@@ -395,7 +423,7 @@ func bossBarComponentArgument(argument string, spans []commandTokenSpan, index i
 	if index >= len(spans) {
 		return ""
 	}
-	raw := strings.TrimSpace(argument[spans[index].end:])
+	raw := r1710TrimSpaceASCII(argument[spans[index].end:])
 	if raw == "" {
 		return ""
 	}
@@ -415,19 +443,24 @@ func encodeBossBarTitle(raw string) ([]byte, error) {
 	if err == nil {
 		return title, nil
 	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" || strings.HasPrefix(raw, "{") || strings.HasPrefix(raw, "[") {
+	raw = r1710TrimSpaceASCII(raw)
+	if raw == "" || raw[0] == '{' || raw[0] == '[' {
 		return nil, err
 	}
-	quoted, marshalErr := json.Marshal(map[string]string{"text": raw})
+	quoted, marshalErr := json.Marshal(raw)
 	if marshalErr != nil {
 		return nil, err
 	}
-	return encodeTellrawComponent(string(quoted))
+	var buf strings.Builder
+	buf.Grow(len(`{"text":`) + len(quoted) + 1)
+	buf.WriteString(`{"text":`)
+	buf.Write(quoted)
+	buf.WriteByte('}')
+	return encodeTellrawComponent(buf.String())
 }
 
 func parseBool(value string) (bool, bool) {
-	switch strings.ToLower(value) {
+	switch toLowerIfNeeded(value) {
 	case "true":
 		return true, true
 	case "false":
@@ -438,7 +471,7 @@ func parseBool(value string) (bool, bool) {
 }
 
 func parseBossBarColor(value string) (int32, bool) {
-	switch strings.ToLower(value) {
+	switch toLowerIfNeeded(value) {
 	case "pink":
 		return protocol.BossBarColorPink, true
 	case "blue":
@@ -459,7 +492,7 @@ func parseBossBarColor(value string) (int32, bool) {
 }
 
 func parseBossBarOverlay(value string) (int32, bool) {
-	switch strings.ToLower(value) {
+	switch toLowerIfNeeded(value) {
 	case "progress":
 		return protocol.BossBarOverlayProgress, true
 	case "notched_6":

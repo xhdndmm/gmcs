@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -159,13 +160,95 @@ func woolItemNameForColor(color uint8) string {
 	return woolItemNames[color]
 }
 
+const (
+	r1706BiomeWarmFarm     uint8 = 1 << 0
+	r1706BiomeColdFarm     uint8 = 1 << 1
+	r1706BiomeWhiteRabbits uint8 = 1 << 2
+	r1706BiomeGoldRabbits  uint8 = 1 << 3
+)
+
+type r1706BiomeVariantInfo struct {
+	flags       uint8
+	farmVariant uint8
+	wolfVariant uint8
+}
+
+var (
+	r1706BiomeVariantOnce  sync.Once
+	r1706BiomeVariantTable []r1706BiomeVariantInfo
+)
+
+func r1706InitBiomeVariantTable() {
+	r1706BiomeVariantOnce.Do(func() {
+		names := registry.SyncEntryNames("minecraft:worldgen/biome")
+		table := make([]r1706BiomeVariantInfo, len(names))
+		for i, name := range names {
+			id := int32(i)
+			info := r1706BiomeVariantInfo{
+				farmVariant: cowVariantTemperate,
+				wolfVariant: wolfVariantPale,
+			}
+			if registry.WorldgenBiomeInTag("minecraft:spawns_warm_variant_farm_animals", id) {
+				info.flags |= r1706BiomeWarmFarm
+			}
+			if registry.WorldgenBiomeInTag("minecraft:spawns_cold_variant_farm_animals", id) {
+				info.flags |= r1706BiomeColdFarm
+				info.farmVariant = cowVariantCold
+			} else if info.flags&r1706BiomeWarmFarm != 0 {
+				info.farmVariant = cowVariantWarm
+			}
+			if registry.WorldgenBiomeInTag("minecraft:spawns_white_rabbits", id) {
+				info.flags |= r1706BiomeWhiteRabbits
+			}
+			if registry.WorldgenBiomeInTag("minecraft:spawns_gold_rabbits", id) {
+				info.flags |= r1706BiomeGoldRabbits
+			}
+			switch {
+			case name == "minecraft:snowy_taiga":
+				info.wolfVariant = wolfVariantAshen
+			case name == "minecraft:old_growth_pine_taiga":
+				info.wolfVariant = wolfVariantBlack
+			case name == "minecraft:old_growth_spruce_taiga":
+				info.wolfVariant = wolfVariantChestnut
+			case registry.WorldgenBiomeInTag("minecraft:is_jungle", id):
+				info.wolfVariant = wolfVariantRusty
+			case name == "minecraft:grove":
+				info.wolfVariant = wolfVariantSnowy
+			case registry.WorldgenBiomeInTag("minecraft:is_savanna", id):
+				info.wolfVariant = wolfVariantSpotted
+			case registry.WorldgenBiomeInTag("minecraft:is_badlands", id):
+				info.wolfVariant = wolfVariantStriped
+			case name == "minecraft:forest":
+				info.wolfVariant = wolfVariantWoods
+			}
+			table[i] = info
+		}
+		r1706BiomeVariantTable = table
+	})
+}
+
+func r1706BiomeVariantAtID(biomeID int32, ok bool) (r1706BiomeVariantInfo, bool) {
+	if !ok || biomeID < 0 {
+		return r1706BiomeVariantInfo{farmVariant: cowVariantTemperate, wolfVariant: wolfVariantPale}, false
+	}
+	r1706InitBiomeVariantTable()
+	if int(biomeID) >= len(r1706BiomeVariantTable) {
+		return r1706BiomeVariantInfo{farmVariant: cowVariantTemperate, wolfVariant: wolfVariantPale}, false
+	}
+	return r1706BiomeVariantTable[biomeID], true
+}
+
 // sheepSpawnColorAt 复刻 1.21.11 Sheep.getRandomSheepColor：按群系
 // （温暖/寒冷农场动物标签）选择权重表；每个群的最后一个条目是
 // “主色 499/500 或粉色的 1/500”，外层权重 82。
 func (s *Server) sheepSpawnColorAt(dim world.Dimension, x, z float64) uint8 {
+	if s == nil {
+		return sheepColorWhite
+	}
 	biomeID, ok := s.biomeAtForVariant(dim, x, z)
-	warm := ok && registry.WorldgenBiomeInTag("minecraft:spawns_warm_variant_farm_animals", biomeID)
-	cold := ok && registry.WorldgenBiomeInTag("minecraft:spawns_cold_variant_farm_animals", biomeID)
+	info, valid := r1706BiomeVariantAtID(biomeID, ok)
+	warm := valid && info.flags&r1706BiomeWarmFarm != 0
+	cold := valid && info.flags&r1706BiomeColdFarm != 0
 	roll := s.nextInt(100)
 	var primary uint8
 	switch {
@@ -252,6 +335,9 @@ func dyeMixResult(a, b uint8) (uint8, bool) {
 // DyeColor.getMixedColor：先查询染料混合配方（命中直接返回、不消耗随机数）；
 // 没有配方时回退为 50% 随机取双亲之一（同色时随机结果仍是自身，仍消耗一次）。
 func (s *Server) sheepOffspringColor(mother, father *mob) uint8 {
+	if s == nil || mother == nil || father == nil {
+		return sheepColorWhite
+	}
 	a, b := mother.SheepColor, father.SheepColor
 	if mixed, ok := dyeMixResult(a, b); ok {
 		return mixed
@@ -288,64 +374,37 @@ func (s *Server) biomeAtForVariant(dim world.Dimension, x, z float64) (int32, bo
 // 其余（含未知群系）→ temperate(1)。三种农场动物共用同一标签。
 func (s *Server) farmAnimalVariantAt(dim world.Dimension, x, z float64) uint8 {
 	biomeID, ok := s.biomeAtForVariant(dim, x, z)
-	if !ok {
-		return cowVariantTemperate
-	}
-	switch {
-	case registry.WorldgenBiomeInTag("minecraft:spawns_cold_variant_farm_animals", biomeID):
-		return cowVariantCold
-	case registry.WorldgenBiomeInTag("minecraft:spawns_warm_variant_farm_animals", biomeID):
-		return cowVariantWarm
-	default:
-		return cowVariantTemperate
-	}
+	info, _ := r1706BiomeVariantAtID(biomeID, ok)
+	return info.farmVariant
 }
 
 // wolfVariantAt 按原版 wolf_variant 的群系生成条件选择变体；未命中时
 // 回退 pale（3，经典外观）。
 func (s *Server) wolfVariantAt(dim world.Dimension, x, z float64) uint8 {
 	biomeID, ok := s.biomeAtForVariant(dim, x, z)
-	if !ok {
-		return wolfVariantPale
-	}
-	name, _ := biomeNameByID(biomeID)
-	switch {
-	case name == "minecraft:snowy_taiga":
-		return wolfVariantAshen
-	case name == "minecraft:old_growth_pine_taiga":
-		return wolfVariantBlack
-	case name == "minecraft:old_growth_spruce_taiga":
-		return wolfVariantChestnut
-	case registry.WorldgenBiomeInTag("minecraft:is_jungle", biomeID):
-		return wolfVariantRusty
-	case name == "minecraft:grove":
-		return wolfVariantSnowy
-	case registry.WorldgenBiomeInTag("minecraft:is_savanna", biomeID):
-		return wolfVariantSpotted
-	case registry.WorldgenBiomeInTag("minecraft:is_badlands", biomeID):
-		return wolfVariantStriped
-	case name == "minecraft:forest":
-		return wolfVariantWoods
-	default:
-		return wolfVariantPale
-	}
+	info, _ := r1706BiomeVariantAtID(biomeID, ok)
+	return info.wolfVariant
 }
 
 // rabbitVariantAt 复刻 Rabbit.getRandomRabbitVariant：白兔群系 80% 白 /
 // 20% 白斑，金兔群系固定金，其余 50% 棕 / 40% 盐 / 10% 黑。
 func (s *Server) rabbitVariantAt(dim world.Dimension, x, z float64) uint8 {
+	if s == nil {
+		return rabbitVariantBrown
+	}
 	roll := s.nextInt(100)
 	biomeID, ok := s.biomeAtForVariant(dim, x, z)
-	if !ok {
+	info, valid := r1706BiomeVariantAtID(biomeID, ok)
+	if !valid {
 		return rabbitDefaultVariantFromRoll(roll)
 	}
-	if registry.WorldgenBiomeInTag("minecraft:spawns_white_rabbits", biomeID) {
+	if info.flags&r1706BiomeWhiteRabbits != 0 {
 		if roll < 80 {
 			return rabbitVariantWhite
 		}
 		return rabbitVariantWhiteSplotched
 	}
-	if registry.WorldgenBiomeInTag("minecraft:spawns_gold_rabbits", biomeID) {
+	if info.flags&r1706BiomeGoldRabbits != 0 {
 		return rabbitVariantGold
 	}
 	return rabbitDefaultVariantFromRoll(roll)
@@ -365,9 +424,16 @@ func rabbitDefaultVariantFromRoll(roll int) uint8 {
 // moonBrightness 复刻原版 DimensionType.moonPhase 的亮度表：按世界天数
 // 取 8 个相位，满月（相位 0）亮度 1.0。
 func (s *Server) moonBrightness() float32 {
+	if s == nil {
+		return 0
+	}
 	age := s.worldAge.Load()
 	if age < 0 {
-		age = -age
+		if age == math.MinInt64 {
+			age = 0
+		} else {
+			age = -age
+		}
 	}
 	return moonBrightnessTable[(age/worldDayLength)%int64(len(moonBrightnessTable))]
 }
@@ -377,6 +443,9 @@ func (s *Server) moonBrightness() float32 {
 //   - 月亮亮度 >= 0.9（满月）→ all_black；
 //   - 其余在 10 个默认猫变体中均匀随机。
 func (s *Server) catSpawnVariantAt(dim world.Dimension, x, z float64) uint8 {
+	if s == nil {
+		return catVariantAllBlack
+	}
 	if dim == world.DimensionOverworld {
 		if w := s.worldFor(dim); w != nil &&
 			w.StructureContainsAt("minecraft:swamp_hut", int(math.Floor(x)), int(math.Floor(z))) {

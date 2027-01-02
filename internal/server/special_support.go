@@ -29,8 +29,9 @@ import (
 // 方块（火把/梯子/甘蔗等）的即时移除语义，在方块更新后检查相邻链。
 
 const (
-	bigDripleafStemBlockName = "minecraft:big_dripleaf_stem"
-	bigDripleafPlaceableTag  = "minecraft:big_dripleaf_placeable"
+	bigDripleafStemBlockName  = "minecraft:big_dripleaf_stem"
+	bigDripleafPlaceableTag   = "minecraft:big_dripleaf_placeable"
+	maxSpecialSupportChainLen = 256
 )
 
 var specialSupportRanges = sync.OnceValue(func() struct {
@@ -95,6 +96,12 @@ func bigDripleafNameOfState(state uint16) (string, bool) {
 
 // updateSpecialSupportAround 在任意方块变更后检查洞穴藤蔓与大滴水叶的支撑。
 func (s *Server) updateSpecialSupportAround(dim world.Dimension, x, y, z int) {
+	if s == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return
@@ -150,6 +157,12 @@ func sturdyBottomFace(state uint16) bool {
 // caveVinesCanSurvive 对应 GrowingPlantBlock.canSurvive（edj）：上方方块必须
 // 是同族洞穴藤蔓或具有完整底面支撑。
 func caveVinesCanSurvive(w *world.World, x, y, z int) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return false
+	}
 	above := w.BlockAtNoLoad(x, y+1, z)
 	if above == world.AirBlock {
 		return false
@@ -163,6 +176,12 @@ func caveVinesCanSurvive(w *world.World, x, y, z int) bool {
 // removeUnsupportedBlock 移除失去支撑的方块、结算掉落并广播更新。
 // 沿用 dropUnsupportedAttachedBlocks 的约定：含水方块失去支撑时保留水源。
 func (s *Server) removeUnsupportedBlock(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	next := uint16(world.AirBlock)
 	if registry.IsWaterloggedState(state) {
 		if water, ok := registry.BlockStateIDs[waterBlockName]; ok {
@@ -181,7 +200,16 @@ func (s *Server) removeUnsupportedBlock(w *world.World, dim world.Dimension, x, 
 // 即移除并继续检查下一段；一旦某段仍受支撑，更下方（以上方藤蔓为支撑）都
 // 不会受影响。
 func (s *Server) updateCaveVinesBelow(w *world.World, dim world.Dimension, x, startY, z int) {
-	for y := startY; y >= world.WorldMinY; y-- {
+	if s == nil || w == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(startY); !ok {
+		return
+	}
+	for steps, y := 0, startY; y >= world.WorldMinY && steps < maxSpecialSupportChainLen; steps, y = steps+1, y-1 {
+		if _, ok := world.SectionIndex(y); !ok {
+			return
+		}
 		state := w.BlockAtNoLoad(x, y, z)
 		if !isCaveVinesState(state) {
 			return
@@ -198,6 +226,12 @@ func (s *Server) updateCaveVinesBelow(w *world.World, dim world.Dimension, x, st
 // bigDripleafCanSurvive 对应 BigDripleafBlock/BigDripleafStemBlock 的
 // canSurvive（dzn/dzo）。
 func bigDripleafCanSurvive(w *world.World, x, y, z int, name string) bool {
+	if w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y - 1); !ok {
+		return false
+	}
 	below := w.BlockAtNoLoad(x, y-1, z)
 	if below == world.AirBlock {
 		return false
@@ -213,6 +247,9 @@ func bigDripleafCanSurvive(w *world.World, x, y, z int, name string) bool {
 		!registry.BlockTagContains(bigDripleafPlaceableTag, below) {
 		return false
 	}
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return false
+	}
 	above := w.BlockAtNoLoad(x, y+1, z)
 	aboveName, ok := bigDripleafNameOfState(above)
 	return ok && (aboveName == bigDripleafStemBlockName || aboveName == bigDripleafBlockName)
@@ -221,6 +258,9 @@ func bigDripleafCanSurvive(w *world.World, x, y, z int, name string) bool {
 // updateBigDripleafChain 从 (x, seedY, z) 找出同列连续的大滴水叶/茎链，
 // 反复移除不满足 canSurvive 的方块直到稳定（上下任一端移除都可能使整列失效）。
 func (s *Server) updateBigDripleafChain(w *world.World, dim world.Dimension, x, seedY, z int) {
+	if s == nil || w == nil {
+		return
+	}
 	nameOf := func(y int) (string, uint16, bool) {
 		if _, ok := world.SectionIndex(y); !ok {
 			return "", 0, false
@@ -236,13 +276,13 @@ func (s *Server) updateBigDripleafChain(w *world.World, dim world.Dimension, x, 
 		return
 	}
 	lo, hi := seedY, seedY
-	for y := seedY - 1; y >= world.WorldMinY; y-- {
+	for y := seedY - 1; y >= world.WorldMinY && hi-lo < maxSpecialSupportChainLen; y-- {
 		if _, _, ok := nameOf(y); !ok {
 			break
 		}
 		lo = y
 	}
-	for y := seedY + 1; y < world.WorldMinY+world.WorldHeight; y++ {
+	for y := seedY + 1; y < world.WorldMinY+world.WorldHeight && hi-lo < maxSpecialSupportChainLen; y++ {
 		if _, _, ok := nameOf(y); !ok {
 			break
 		}

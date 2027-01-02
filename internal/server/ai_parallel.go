@@ -9,6 +9,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gmcs/internal/registry"
@@ -238,9 +239,20 @@ func (ps *aiPathScratch) ensureClosures() {
 		feetBlock := ps.feetBlock
 		flags := ps.flags
 		flagsLen := len(flags)
+		lowY := feetBlock - 3
+		highY := feetBlock + 2
+		var colBuf [6]uint16
+		n := ps.reader.loadedColumn(x, lowY, highY, z, colBuf[:])
+		if n == 0 {
+			return false
+		}
 		doorStart := feetBlock + 2
 		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
-			state := ps.reader.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
@@ -250,7 +262,11 @@ func (ps *aiPathScratch) ensureClosures() {
 			}
 			half, _ := doorHalfOf(name, state)
 			if half == 1 {
-				state = ps.reader.blockAt(x, y-1, z)
+				bidx := y - 1 - lowY
+				if bidx < 0 || bidx >= n {
+					break
+				}
+				state = colBuf[bidx]
 				name, ok = s.blockNameOf(state)
 				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
@@ -260,7 +276,11 @@ func (ps *aiPathScratch) ensureClosures() {
 		}
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
-			state := ps.reader.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}
@@ -426,7 +446,7 @@ type aiBatchJob struct {
 // 并行执行；所有状态写入均为每生物独占的 results[i]，无数据竞争。
 type aiWorkerPool struct {
 	mu            sync.Mutex
-	maxWorkers    int // <=0 表示使用默认 clamp(GOMAXPROCS, 1, maxAIParallelWorkers)
+	maxWorkers    atomic.Int64 // <=0 表示使用默认 clamp(GOMAXPROCS, 1, maxAIParallelWorkers)
 	running       int
 	closed        bool
 	active        bool
@@ -440,9 +460,7 @@ type aiWorkerPool struct {
 
 // workerCount 返回当前工作池允许使用的总并发度（含调用线程）。
 func (p *aiWorkerPool) workerCount() int {
-	p.mu.Lock()
-	configured := p.maxWorkers
-	p.mu.Unlock()
+	configured := int(p.maxWorkers.Load())
 	if configured > 0 {
 		if configured > maxAIParallelWorkers {
 			return maxAIParallelWorkers
@@ -461,9 +479,7 @@ func (p *aiWorkerPool) workerCount() int {
 
 // setMaxWorkers 仅用于测试控制并发度（例如单线程 vs 多线程等价性对照）。
 func (p *aiWorkerPool) setMaxWorkers(n int) {
-	p.mu.Lock()
-	p.maxWorkers = n
-	p.mu.Unlock()
+	p.maxWorkers.Store(int64(n))
 }
 
 // run 把 job 中的 batch 按分区在工作池与调用线程间并行执行，等待全部完成。
@@ -512,17 +528,21 @@ func (p *aiWorkerPool) run(job aiBatchJob) {
 
 	dispatched := 0
 	for part := 1; part < numParts; part++ {
-		start := part * chunkSize
-		if start >= n {
+		if part*chunkSize >= n {
 			break
 		}
-		end := start + chunkSize
-		if end > n {
-			end = n
-		}
-		p.wg.Add(1)
-		p.tasks <- aiPartitionRange{start: start, end: end}
 		dispatched++
+	}
+	if dispatched > 0 {
+		p.wg.Add(dispatched)
+		for part := 1; part <= dispatched; part++ {
+			start := part * chunkSize
+			end := start + chunkSize
+			if end > n {
+				end = n
+			}
+			p.tasks <- aiPartitionRange{start: start, end: end}
+		}
 	}
 	p.mu.Unlock()
 
@@ -738,7 +758,11 @@ func environmentAndCauldronsWithReader(r *aiChunkReader, box world.Box, mx, my, 
 					standSeen = true
 				}
 				for i := 0; i < n; i++ {
-					kind := registry.StateKindOf(buf[i])
+					state := buf[i]
+					if state == world.AirBlock {
+						continue
+					}
+					kind := registry.StateKindOf(state)
 					switch {
 					case kind&registry.StateKindFire != 0:
 						blocks.fire = true
@@ -754,9 +778,9 @@ func environmentAndCauldronsWithReader(r *aiChunkReader, box world.Box, mx, my, 
 						blocks.powderSnow = true
 						blocks.powderSnowBlocks++
 					}
-					if isSweetBerryBushState(buf[i]) {
+					if isSweetBerryBushState(state) {
 						blocks.sweetBerry = true
-						if age, ok := registry.BlockStateAge(buf[i]); ok && age > blocks.sweetBerryAge {
+						if age, ok := registry.BlockStateAge(state); ok && age > blocks.sweetBerryAge {
 							blocks.sweetBerryAge = age
 						}
 					}
@@ -882,17 +906,22 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 	followRangeSmaller := effectiveFollowRange < stats.followRange
 	isTamedWolf := m.Kind == mobWolf && m.Tamed
 	isUnangryPiglin := m.Kind == mobPiglin && !m.Angry
-	hasHurtBy := m.HurtByName != ""
-	hasTarget := m.TargetName != ""
+	mX, mY, mZ := m.X, m.Y, m.Z
+	hasOwner := m.Tamed && m.Owner != ""
+	mOwner := m.Owner
+	mHurtByName := m.HurtByName
+	mTargetName := m.TargetName
+	hasHurtBy := mHurtByName != ""
+	hasTarget := mTargetName != ""
 	var worldAge int64
 	if isTamedWolf {
 		worldAge = s.worldAge.Load()
 	}
 	for i := range targets {
 		target := &targets[i]
-		dx := target.x - m.X
-		dy := target.y - m.Y
-		dz := target.z - m.Z
+		dx := target.x - mX
+		dy := target.y - mY
+		dz := target.z - mZ
 		horizontalDistanceSq := dx*dx + dz*dz
 		distanceSq := horizontalDistanceSq + dy*dy
 		if horizontalDistanceSq < senses.playerDistanceSq {
@@ -902,7 +931,7 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 		if distanceSq < senses.nearestPlayerDistanceSq {
 			senses.nearestPlayerDistanceSq = distanceSq
 		}
-		if m.Tamed && m.Owner != "" && target.player.name == m.Owner {
+		if hasOwner && target.player.name == mOwner {
 			senses.ownerPlayer = target.player
 		}
 		// 驯服狼的主人的最近攻击者（玩家）优先级高于普通索敌。
@@ -918,13 +947,13 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 				senses.ownerTargetDistanceSq = horizontalDistanceSq
 			}
 		}
-		if hasHurtBy && target.player.name == m.HurtByName && target.attackable &&
+		if hasHurtBy && target.player.name == mHurtByName && target.attackable &&
 			!(horizontalDistanceSq > 4 && target.invisible) {
 			senses.attackerPlayer = target.player
 			senses.attackerDistanceSq = horizontalDistanceSq
 			senses.attackerIdx = i
 		}
-		if hasTarget && target.player.name == m.TargetName && target.attackable &&
+		if hasTarget && target.player.name == mTargetName && target.attackable &&
 			!(horizontalDistanceSq > 4 && target.invisible) {
 			senses.retained = target.player
 			senses.retainedDistanceSq = horizontalDistanceSq
@@ -936,7 +965,7 @@ func computeMobSensesWithReader(s *Server, r *aiChunkReader, m *mob, stats mobSt
 			!(horizontalDistanceSq > 4 && target.invisible) &&
 			!(followRangeSmaller && horizontalDistanceSq > followRangeSq) {
 			if horizontalDistanceSq <= followRangeSq &&
-				!aiTargetSightSegmentClearWithReader(r, m.X, m.Y+mobEyeHeight, m.Z, target.x, target.y+mobEyeHeight, target.z) {
+				!aiTargetSightSegmentClearWithReader(r, mX, mY+mobEyeHeight, mZ, target.x, target.y+mobEyeHeight, target.z) {
 				continue
 			}
 			senses.nearestDistanceSq = horizontalDistanceSq
@@ -1169,9 +1198,20 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 	flags := getAIStateFlags()
 	flagsLen := len(flags)
 	return func(x, z int) bool {
+		lowY := feetBlock - 3
+		highY := feetBlock + 2
+		var colBuf [6]uint16
+		n := r.loadedColumn(x, lowY, highY, z, colBuf[:])
+		if n == 0 {
+			return false
+		}
 		doorStart := feetBlock + 2
 		for y := doorStart; y >= doorStart-4 && y >= world.WorldMinY; y-- {
-			state := r.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 				continue
 			}
@@ -1181,7 +1221,11 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 			}
 			half, _ := doorHalfOf(name, state)
 			if half == 1 {
-				state = r.blockAt(x, y-1, z)
+				bidx := y - 1 - lowY
+				if bidx < 0 || bidx >= n {
+					break
+				}
+				state = colBuf[bidx]
 				name, ok = s.blockNameOf(state)
 				if !ok || int(state) >= flagsLen || flags[state]&aiStateFlagDoor == 0 {
 					break
@@ -1191,7 +1235,11 @@ func (s *Server) aiPathOpenableGrid(r *aiChunkReader, m *mob) world.PathOpenable
 		}
 		gateStart := feetBlock + 1
 		for y := gateStart; y >= gateStart-2 && y >= world.WorldMinY; y-- {
-			state := r.blockAt(x, y, z)
+			idx := y - lowY
+			if idx < 0 || idx >= n {
+				continue
+			}
+			state := colBuf[idx]
 			if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagFenceGate == 0 {
 				continue
 			}

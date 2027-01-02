@@ -111,11 +111,13 @@ var biomeClimateByID = func() []biomeClimate {
 	return table
 }()
 
+var r1902BiomeClimateLen = uint16(len(biomeClimateByID))
+
 // HeightAdjustedTemperature 按原版 Biome.getHeightAdjustedTemperature 计算海拔修正温度：
 // Y > 80 时每升高 1 格降温 0.05/40 (0.00125)。
 func HeightAdjustedTemperature(biome uint16, y int) float32 {
 	temp := float32(0.8)
-	if int(biome) < len(biomeClimateByID) {
+	if biome < r1902BiomeClimateLen {
 		temp = biomeClimateByID[biome].temp
 	}
 	if y > precipitationHeightAdjustLimit {
@@ -126,7 +128,7 @@ func HeightAdjustedTemperature(biome uint16, y int) float32 {
 
 // PrecipitationAt 返回群系在基础高度（Y<=80）的降水类型（未知群系按降雨处理）。
 func PrecipitationAt(biome uint16) Precipitation {
-	if int(biome) < len(biomeClimateByID) {
+	if biome < r1902BiomeClimateLen {
 		return biomeClimateByID[biome].precip
 	}
 	return PrecipitationRain
@@ -134,14 +136,16 @@ func PrecipitationAt(biome uint16) Precipitation {
 
 // PrecipitationAtY 按原版 Biome.getPrecipitationAt(BlockPos) 结合高度修正温度返回降水类型。
 func PrecipitationAtY(biome uint16, y int) Precipitation {
-	c := biomeClimate{temp: 0.8, precip: PrecipitationRain}
-	if int(biome) < len(biomeClimateByID) {
-		c = biomeClimateByID[biome]
+	precip := PrecipitationRain
+	temp := float32(0.8)
+	if biome < r1902BiomeClimateLen {
+		c := biomeClimateByID[biome]
+		precip = c.precip
+		temp = c.temp
 	}
-	if c.precip == PrecipitationNone {
+	if precip == PrecipitationNone {
 		return PrecipitationNone
 	}
-	temp := c.temp
 	if y > precipitationHeightAdjustLimit {
 		temp -= float32(y-precipitationHeightAdjustLimit) * 0.05 / 40.0
 	}

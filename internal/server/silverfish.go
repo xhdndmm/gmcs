@@ -14,10 +14,12 @@ import (
 )
 
 var (
-	silverfishInfestedOnce sync.Once
-	silverfishInfestedMin  uint16
-	silverfishInfestedMax  uint16
-	silverfishInfestedHost map[uint16]uint16
+	silverfishInfestedOnce   sync.Once
+	silverfishInfestedMin    uint16
+	silverfishInfestedMax    uint16
+	silverfishInfestedHost   map[uint16]uint16
+	r1806InfestedHostDense   []uint16
+	r1806InfestedDenseOffset uint16
 )
 
 func initSilverfishInfestedCache() {
@@ -61,6 +63,15 @@ func initSilverfishInfestedCache() {
 			silverfishInfestedMin = minState
 			silverfishInfestedMax = maxState
 			silverfishInfestedHost = m
+			span := int(maxState-minState) + 1
+			if span > 0 && span <= 4096 {
+				dense := make([]uint16, span)
+				for st, host := range m {
+					dense[st-minState] = host + 1
+				}
+				r1806InfestedDenseOffset = minState
+				r1806InfestedHostDense = dense
+			}
 		}
 	})
 }
@@ -72,6 +83,13 @@ func silverfishInfestedHostOf(state uint16) (uint16, bool) {
 	initSilverfishInfestedCache()
 	if state < silverfishInfestedMin || state > silverfishInfestedMax {
 		return 0, false
+	}
+	if dense := r1806InfestedHostDense; dense != nil {
+		v := dense[state-r1806InfestedDenseOffset]
+		if v == 0 {
+			return 0, false
+		}
+		return v - 1, true
 	}
 	host, ok := silverfishInfestedHost[state]
 	return host, ok
@@ -90,6 +108,7 @@ func (s *Server) silverfishCanHide(w *world.World, m *mob) bool {
 		return false
 	}
 	minS, maxS := silverfishInfestedMin, silverfishInfestedMax
+	dense := r1806InfestedHostDense
 	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	for dy := -5; dy <= 5; dy++ {
 		if _, ok := world.SectionIndex(y + dy); !ok {
@@ -101,6 +120,12 @@ func (s *Server) silverfishCanHide(w *world.World, m *mob) bool {
 			for dz := -10; dz <= 10; dz++ {
 				state := w.BlockAtNoLoad(bx, by, z+dz)
 				if state == world.AirBlock || state < minS || state > maxS {
+					continue
+				}
+				if dense != nil {
+					if dense[state-minS] != 0 {
+						return true
+					}
 					continue
 				}
 				if _, ok := silverfishInfestedHost[state]; ok {
@@ -213,6 +238,7 @@ func (s *Server) silverfishWakeScan(m *mob, w *world.World, wakes *[]pendingSilv
 		return
 	}
 	minS, maxS := silverfishInfestedMin, silverfishInfestedMax
+	dense := r1806InfestedHostDense
 	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	griefing := s.rules.mobGriefing.Load()
 	for _, dy := range silverfishWakeOrderY {
@@ -227,9 +253,19 @@ func (s *Server) silverfishWakeScan(m *mob, w *world.World, wakes *[]pendingSilv
 				if state == world.AirBlock || state < minS || state > maxS {
 					continue
 				}
-				host, ok := silverfishInfestedHost[state]
-				if !ok {
-					continue
+				var host uint16
+				if dense != nil {
+					v := dense[state-minS]
+					if v == 0 {
+						continue
+					}
+					host = v - 1
+				} else {
+					var ok bool
+					host, ok = silverfishInfestedHost[state]
+					if !ok {
+						continue
+					}
 				}
 				*wakes = append(*wakes, pendingSilverfishWake{
 					dim: m.Dim, x: bx, y: by, z: z + dz,

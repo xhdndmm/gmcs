@@ -45,15 +45,21 @@ func init() {
 }
 
 func allayWorkCanUse(ctx *aiContext) bool {
-	return ctx != nil && ctx.m != nil && ctx.m.AllayTargetID != 0
+	return ctx != nil && ctx.m != nil && !ctx.m.Dead && ctx.m.AllayTargetID != 0
 }
 
 func allayPlayCanUse(ctx *aiContext) bool {
-	return ctx != nil && ctx.m != nil && ctx.m.AllayDancing
+	return ctx != nil && ctx.m != nil && !ctx.m.Dead && ctx.m.AllayDancing
 }
 
 func allayWorkTick(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
+	if !isFiniteFloat32(m.Yaw) {
+		m.Yaw = 0
+	}
 	moved := ctx.s.tickAllayChase(m, &ctx.q.allayPickups, &ctx.q.allayEquipmentPacket)
 	if moved {
 		ctx.moved = true
@@ -78,7 +84,13 @@ func allayWorkTick(ctx *aiContext) {
 }
 
 func allayHoverTick(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
+	if !isFiniteFloat32(m.Yaw) {
+		m.Yaw = 0
+	}
 	m.Yaw += 2
 	if m.HurtCooldown > 0 {
 		m.HurtCooldown--

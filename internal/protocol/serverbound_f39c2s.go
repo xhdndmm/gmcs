@@ -5,7 +5,6 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -80,12 +79,19 @@ var (
 // 布局：VarInt transaction id + Position（打包 int64）。原版服务端把方块
 // 实体 NBT 写进 NBT Query Response（clientbound 0x79）回包。
 func ParseQueryBlockNBT(packet []byte) (transactionID int32, x, y, z int, err error) {
+	if len(packet) == 10 && packet[0] == PlayServerboundPacketIDQueryBlockNBT && packet[1] < 0x80 {
+		x, y, z = UnpackPosition(int64(binary.BigEndian.Uint64(packet[2:10])))
+		return int32(packet[1]), x, y, z, nil
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDQueryBlockNBT {
 		return 0, 0, 0, 0, errInvalidQueryBlockNBT
 	}
 	offset := 1
 	if transactionID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("query block nbt transaction id: %w", err)
+	}
+	if transactionID < 0 {
+		return 0, 0, 0, 0, fmt.Errorf("query block nbt transaction id %d must be non-negative", transactionID)
 	}
 	var position int64
 	if position, offset, err = DecodeInt64(packet, offset); err != nil {
@@ -137,6 +143,13 @@ func ParseConfigurationAcknowledged(packet []byte) error {
 // window id VarInt（原版 ContainerID）与状态布尔。slot/window 的合法性由
 // 具体菜单状态结算，协议层只校验字段完整性和尾部字节。
 func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err error) {
+	if len(packet) == 4 && packet[0] == PlayServerboundPacketIDSetSlotState && packet[1] < 0x80 && packet[2] < 0x80 {
+		b := packet[3]
+		if b <= 1 {
+			return int32(packet[1]), int32(packet[2]), b == 1, nil
+		}
+		return 0, 0, false, fmt.Errorf("set slot state value: invalid bool byte %#x", b)
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDSetSlotState {
 		return 0, 0, false, errInvalidSetSlotState
 	}
@@ -144,8 +157,14 @@ func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err e
 	if slotID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state slot id: %w", err)
 	}
+	if slotID < 0 {
+		return 0, 0, false, fmt.Errorf("set slot state slot id %d must be non-negative", slotID)
+	}
 	if windowID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state window id: %w", err)
+	}
+	if windowID < 0 {
+		return 0, 0, false, fmt.Errorf("set slot state window id %d must be non-negative", windowID)
 	}
 	if state, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, 0, false, fmt.Errorf("set slot state value: %w", err)
@@ -160,6 +179,9 @@ func ParseSetSlotState(packet []byte) (slotID, windowID int32, state bool, err e
 // entity id 两个 VarInt。原版服务端用 NBT Query Response（clientbound 0x79）
 // 回送实体 NBT。
 func ParseQueryEntityNBT(packet []byte) (transactionID, entityID int32, err error) {
+	if len(packet) == 3 && packet[0] == PlayServerboundPacketIDQueryEntityNBT && packet[1] < 0x80 && packet[2] < 0x80 {
+		return int32(packet[1]), int32(packet[2]), nil
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDQueryEntityNBT {
 		return 0, 0, errInvalidQueryEntityNBT
 	}
@@ -167,8 +189,14 @@ func ParseQueryEntityNBT(packet []byte) (transactionID, entityID int32, err erro
 	if transactionID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, fmt.Errorf("query entity nbt transaction id: %w", err)
 	}
+	if transactionID < 0 {
+		return 0, 0, fmt.Errorf("query entity nbt transaction id %d must be non-negative", transactionID)
+	}
 	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, 0, fmt.Errorf("query entity nbt entity id: %w", err)
+	}
+	if entityID < 0 {
+		return 0, 0, fmt.Errorf("query entity nbt entity id %d must be non-negative", entityID)
 	}
 	if offset != len(packet) {
 		return 0, 0, fmt.Errorf("query entity nbt packet has %d trailing bytes", len(packet)-offset)
@@ -231,12 +259,22 @@ func ParsePickItemFromBlock(packet []byte) (x, y, z int, includeData bool, err e
 // ParsePickItemFromEntity 解析 Pick Item From Entity（0x24）：
 // entity id VarInt + includeData 布尔。
 func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, err error) {
+	if len(packet) == 3 && packet[0] == PlayServerboundPacketIDPickItemFromEntity && packet[1] < 0x80 {
+		b := packet[2]
+		if b <= 1 {
+			return int32(packet[1]), b == 1, nil
+		}
+		return 0, false, fmt.Errorf("pick item from entity include data: invalid bool byte %#x", b)
+	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDPickItemFromEntity {
 		return 0, false, errInvalidPickItemFromEntity
 	}
 	offset := 1
 	if entityID, offset, err = decodeVarIntAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity id: %w", err)
+	}
+	if entityID < 0 {
+		return 0, false, fmt.Errorf("pick item from entity id %d must be non-negative", entityID)
 	}
 	if includeData, offset, err = decodeStrictBoolAt(packet, offset); err != nil {
 		return 0, false, fmt.Errorf("pick item from entity include data: %w", err)
@@ -247,12 +285,45 @@ func ParsePickItemFromEntity(packet []byte) (entityID int32, includeData bool, e
 	return entityID, includeData, nil
 }
 
+// r1601IdentCharTable classifies bytes for Minecraft Identifier validation:
+// 0 = invalid, 1 = namespace+path valid, 2 = path-only ('/'), 3 = separator (':').
+var r1601IdentCharTable = func() [256]uint8 {
+	var t [256]uint8
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c] = 1
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = 1
+	}
+	t['.'] = 1
+	t['_'] = 1
+	t['-'] = 1
+	t['/'] = 2
+	t[':'] = 3
+	return t
+}()
+
 // ParseAdvancementTab 解析 Advancement Tab（0x31）：action VarInt；
 // action=0（OPENED_TAB）后跟页签 Identifier，action=1（CLOSED_SCREEN）没有
 // 后续字段。该包只影响客户端进度界面，不改变服务端进度数据。
 func ParseAdvancementTab(packet []byte) (action int32, tabID string, err error) {
 	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDAdvancementTab && packet[1] == 1 {
 		return 1, "", nil
+	}
+	if len(packet) >= 3 && packet[0] == PlayServerboundPacketIDAdvancementTab && packet[1] == 0 && packet[2] < 0x80 {
+		length := int(packet[2])
+		if length > len(packet)-3 {
+			return 0, "", errAdvancementTabLenOutOfRang
+		}
+		end := 3 + length
+		raw := packet[3:end]
+		if !validIdentifierBytes(raw) {
+			return 0, "", fmt.Errorf("invalid advancement tab id %q", raw)
+		}
+		if end != len(packet) {
+			return 0, "", fmt.Errorf("advancement tab packet has %d trailing bytes", len(packet)-end)
+		}
+		return 0, string(raw), nil
 	}
 	if len(packet) == 0 || packet[0] != PlayServerboundPacketIDAdvancementTab {
 		return 0, "", errInvalidAdvancementTab
@@ -299,24 +370,24 @@ func validIdentifierBytes(value []byte) bool {
 	if len(value) == 0 || len(value) > MaxIdentifierLength {
 		return false
 	}
-	var namespace, path []byte
-	if index := bytes.IndexByte(value, ':'); index >= 0 {
-		namespace, path = value[:index], value[index+1:]
-		if len(namespace) == 0 || len(path) == 0 {
-			return false
+	seenColon := false
+	seenSlash := false
+	for i, c := range value {
+		cls := r1601IdentCharTable[c]
+		if cls == 1 {
+			continue
 		}
-		for _, c := range namespace {
-			if !validIdentifierNamespaceByte(c) {
-				return false
+		if cls == 2 { // '/'
+			if !seenColon {
+				seenSlash = true
 			}
+			continue
 		}
-	} else {
-		path = value
-	}
-	for _, c := range path {
-		if !validIdentifierPathByte(c) {
-			return false
+		if cls == 3 && !seenColon && !seenSlash && i > 0 && i+1 < len(value) {
+			seenColon = true
+			continue
 		}
+		return false
 	}
 	return true
 }

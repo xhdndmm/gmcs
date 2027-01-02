@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"math/bits"
+	"sync"
 
 	"gmcs/internal/world"
 )
@@ -76,19 +77,28 @@ var mthSinTable = func() [65536]float32 {
 }()
 
 func mthSin(value float64) float32 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	index := int64(value*mthSinScale) & 65535
 	return mthSinTable[index]
 }
 
 func mthCos(value float64) float32 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
 	index := int64(value*mthSinScale+16384.0) & 65535
 	return mthSinTable[index]
 }
 
-// dragonNodesFor 按世界高度图计算 24 个节点坐标。world 为 nil 或高度图不可用时
-// 退回高度图值 64（与旧近似/轻量测试兼容）。
-func dragonNodesFor(w *world.World) [dragonNodeCount]dragonNode {
-	var nodes [dragonNodeCount]dragonNode
+type r1806DragonNodeBase struct {
+	x, z        int
+	yAdjustment int
+}
+
+var r1806DragonNodeBaseCoords = sync.OnceValue(func() [dragonNodeCount]r1806DragonNodeBase {
+	var base [dragonNodeCount]r1806DragonNodeBase
 	for i := 0; i < dragonNodeCount; i++ {
 		var nodeX, nodeZ int
 		yAdjustment := 5
@@ -109,13 +119,25 @@ func dragonNodesFor(w *world.World) [dragonNodeCount]dragonNode {
 			nodeX = int(math.Floor(float64(float32(20.0) * mthCos(float64(2.0*angle)))))
 			nodeZ = int(math.Floor(float64(float32(20.0) * mthSin(float64(2.0*angle)))))
 		}
+		base[i] = r1806DragonNodeBase{x: nodeX, z: nodeZ, yAdjustment: yAdjustment}
+	}
+	return base
+})
+
+// dragonNodesFor 按世界高度图计算 24 个节点坐标。world 为 nil 或高度图不可用时
+// 退回高度图值 64（与旧近似/轻量测试兼容）。
+func dragonNodesFor(w *world.World) [dragonNodeCount]dragonNode {
+	var nodes [dragonNodeCount]dragonNode
+	base := r1806DragonNodeBaseCoords()
+	for i := 0; i < dragonNodeCount; i++ {
+		nodeX, nodeZ := base[i].x, base[i].z
 		heightmapY := 64
 		if w != nil {
 			if y, err := commandHeightmapY(w, "motion_blocking_no_leaves", nodeX, nodeZ); err == nil {
 				heightmapY = y
 			}
 		}
-		nodeY := heightmapY + yAdjustment
+		nodeY := heightmapY + base[i].yAdjustment
 		if nodeY < 73 {
 			nodeY = 73
 		}
@@ -161,6 +183,13 @@ func dragonHoldingTargetNode(current int, clockwise, innerOnly bool) int {
 // dragonFindClosestNode 返回离 (x,y,z) 最近的节点索引；minIndex=12 用于
 // 无存活水晶时只在 12..23 中搜索。原版初始最近距离为 10000.0。
 func (d *dragonEntity) dragonFindClosestNode(x, y, z float64, minIndex int) int {
+	if d == nil || math.IsNaN(x) || math.IsNaN(y) || math.IsNaN(z) ||
+		math.IsInf(x, 0) || math.IsInf(y, 0) || math.IsInf(z, 0) {
+		return 0
+	}
+	if !d.NodesReady {
+		d.ensureDragonNodes(nil)
+	}
 	if minIndex < 0 {
 		minIndex = 0
 	}
@@ -201,8 +230,11 @@ func dragonNodeAdaptiveDistance(a, b dragonNode) float64 {
 // 起点独自可达（closest == from）时返回 nil。minIndex=12 时忽略外层节点作为
 // 后继（原版无水晶的最小节点索引）。
 func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int {
-	if startIndex < 0 || startIndex >= dragonNodeCount || endIndex < 0 || endIndex >= dragonNodeCount {
+	if d == nil || startIndex < 0 || startIndex >= dragonNodeCount || endIndex < 0 || endIndex >= dragonNodeCount {
 		return nil
+	}
+	if !d.NodesReady {
+		d.ensureDragonNodes(nil)
 	}
 	if minIndex < 0 {
 		minIndex = 0
@@ -248,19 +280,27 @@ func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int 
 			closestDist = h[openNode]
 		}
 		closedMask |= openBit
+		curNode := d.Nodes[openNode]
+		gCur := g[openNode]
 		adj := uint32(dragonNodeAdjacency[openNode]) & minNodeMask &^ closedMask
 		for adj != 0 {
 			i := bits.TrailingZeros32(adj)
 			bit := uint32(1) << uint(i)
 			adj &^= bit
-			tentativeG := g[openNode] + dragonNodeAdaptiveDistance(d.Nodes[openNode], d.Nodes[i])
-			if openMask&bit == 0 || tentativeG < g[i] {
+			tentativeG := gCur + dragonNodeAdaptiveDistance(curNode, d.Nodes[i])
+			inOpen := openMask&bit != 0
+			if !inOpen || tentativeG < g[i] {
 				cameFrom[i] = openNode
 				g[i] = tentativeG
-				hi := dragonNodeDistance(d.Nodes[i], to)
-				h[i] = hi
+				var hi float64
+				if !inOpen {
+					hi = dragonNodeDistance(d.Nodes[i], to)
+					h[i] = hi
+					openMask |= bit
+				} else {
+					hi = h[i]
+				}
 				f[i] = tentativeG + hi
-				openMask |= bit
 			}
 		}
 	}
@@ -274,17 +314,23 @@ func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int 
 }
 
 func dragonReconstructNodePath(cameFrom [dragonNodeCount]int, start, end int) []int {
+	if start < 0 || start >= dragonNodeCount || end < 0 || end >= dragonNodeCount {
+		return nil
+	}
 	var buf [dragonNodeCount]int
 	pos := dragonNodeCount - 1
 	buf[pos] = end
-	for node := end; node != start; {
+	node := end
+	steps := 0
+	for node != start && steps < dragonNodeCount {
 		parent := cameFrom[node]
-		if parent < 0 || pos == 0 {
+		if parent < 0 || parent >= dragonNodeCount || pos == 0 {
 			break
 		}
 		node = parent
 		pos--
 		buf[pos] = node
+		steps++
 	}
 	length := dragonNodeCount - pos
 	path := make([]int, length)

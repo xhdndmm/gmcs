@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -55,6 +56,24 @@ func init() {
 	})
 }
 
+var (
+	r1805RavagerStunnedSoundID = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.stunned")
+	})
+	r1805RavagerRoarSoundID = sync.OnceValues(func() (int32, bool) {
+		return registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.roar")
+	})
+	r1805RavagerLeavesBitset = sync.OnceValue(func() *r1805BlockStateBitset {
+		bs := new(r1805BlockStateBitset)
+		for id := uint16(0); int(id) < registry.BlockWaterloggedStateCount; id++ {
+			if id != world.AirBlock && registry.BlockTagContains("minecraft:leaves", id) {
+				bs.set(id)
+			}
+		}
+		return bs
+	})
+)
+
 // ravagerStateTick 推进 attackTick / stunnedTick / roarTick 状态机。
 // 返回 true 表示本 tick 生物处于攻击/眩晕/咆哮状态，调用方应跳过移动与
 // 近战逻辑。调用方必须持有 entityMu（Brain tick 内）。
@@ -80,7 +99,7 @@ func ravagerStateTick(ctx *aiContext) bool {
 		rs.StunTick--
 		if rs.StunTick == 0 {
 			rs.RoarTick = ravagerRoarDurationTicks
-			if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.stunned"); ok {
+			if id, ok := r1805RavagerStunnedSoundID(); ok {
 				ctx.q.envs = append(ctx.q.envs, mobEnvironment{
 					dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
 					packets: [][]byte{protocol.EncodeEntitySoundEffect(id, protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
@@ -101,28 +120,29 @@ func ravagerStateTick(ctx *aiContext) bool {
 // 原版碰撞盒 inflate(4.0) 的轴对齐近似（每轴额外留 0.5 格半宽）。
 func ravagerRoar(ctx *aiContext) {
 	m := ctx.m
+	mx, my, mz, mDim := m.X, m.Y, m.Z, m.Dim
 	for _, target := range ctx.players {
-		if target == nil || !target.canBeAttacked() || target.dimensionID() != m.Dim {
+		if target == nil || !target.canBeAttacked() || target.dimensionID() != mDim {
 			continue
 		}
 		tx, ty, tz, _, _ := target.playerPosition()
-		if math.Abs(tx-m.X) > ravagerRoarRange+1.0 ||
-			math.Abs(tz-m.Z) > ravagerRoarRange+1.0 ||
-			math.Abs(ty-m.Y) > ravagerRoarRange {
+		if math.Abs(tx-mx) > ravagerRoarRange+1.0 ||
+			math.Abs(tz-mz) > ravagerRoarRange+1.0 ||
+			math.Abs(ty-my) > ravagerRoarRange {
 			continue
 		}
 		ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
-			mobID: m.ID, dim: m.Dim, player: target, damage: ravagerRoarDamage,
-			name: "Ravager", kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m, roar: true,
+			mobID: m.ID, dim: mDim, player: target, damage: ravagerRoarDamage,
+			name: "Ravager", kind: m.Kind, x: mx, y: my, z: mz, source: m, roar: true,
 		})
 	}
 	for _, other := range ctx.s.mobs {
-		if other == m || !ravagerRoarAffectsMob(other) || other.Dim != m.Dim {
+		if other == m || !ravagerRoarAffectsMob(other) || other.Dim != mDim {
 			continue
 		}
-		if math.Abs(other.X-m.X) > ravagerRoarRange+1.0 ||
-			math.Abs(other.Z-m.Z) > ravagerRoarRange+1.0 ||
-			math.Abs(other.Y-m.Y) > ravagerRoarRange {
+		if math.Abs(other.X-mx) > ravagerRoarRange+1.0 ||
+			math.Abs(other.Z-mz) > ravagerRoarRange+1.0 ||
+			math.Abs(other.Y-my) > ravagerRoarRange {
 			continue
 		}
 		var env mobEnvironment
@@ -132,9 +152,9 @@ func ravagerRoar(ctx *aiContext) {
 	}
 	// 咆哮音效 / 粒子（原版 entity event 69，由客户端播放），服务端只同步
 	// 音效事件即可观察。
-	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ravager.roar"); ok {
+	if id, ok := r1805RavagerRoarSoundID(); ok {
 		ctx.q.envs = append(ctx.q.envs, mobEnvironment{
-			dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
+			dim: mDim, kind: m.Kind, x: mx, z: mz,
 			packets: [][]byte{protocol.EncodeEntitySoundEffect(id, protocol.SoundCategoryHostile, m.ID, 1, 1, 0)},
 		})
 	}
@@ -166,41 +186,48 @@ func ravagerBreakLeaves(ctx *aiContext) {
 		return
 	}
 	m := ctx.m
-	if !finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) {
+	mx, my, mz := m.X, m.Y, m.Z
+	if !finiteFloat(mx) || !finiteFloat(my) || !finiteFloat(mz) {
 		return
 	}
 	// 原版 Ravager 碰撞盒 1.95×2.2，水平 inflate(0.2) 后半宽 1.175。
-	minX := int(math.Floor(m.X - 1.175))
-	maxX := int(math.Floor(m.X + 1.175))
-	minY := max(int(math.Floor(m.Y)), world.WorldMinY)
-	maxY := min(int(math.Floor(m.Y+2.2)), world.WorldMinY+world.WorldHeight-1)
+	minX := int(math.Floor(mx - 1.175))
+	maxX := int(math.Floor(mx + 1.175))
+	minY := max(int(math.Floor(my)), world.WorldMinY)
+	maxY := min(int(math.Floor(my+2.2)), world.WorldMinY+world.WorldHeight-1)
 	if minY > maxY {
 		return
 	}
-	minZ := int(math.Floor(m.Z - 1.175))
-	maxZ := int(math.Floor(m.Z + 1.175))
+	minZ := int(math.Floor(mz - 1.175))
+	maxZ := int(math.Floor(mz + 1.175))
 	if maxX < minX || maxZ < minZ || maxX-minX > 4 || maxZ-minZ > 4 {
 		return
 	}
-	var packets [][]byte
+	leaves := r1805RavagerLeavesBitset()
+	var pktBuf [8][]byte
+	packets := pktBuf[:0]
+	w := ctx.w
+	mDim := m.Dim
 	for x := minX; x <= maxX; x++ {
 		for y := minY; y <= maxY; y++ {
 			for z := minZ; z <= maxZ; z++ {
-				state := ctx.w.BlockAtNoLoad(x, y, z)
-				if state == world.AirBlock || !registry.BlockTagContains("minecraft:leaves", state) {
+				state := w.BlockAtNoLoad(x, y, z)
+				if !leaves.has(state) {
 					continue
 				}
 				ctx.q.witherBreaks = append(ctx.q.witherBreaks, pendingWitherBreak{
-					dim: m.Dim, x: x, y: y, z: z,
+					dim: mDim, x: x, y: y, z: z,
 				})
 				packets = append(packets, protocol.EncodeWorldEvent(2001, x, y, z, int32(state), false))
 			}
 		}
 	}
 	if len(packets) > 0 {
+		out := make([][]byte, len(packets))
+		copy(out, packets)
 		ctx.q.envs = append(ctx.q.envs, mobEnvironment{
-			dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z,
-			packets: packets,
+			dim: mDim, kind: m.Kind, x: mx, z: mz,
+			packets: out,
 		})
 	}
 }

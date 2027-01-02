@@ -58,6 +58,9 @@ type aiSenses struct {
 func mobTargetsFingerprint(targets []mobTargetPlayer) uint64 {
 	const offset64 = 1469598103934665603
 	const prime64 = 1099511628211
+	if len(targets) == 0 {
+		return offset64
+	}
 	h := uint64(offset64) ^ uint64(len(targets))
 	for i := range targets {
 		t := &targets[i]
@@ -84,10 +87,15 @@ func mobTargetsFingerprint(targets []mobTargetPlayer) uint64 {
 //   - retained/attacker/owner 目标供后续优先级覆盖；
 //   - ownerAttacker/ownerTarget 只对驯服狼生效。
 func (s *Server) senseMob(ctx *aiContext) {
-	if ctx == nil || ctx.m == nil {
+	if s == nil || ctx == nil || ctx.m == nil {
 		return
 	}
 	m := ctx.m
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		ctx.senses = aiSenses{}
+		ctx.sensesReady = false
+		return
+	}
 	fingerprint := mobTargetsFingerprint(ctx.targets)
 	if ctx.sensesReady && ctx.sensesTargetFingerprint == fingerprint &&
 		m.X == ctx.sensesX && m.Y == ctx.sensesY && m.Z == ctx.sensesZ {
@@ -135,7 +143,7 @@ func (s *Server) senseBrainSensors(ctx *aiContext) {
 		health:     m.Health,
 		hurtTicks:  m.HurtByTicks,
 	}
-	if ctx.w != nil {
+	if ctx.w != nil && isFiniteFloat64(m.X) && isFiniteFloat64(m.Y) && isFiniteFloat64(m.Z) {
 		x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 		if _, ok := world.SectionIndex(y - 1); ok {
 			snap.blockBelow = ctx.w.BlockAtNoLoad(x, y-1, z)

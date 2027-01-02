@@ -135,7 +135,7 @@ func isMossReplaceable(state uint16) bool {
 // applyMossBoneMeal 执行苔藓块骨粉：等价于在 pos.above() 放置
 // minecraft:moss_patch_bonemeal，返回是否改动了世界。
 func (s *Server) applyMossBoneMeal(w *world.World, dim world.Dimension, pos [3]int) bool {
-	if w == nil {
+	if s == nil || w == nil {
 		return false
 	}
 	cached := mossCachedStates()
@@ -205,6 +205,9 @@ func (s *Server) applyMossBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 // 从 originY 向下穿过空气最多 vertical_range 格，再向上退回第一个非空气方块
 // 之上，返回该列表面的 y。扫描越界时返回 false。
 func mossPatchSurfaceY(w *world.World, x, originY, z int) (int, bool) {
+	if w == nil {
+		return 0, false
+	}
 	cursorY := originY
 	for steps := 0; steps < mossPatchVerticalRange; steps++ {
 		if _, ok := world.SectionIndex(cursorY); !ok {
@@ -260,6 +263,9 @@ func mossTallGrassStates(lower uint16) (lowerState, upperState uint16, ok bool) 
 // placeMossVegetation 在 pos（地表上方的空气格）放置一株 moss_vegetation。
 // 返回是否真的放置了方块。
 func (s *Server) placeMossVegetation(w *world.World, dim world.Dimension, pos [3]int, state uint16, double bool) bool {
+	if s == nil || w == nil {
+		return false
+	}
 	x, y, z := pos[0], pos[1], pos[2]
 	if _, ok := world.SectionIndex(y); !ok {
 		return false

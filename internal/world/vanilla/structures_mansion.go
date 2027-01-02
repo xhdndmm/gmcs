@@ -7,7 +7,42 @@ package vanilla
 import (
 	"maps"
 	"strings"
+	"sync"
 )
+
+var (
+	r1702MansionIDsOnce  sync.Once
+	r1702MansionCobbleID uint16
+	r1702MansionChestIDs [4]uint16
+)
+
+func r1702EnsureMansionIDs() {
+	r1702MansionIDsOnce.Do(func() {
+		r1702MansionCobbleID = internBlock(mansionCobblestoneState)
+		dirs := [4]string{"north", "east", "south", "west"}
+		for i, d := range dirs {
+			r1702MansionChestIDs[i] = internBlock(SurfaceBlock{
+				Name:       "minecraft:chest",
+				Properties: map[string]string{"facing": d, "type": "single", "waterlogged": "false"},
+			})
+		}
+	})
+}
+
+func r1702MansionChestID(facing string) (uint16, bool) {
+	switch facing {
+	case "north":
+		return r1702MansionChestIDs[0], true
+	case "east":
+		return r1702MansionChestIDs[1], true
+	case "south":
+		return r1702MansionChestIDs[2], true
+	case "west":
+		return r1702MansionChestIDs[3], true
+	default:
+		return 0, false
+	}
+}
 
 // The layout random is GenerationContext.random. Its rotation draw precedes the
 // MansionGrid recursion, room assignment and MansionPiecePlacer template draws.
@@ -131,6 +166,14 @@ func placeMansionFoundation(chunk *GeneratedChunk, pieces []structurePiece, floo
 		return
 	}
 	minY := chunk.MinY
+	maxY := minY + chunk.Height - 1
+	if floorY < minY || floorY > maxY {
+		return
+	}
+	r1702EnsureMansionIDs()
+	cobbleID := r1702MansionCobbleID
+	entries := blockInternSnap.Load().entries
+	noCapture := chunk.capture == nil && chunk.captureCompact == nil
 	for lz := 0; lz < 16; lz++ {
 		z := cMinZ + lz
 		row := lz * 16
@@ -139,15 +182,25 @@ func placeMansionFoundation(chunk *GeneratedChunk, pieces []structurePiece, floo
 				continue
 			}
 			x := cMinX + lx
-			if chunk.BlockAt(x, floorY, z).IsAir() {
+			if entries[chunk.blocks[chunk.index(x, floorY, z)]].isAir {
 				continue
 			}
-			for y := floorY - 1; y > minY; y-- {
-				state := chunk.BlockAt(x, y, z)
-				if !state.IsAir() && state.Name != "minecraft:water" && state.Name != "minecraft:lava" {
-					break
+			if noCapture {
+				for y := floorY - 1; y > minY; y-- {
+					entry := entries[chunk.blocks[chunk.index(x, y, z)]]
+					if !entry.isAir && !entry.hasFluid {
+						break
+					}
+					chunk.setBlockIDInRange(x, y, z, cobbleID)
 				}
-				chunk.SetBlock(x, y, z, mansionCobblestoneState)
+			} else {
+				for y := floorY - 1; y > minY; y-- {
+					entry := entries[chunk.blocks[chunk.index(x, y, z)]]
+					if !entry.isAir && !entry.hasFluid {
+						break
+					}
+					chunk.SetBlockID(x, y, z, cobbleID)
+				}
 			}
 		}
 	}
@@ -166,34 +219,54 @@ func rotateMansionBlock(state SurfaceBlock, rotation templateRotation, mirrorX, 
 	if len(state.Properties) == 0 || rotation == rotateNone && !mirrorX && !mirrorZ {
 		return state
 	}
-	props := maps.Clone(state.Properties)
-	if facing := props["facing"]; facing != "" {
-		props["facing"] = mansionRotateDirection(facing, rotation, mirrorX, mirrorZ)
-	}
-	for _, name := range mansionHorizontalDirs {
-		if value, ok := state.Properties[name]; ok {
-			props[mansionRotateDirection(name, rotation, mirrorX, mirrorZ)] = value
+	src := state.Properties
+	facing := src["facing"]
+	needsAxis := (rotation == rotateClockwise90 || rotation == rotateCounterClockwise90) && (src["axis"] == "x" || src["axis"] == "z")
+	needsHinge := (mirrorX || mirrorZ) && (src["hinge"] == "left" || src["hinge"] == "right")
+	needsShape := false
+	if strings.HasSuffix(state.Name, "_stairs") &&
+		(mirrorZ && (facing == "north" || facing == "south") || mirrorX && (facing == "east" || facing == "west")) {
+		switch src["shape"] {
+		case "inner_left", "inner_right", "outer_left", "outer_right":
+			needsShape = true
 		}
 	}
-	if rotation == rotateClockwise90 || rotation == rotateCounterClockwise90 {
-		switch props["axis"] {
-		case "x":
+	hasHoriz := false
+	for _, name := range mansionHorizontalDirs {
+		if _, ok := src[name]; ok {
+			hasHoriz = true
+			break
+		}
+	}
+	if facing == "" && !hasHoriz && !needsAxis && !needsHinge && !needsShape {
+		return state
+	}
+	props := maps.Clone(src)
+	if facing != "" {
+		props["facing"] = mansionRotateDirection(facing, rotation, mirrorX, mirrorZ)
+	}
+	if hasHoriz {
+		for _, name := range mansionHorizontalDirs {
+			if value, ok := src[name]; ok {
+				props[mansionRotateDirection(name, rotation, mirrorX, mirrorZ)] = value
+			}
+		}
+	}
+	if needsAxis {
+		if props["axis"] == "x" {
 			props["axis"] = "z"
-		case "z":
+		} else {
 			props["axis"] = "x"
 		}
 	}
-	if mirrorX || mirrorZ {
-		switch props["hinge"] {
-		case "left":
+	if needsHinge {
+		if props["hinge"] == "left" {
 			props["hinge"] = "right"
-		case "right":
+		} else {
 			props["hinge"] = "left"
 		}
 	}
-	facing := state.Properties["facing"]
-	if strings.HasSuffix(state.Name, "_stairs") &&
-		(mirrorZ && (facing == "north" || facing == "south") || mirrorX && (facing == "east" || facing == "west")) {
+	if needsShape {
 		switch props["shape"] {
 		case "inner_left":
 			props["shape"] = "inner_right"
@@ -218,15 +291,21 @@ func placeMansionMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, ro
 	}
 	metadata, _ := nbtStringValue(data["metadata"])
 	if strings.HasPrefix(metadata, "Chest") {
-		if chunk.BlockAt(x, y, z).Name == "minecraft:chest" {
+		if blockEntryByID(chunk.BlockIDAt(x, y, z)).block.Name == "minecraft:chest" {
 			return
 		}
 		facing := strings.ToLower(strings.TrimPrefix(metadata, "Chest"))
 		if facing == "" {
 			facing = "north"
 		}
+		rotFacing := rotateDirection(facing, rotation, false)
+		r1702EnsureMansionIDs()
+		if chestID, ok := r1702MansionChestID(rotFacing); ok {
+			chunk.SetBlockID(x, y, z, chestID)
+		} else {
+			chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{"facing": rotFacing, "type": "single", "waterlogged": "false"}})
+		}
 		const loot = "minecraft:chests/woodland_mansion"
-		chunk.SetBlock(x, y, z, SurfaceBlock{Name: "minecraft:chest", Properties: map[string]string{"facing": rotateDirection(facing, rotation, false), "type": "single", "waterlogged": "false"}})
 		entity := GeneratedBlockEntity{Type: "minecraft:chest", LootTable: loot}
 		if random != nil {
 			lootSeed := random.nextLong()
@@ -253,7 +332,7 @@ func placeMansionMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, ro
 	for i := 0; i < count; i++ {
 		chunk.AddEntity(GeneratedEntity{Type: kind, Pos: [3]float64{float64(x), float64(y), float64(z)}})
 	}
-	chunk.SetBlock(x, y, z, airState)
+	chunk.SetBlockID(x, y, z, blockIDAir)
 }
 
 type mansionWall struct {

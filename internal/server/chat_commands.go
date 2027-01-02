@@ -18,15 +18,33 @@ const maxChatCommandLength = 256
 
 // sanitizeChatCommandText 移除 ASCII 控制字符（0x00–0x1F、0x7F），避免日志注入与客户端异常渲染。
 func sanitizeChatCommandText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			continue
+	// UTF-8 multi-byte sequences never contain bytes < 0x80, so scanning bytes
+	// for < 0x20 || == 0x7f is exact and avoids allocating on clean strings.
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			var b strings.Builder
+			b.Grow(len(s) - 1)
+			if i > 0 {
+				b.WriteString(s[:i])
+			}
+			last := i + 1
+			for j := i + 1; j < len(s); j++ {
+				cj := s[j]
+				if cj < 0x20 || cj == 0x7f {
+					if j > last {
+						b.WriteString(s[last:j])
+					}
+					last = j + 1
+				}
+			}
+			if last < len(s) {
+				b.WriteString(s[last:])
+			}
+			return b.String()
 		}
-		b.WriteRune(r)
 	}
-	return b.String()
+	return s
 }
 
 // resolveChatTypeIDs 查询命令聊天使用的 chat_type 注册表 ID。缺失时回退到
@@ -52,7 +70,7 @@ func (s *Server) sendCommandChat(recipient, sender *session, content string, cha
 		return
 	}
 	content = sanitizeChatCommandText(content)
-	if utf8.RuneCountInString(content) > maxChatCommandLength {
+	if len(content) > maxChatCommandLength && utf8.RuneCountInString(content) > maxChatCommandLength {
 		return
 	}
 	data := protocol.PlayerChatData{
@@ -72,12 +90,12 @@ func (s *Server) executeMeCommand(sender *session, action string) {
 	if s == nil || sender == nil || !sender.isJoined() {
 		return
 	}
-	action = strings.TrimSpace(sanitizeChatCommandText(action))
+	action = r1910TrimSpace(sanitizeChatCommandText(action))
 	if action == "" {
 		sender.tryWrite(protocol.EncodeSystemChat("用法：/me <动作>"))
 		return
 	}
-	if utf8.RuneCountInString(action) > maxChatCommandLength {
+	if len(action) > maxChatCommandLength && utf8.RuneCountInString(action) > maxChatCommandLength {
 		sender.tryWrite(protocol.EncodeSystemChat("消息过长（最多 256 个字符）"))
 		return
 	}
@@ -93,13 +111,13 @@ func (s *Server) executeMsgCommand(sender *session, targetName, message string) 
 	if s == nil || sender == nil || !sender.isJoined() {
 		return
 	}
-	targetName = strings.TrimSpace(sanitizeChatCommandText(targetName))
-	message = strings.TrimSpace(sanitizeChatCommandText(message))
+	targetName = r1910TrimSpace(sanitizeChatCommandText(targetName))
+	message = r1910TrimSpace(sanitizeChatCommandText(message))
 	if targetName == "" || message == "" {
 		sender.tryWrite(protocol.EncodeSystemChat("用法：/msg <玩家> <消息>"))
 		return
 	}
-	if utf8.RuneCountInString(message) > maxChatCommandLength {
+	if len(message) > maxChatCommandLength && utf8.RuneCountInString(message) > maxChatCommandLength {
 		sender.tryWrite(protocol.EncodeSystemChat("消息过长（最多 256 个字符）"))
 		return
 	}

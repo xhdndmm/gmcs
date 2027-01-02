@@ -468,6 +468,70 @@ var fishingWaterFluidBlocks = map[string]bool{
 	"minecraft:bubble_column": true,
 }
 
+type r2107FishingWaterLUTData struct {
+	minID uint16
+	maxID uint16
+	has   bool
+	ids   []bool
+}
+
+var r2107FishingWaterLUT = sync.OnceValue(func() r2107FishingWaterLUTData {
+	var data r2107FishingWaterLUTData
+	var temp [64]uint16
+	n := 0
+	var overflow []uint16
+	add := func(id uint16) {
+		if !data.has || id < data.minID {
+			data.minID = id
+		}
+		if !data.has || id > data.maxID {
+			data.maxID = id
+		}
+		data.has = true
+		if n < len(temp) {
+			temp[n] = id
+			n++
+		} else {
+			overflow = append(overflow, id)
+		}
+	}
+	for name := range fishingWaterFluidBlocks {
+		id, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(id); ok && r.Name == name {
+			for s := r.Start; ; s++ {
+				add(s)
+				if s == r.End {
+					break
+				}
+			}
+		} else {
+			add(id)
+		}
+	}
+	if !data.has {
+		return data
+	}
+	data.ids = make([]bool, int(data.maxID-data.minID)+1)
+	for i := 0; i < n; i++ {
+		data.ids[temp[i]-data.minID] = true
+	}
+	for _, id := range overflow {
+		data.ids[id-data.minID] = true
+	}
+	return data
+})
+
+func r2107IsFishingWaterFluidState(state uint16) bool {
+	lut := r2107FishingWaterLUT()
+	if !lut.has || state < lut.minID || state > lut.maxID {
+		return false
+	}
+	return lut.ids[state-lut.minID]
+}
+
 // fishingWaterAt 报告坐标中心是否处于水或水下方块（任意 level）。
 // waterlogged 固体不在此列：它们的碰撞形状会阻止浮标进入，若按水处理会把
 // 浮标高度贴到方块内部；open_water 谓词另行按 source+空碰撞判定。
@@ -487,8 +551,7 @@ func fishingWaterAt(w *world.World, x, y, z float64) bool {
 	if registry.IsWaterloggedState(state) && !registry.BlockStateCollides(state) {
 		return true
 	}
-	name, ok := registry.BlockNameByState(state)
-	return ok && fishingWaterFluidBlocks[name]
+	return r2107IsFishingWaterFluidState(state)
 }
 
 // fishingWaitTicks 返回下一次咬钩的等待 tick（原版 100–599，鱼饵每级 −100）。
@@ -615,7 +678,8 @@ func (s *Server) retrieveFishingBobber(player *session, id int32, slot int, stac
 	s.entityMu.Unlock()
 
 	players := s.playerSnapshot()
-	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy([]int32{id}), x, z, players)
+	destroyID := [1]int32{id}
+	s.broadcastToNearby(dim, protocol.EncodeEntityDestroy(destroyID[:]), x, z, players)
 	if ids := fishingIDs(); ids.retrieveSoundOK {
 		s.broadcastToNearby(dim,
 			protocol.EncodeSoundEffect(ids.retrieveSoundID, protocol.SoundCategoryPlayer, x, y, z, 1, 1, 0),
@@ -688,8 +752,7 @@ func fishingOpenWaterState(state uint16) bool {
 	if info, ok := fluidInfoForFlow(state); ok {
 		return info.name == waterBlockName && info.source
 	}
-	name, ok := registry.BlockNameByState(state)
-	return ok && fishingWaterFluidBlocks[name]
+	return r2107IsFishingWaterFluidState(state)
 }
 
 // fishingOpenWater 复刻原版 FishingHook.isOpenWater 的方块谓词：以浮标
@@ -701,13 +764,21 @@ func fishingOpenWater(w *world.World, x, y, z float64) bool {
 		return false
 	}
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	for dy := -1; dy <= 2; dy++ {
-		if _, ok := world.SectionIndex(by + dy); !ok {
-			return false
-		}
-		for dx := -2; dx <= 2; dx++ {
-			for dz := -2; dz <= 2; dz++ {
-				if !fishingOpenWaterState(w.BlockAtNoLoad(bx+dx, by+dy, bz+dz)) {
+	yMin, yMax := by-1, by+2
+	if _, ok := world.SectionIndex(yMin); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(yMax); !ok {
+		return false
+	}
+	var colBuf [4]uint16
+	for dx := -2; dx <= 2; dx++ {
+		for dz := -2; dz <= 2; dz++ {
+			if w.LoadedColumn(bx+dx, yMin, yMax, bz+dz, colBuf[:]) < 4 {
+				return false
+			}
+			for i := 0; i < 4; i++ {
+				if !fishingOpenWaterState(colBuf[i]) {
 					return false
 				}
 			}
@@ -862,24 +933,32 @@ func (s *Server) rollFishingLootLuck(luck float64, openWater bool) item.Stack {
 	return stack
 }
 
+var r1508TreasureEnchantCache sync.Map // int32 -> []int32
+
 // fishingTreasureEnchantCandidates 返回原版 treasure 表 enchant_randomly 的
 // 候选附魔池：附魔书使用 #minecraft:on_random_loot 标签（原版带 options
 // 时不再额外过滤诅咒）；弓/鱼竿等普通物品只取 supported_items 命中且
 // 非诅咒的附魔（原版 enchant_randomly 无 options 时的 canEnchant 过滤）。
 func fishingTreasureEnchantCandidates(itemID int32) []int32 {
+	if cached, ok := r1508TreasureEnchantCache.Load(itemID); ok {
+		return cached.([]int32)
+	}
+	var candidates []int32
 	if registry.HasStoredEnchantments(itemID) {
-		return append([]int32(nil),
+		candidates = append([]int32(nil),
 			registry.SyncTagEntries("minecraft:enchantment", "minecraft:on_random_loot")...)
-	}
-	candidates := make([]int32, 0, len(registry.EnchantmentNames))
-	for id := int32(0); id < int32(len(registry.EnchantmentNames)); id++ {
-		if registry.EnchantmentIsCurse(id) {
-			continue
+	} else {
+		candidates = make([]int32, 0, len(registry.EnchantmentNames))
+		for id := int32(0); id < int32(len(registry.EnchantmentNames)); id++ {
+			if registry.EnchantmentIsCurse(id) {
+				continue
+			}
+			if registry.EnchantmentSupported(id, itemID) {
+				candidates = append(candidates, id)
+			}
 		}
-		if registry.EnchantmentSupported(id, itemID) {
-			candidates = append(candidates, id)
-		}
 	}
+	r1508TreasureEnchantCache.Store(itemID, candidates)
 	return candidates
 }
 

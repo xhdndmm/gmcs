@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/subtle"
-	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -68,7 +67,10 @@ func (s *session) applyHungerTick() playerHungerStatus {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	status := playerHungerStatus{health: s.health, food: s.food, saturation: s.saturation}
-	if s.dead.Load() || s.gameMode.Load() == uint32(config.GameModeCreative) || s.gameMode.Load() == uint32(config.GameModeSpectator) {
+	if s.dead.Load() {
+		return status
+	}
+	if gm := s.gameMode.Load(); gm == uint32(config.GameModeCreative) || gm == uint32(config.GameModeSpectator) {
 		return status
 	}
 	difficulty := config.Difficulty(s.server.difficultyID())
@@ -224,7 +226,31 @@ func (s *session) sprintingStatus() bool {
 
 // experienceLevel 按原版公式把总经验换算为等级与经验条进度（0–1）。
 func experienceLevel(total int32) (level int32, progress float32) {
-	remaining := total
+	if total <= 0 {
+		cost := experienceCost(0)
+		if cost <= 0 {
+			return 0, 0
+		}
+		return 0, float32(total) / float32(cost)
+	}
+	t := float64(total)
+	switch {
+	case total < 352:
+		level = int32(math.Sqrt(t+9) - 3)
+	case total < 1507:
+		level = int32((81 + math.Sqrt(40*t-7839)) / 10)
+	default:
+		level = int32((325 + math.Sqrt(72*t-54215)) / 18)
+	}
+	if level < 0 {
+		level = 0
+	} else if level > int32(maxSafeExperienceLevel) {
+		level = int32(maxSafeExperienceLevel)
+	}
+	for level > 0 && experienceForLevel(level) > total {
+		level--
+	}
+	remaining := total - experienceForLevel(level)
 	for remaining >= experienceCost(level) {
 		remaining -= experienceCost(level)
 		level++
@@ -303,10 +329,12 @@ func (s *session) waitDone(timeout time.Duration) bool {
 	if s.done == nil {
 		return true
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-s.done:
 		return true
-	case <-time.After(timeout):
+	case <-timer.C:
 		return false
 	}
 }
@@ -447,10 +475,17 @@ func (s *session) writePackets(packets ...[]byte) error {
 		}
 		capHint := 0
 		for _, packet := range packets {
-			capHint += len(packet) + 4
+			capHint += len(packet) + 6
 		}
 		batch := make([]byte, 0, capHint)
 		for _, packet := range packets {
+			if compressionThreshold >= 0 && len(packet) < int(compressionThreshold) && len(packet) <= protocol.MaxPacketSize {
+				payloadLength := 1 + len(packet)
+				batch = protocol.AppendVarInt(batch, int32(payloadLength))
+				batch = protocol.AppendVarInt(batch, 0)
+				batch = append(batch, packet...)
+				continue
+			}
 			pf, err := protocol.CompressPacketFramePooled(packet, compressionThreshold)
 			if err != nil {
 				return err
@@ -734,7 +769,7 @@ func (s *session) runOnlineAuthentication() bool {
 		slog.Error("failed to generate verify token", "error", err)
 		return false
 	}
-	publicKey, err := x509.MarshalPKIXPublicKey(&s.server.rsaKey.PublicKey)
+	publicKey, err := s.server.r1605RSAPublicKeyDER()
 	if err != nil {
 		slog.Error("failed to marshal public key", "error", err)
 		return false
@@ -802,8 +837,10 @@ func (s *session) runConfiguration() bool {
 	var initialBuf [4][]byte
 	initial := initialBuf[:3]
 	initial[0] = protocol.EncodeBrand(s.server.config.VersionName)
-	initial[1] = protocol.EncodeFeatureFlags([]string{"minecraft:vanilla"})
-	initial[2] = protocol.EncodeKnownPacks([]protocol.KnownPack{corePack})
+	initial[1] = protocol.EncodeFeatureFlags(r1605VanillaFeatureFlags)
+	var knownPackBuf [1]protocol.KnownPack
+	knownPackBuf[0] = corePack
+	initial[2] = protocol.EncodeKnownPacks(knownPackBuf[:])
 	if len(s.server.serverLinks) > 0 {
 		initial = initialBuf[:4]
 		initial[3] = protocol.EncodeConfigurationServerLinks(s.server.serverLinks)
@@ -833,6 +870,10 @@ func (s *session) runConfiguration() bool {
 		}
 		switch packetID {
 		case protocol.ConfigServerboundPacketIDKnownPacks:
+			if pendingPack != nil {
+				// Known Packs 已协商且注册表已发送，忽略重复包以防带宽放大。
+				continue
+			}
 			packs, err := protocol.ParseKnownPacksResponse(packet)
 			if err != nil {
 				slog.Debug("malformed known packs response", "name", s.name, "error", err)
@@ -974,13 +1015,18 @@ func (s *session) awaitConfigurationFinished() bool {
 	}
 }
 
-// dimensionNames 返回 Login Play 声明的维度名列表（全部可用维度）。
-func dimensionNames() []string {
-	return []string{
+var (
+	r1605VanillaFeatureFlags = []string{"minecraft:vanilla"}
+	r1605DimensionNames      = []string{
 		world.DimensionOverworld.Name(),
 		world.DimensionNether.Name(),
 		world.DimensionEnd.Name(),
 	}
+)
+
+// dimensionNames 返回 Login Play 声明的维度名列表（全部可用维度）。
+func dimensionNames() []string {
+	return r1605DimensionNames
 }
 
 // teleportTo 把玩家传送到目标维度的指定位置（/tp、/dimension、传送门共用）。

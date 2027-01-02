@@ -184,7 +184,7 @@ func (s *Server) isSlimeBlockState(state uint16) bool {
 // （sneaking 由读循环写入，Tick 线程按最近一次上报值判定，与 refreshPlayerPose
 // 读取潜行状态的约定一致）。
 func (s *session) slimeBlockLandingBounce(w *world.World, x, y, z, impactVy float64) (float64, bool) {
-	if impactVy >= 0 {
+	if w == nil || impactVy >= 0 || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) || !finiteFloat(impactVy) {
 		return 0, false
 	}
 	_, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
@@ -200,7 +200,7 @@ func (s *session) slimeBlockLandingBounce(w *world.World, x, y, z, impactVy floa
 // acceptRise 的上升预算，避免把原版高弹判成飞行；潜行（原版
 // LivingEntity.isSuppressingBounce）与普通方块不记录。仅由会话读循环调用。
 func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
-	if s.airborne.Load() || s.sneaking {
+	if w == nil || s.airborne.Load() || s.sneaking || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
 		return
 	}
 	top, surface, ok := w.SurfaceBelow(playerBox(x, y, z), 0.1)
@@ -209,7 +209,7 @@ func (s *session) noteSlimeBlockLanding(w *world.World, x, y, z float64) {
 	}
 	// 原版生物反弹系数是 1.0，但垂直 0.98 阻尼让实际反弹高度略低于落差，
 	// 因此取落差作为上升预算的上界（近似）。
-	if fall := s.loadFallStartY() - top; fall > 0 {
+	if fall := s.loadFallStartY() - top; finiteFloat(fall) && fall > 0 {
 		s.slimeBounceRise = fall
 	}
 }
@@ -278,6 +278,9 @@ func isStalagmiteTip(state uint16) bool {
 // 使客户端落在石笋尖上时服务端能报到与客户端一致的落地高度。方块列按玩家
 // 中心所在列近似（石笋尖的水平形状比整方块窄，此处不复刻）。
 func stalagmiteTipBelow(w *world.World, x, y, z float64) (float64, uint16, bool) {
+	if w == nil || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
+		return 0, 0, false
+	}
 	blockX, blockZ := int(math.Floor(x)), int(math.Floor(z))
 	topBlockY := int(math.Floor(y))
 	for blockY := topBlockY - 1; blockY <= topBlockY; blockY++ {
@@ -296,9 +299,15 @@ func stalagmiteTipBelow(w *world.World, x, y, z float64) (float64, uint16, bool)
 // stalagmiteFallDamage 返回原版石笋摔落伤害：
 // floor((fallDistance + 2.5 + 1e-6 - 3.0) × 2.0)。
 func stalagmiteFallDamage(fall float64) float32 {
-	damage := math.Floor((fall + stalagmiteFallDistanceOffset + fallDamageEpsilon - fallDamageThreshold) * stalagmiteFallDamageModifier)
-	if damage < 0 {
+	if !finiteFloat(fall) || fall <= 0 {
 		return 0
+	}
+	damage := math.Floor((fall + stalagmiteFallDistanceOffset + fallDamageEpsilon - fallDamageThreshold) * stalagmiteFallDamageModifier)
+	if !finiteFloat(damage) || damage < 0 {
+		return 0
+	}
+	if damage > math.MaxFloat32 {
+		return math.MaxFloat32
 	}
 	return float32(damage)
 }
@@ -338,6 +347,9 @@ func (s *session) soulSpeedMovementMultiplierAt(w *world.World, x, y, z float64)
 // 创造/旁观不消耗（与弓、三叉戟等耐久路径一致）；不灭附魔按原版概率免除。
 // 仅由会话读循环调用。
 func (s *session) applySoulSpeedWear(w *world.World, dx, dz, x, y, z float64) {
+	if dx == 0 && dz == 0 {
+		return
+	}
 	switch s.gameModeID() {
 	case uint8(config.GameModeCreative), uint8(config.GameModeSpectator):
 		return
@@ -345,7 +357,7 @@ func (s *session) applySoulSpeedWear(w *world.World, dx, dz, x, y, z float64) {
 	if s.soulSpeedLevelOn(w, x, y, z) <= 0 {
 		return
 	}
-	distance := math.Hypot(dx, dz)
+	distance := math.Sqrt(dx*dx + dz*dz)
 	if !soulSpeedWearsDurability(s.server, distance) {
 		return
 	}
@@ -512,44 +524,48 @@ func elytraFallFlyingStep(v elytraVelocity, yaw, pitch float32, gravity float64)
 	lookX := -sinYaw * cosPitch
 	lookZ := cosYaw * cosPitch
 	cosSquared := cosPitch * cosPitch
-	horizLook := math.Hypot(lookX, lookZ)
-	horizSpeed := math.Hypot(v.x, v.z)
+	horizLook := math.Sqrt(lookX*lookX + lookZ*lookZ)
+	horizSpeed := math.Sqrt(v.x*v.x + v.z*v.z)
 	out := elytraVelocity{
 		x: v.x,
 		y: v.y + gravity*(-1+elytraLevelGravityScale*cosSquared),
 		z: v.z,
 	}
-	// 俯冲：原版用加上重力之后的垂直分量判定，重新把下落转成沿视线的
-	// 前向速度（d 的符号与 v.y 同号，因此 z 分量是加速而不是上升）。
-	if out.y < 0 && horizLook > 0 {
-		dive := out.y * -elytraMomentumDamping * cosSquared
-		out.x += lookX * dive / horizLook
-		out.y += dive
-		out.z += lookZ * dive / horizLook
-	}
-	// 抬头：只有已积累的水平速度能换成上升（原版乘 horizSpeed），因此
-	// 从静止抬头不会起飞，与原版一致。
-	if pitch < 0 && horizLook > 0 {
-		lift := horizSpeed * -sinPitch * elytraClimbAcceleration
-		out.x -= lookX * lift / horizLook
-		out.y += lift * elytraClimbLiftScale
-		out.z -= lookZ * lift / horizLook
-	}
-	// 水平动量向视线方向对齐：保留速度大小的同时把方向拉向视线。
 	if horizLook > 0 {
-		out.x += (lookX/horizLook*horizSpeed - out.x) * elytraMomentumDamping
-		out.z += (lookZ/horizLook*horizSpeed - out.z) * elytraMomentumDamping
+		invHorizLook := 1.0 / horizLook
+		// 俯冲：原版用加上重力之后的垂直分量判定，重新把下落转成沿视线的
+		// 前向速度（d 的符号与 v.y 同号，因此 z 分量是加速而不是上升）。
+		if out.y < 0 {
+			dive := out.y * -elytraMomentumDamping * cosSquared
+			out.x += lookX * dive * invHorizLook
+			out.y += dive
+			out.z += lookZ * dive * invHorizLook
+		}
+		// 抬头：只有已积累的水平速度能换成上升（原版乘 horizSpeed），因此
+		// 从静止抬头不会起飞，与原版一致。
+		if pitch < 0 {
+			lift := horizSpeed * -sinPitch * elytraClimbAcceleration
+			out.x -= lookX * lift * invHorizLook
+			out.y += lift * elytraClimbLiftScale
+			out.z -= lookZ * lift * invHorizLook
+		}
+		// 水平动量向视线方向对齐：保留速度大小的同时把方向拉向视线。
+		out.x += (lookX*invHorizLook*horizSpeed - out.x) * elytraMomentumDamping
+		out.z += (lookZ*invHorizLook*horizSpeed - out.z) * elytraMomentumDamping
 	}
 	out.x *= elytraHorizontalDrag
 	out.y *= playerVerticalDrag
 	out.z *= elytraHorizontalDrag
-	return out
+	return clampElytraVelocity(out)
 }
 
 // elytraFireworkBoost 施加一次原版滑翔烟花加速（见 elytraRocketBoost*）：
 // 逐分量 v += look×0.1 + (look×1.5 - v)×0.5。
 func elytraFireworkBoost(v, look elytraVelocity) elytraVelocity {
 	boost := func(value, dir float64) float64 {
+		if !finiteFloat(value) || !finiteFloat(dir) {
+			return 0
+		}
 		return value + dir*elytraRocketBoostBase + (dir*elytraRocketBoostTarget-value)*elytraRocketBoostBlend
 	}
 	return elytraVelocity{
@@ -586,7 +602,7 @@ func (s *Server) tickPlayerGravity(players []*session) {
 	s.tickFrostWalkerIce(players)
 	now := time.Now()
 	for _, player := range players {
-		if !player.isJoined() || player.isDead() {
+		if player == nil || !player.isJoined() || player.isDead() {
 			continue
 		}
 		mode := player.gameModeID()
@@ -620,11 +636,18 @@ func (s *Server) tickPlayerGravity(players []*session) {
 		player.physicsMu.Lock()
 		recent := !player.lastPhysicsMove.IsZero() && now.Sub(player.lastPhysicsMove) < playerPhysicsIdle
 		vy := player.verticalVelocity
+		if !finiteFloat(vy) {
+			vy = 0
+			player.verticalVelocity = 0
+		}
 		player.physicsMu.Unlock()
 		if recent {
 			continue // 客户端持续上报位置，服务器不插值抢占
 		}
 		x, y, z, yaw, pitch := player.playerPosition()
+		if !finitePose(x, y, z, yaw, pitch) {
+			continue
+		}
 		// 气泡柱：正常游玩时原版客户端在本机按 BubbleColumnBlock 推动玩家
 		// （灵魂沙上升、岩浆块下拽），服务端不重复施力；本函数只在客户端超过
 		// playerPhysicsIdle 没有上报位置后才会走到这里，此时才由服务端补算。
@@ -651,13 +674,13 @@ func (s *Server) tickPlayerGravity(players []*session) {
 			s.tickElytraGlide(player, w, x, y, z, yaw, pitch)
 			continue
 		}
-		vy = (vy - player.playerGravity()) * playerVerticalDrag
+		vy = clampPhysicsVelocity((vy - player.playerGravity()) * playerVerticalDrag)
 		// 落地反弹取碰撞前的垂直速度（原版 SlimeBlock.bounceUp 读的是
 		// Entity.move 碰撞前的 deltaMovement）。
 		impactVy := vy
 		box := playerBox(x, y, z)
 		dy := w.ClipMove(box, 1, vy)
-		if math.Abs(dy) < 1e-9 {
+		if !finiteFloat(dy) || math.Abs(dy) < 1e-9 {
 			player.physicsMu.Lock()
 			player.verticalVelocity = 0
 			player.physicsMu.Unlock()
@@ -701,23 +724,29 @@ func (s *Server) tickPlayerGravity(players []*session) {
 // 距离，因此服务端补算也不累计摔落伤害（进入柱体前的下落状态仍由正常路径
 // 结算）。
 func (s *Server) tickPlayerBubbleColumn(player *session, w *world.World, x, y, z float64, yaw, pitch float32, upward bool) {
+	if player == nil || w == nil || !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	player.physicsMu.Lock()
 	vy := player.verticalVelocity
 	player.physicsMu.Unlock()
+	if !finiteFloat(vy) {
+		vy = 0
+	}
 	if upward {
 		vy = math.Min(playerBubbleRiseMax, vy+playerBubbleRiseAccel)
 	} else {
 		vy = math.Max(-playerBubbleSinkMax, vy-playerBubbleSinkAccel)
 	}
 	dy := w.ClipMove(playerBox(x, y, z), 1, vy)
-	if dy != vy {
+	if !finiteFloat(dy) || dy != vy {
 		// 撞到方块：速度清零，避免贴住后每 tick 反复累积。
 		vy = 0
 	}
 	player.physicsMu.Lock()
 	player.verticalVelocity = vy
 	player.physicsMu.Unlock()
-	if dy == 0 {
+	if !finiteFloat(dy) || dy == 0 {
 		return
 	}
 	newY := y + dy
@@ -734,6 +763,9 @@ func (s *Server) tickPlayerBubbleColumn(player *session, w *world.World, x, y, z
 // （0.6 高），避免无位置包期间穿墙，也避免站立碰撞盒把低矮通道误判成撞墙；
 // 客户端恢复上报位置后位置仍以客户端为准。
 func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float64, yaw, pitch float32) {
+	if player == nil || w == nil || !finitePose(x, y, z, yaw, pitch) {
+		return
+	}
 	player.physicsMu.Lock()
 	velocity := elytraVelocity{
 		x: player.horizontalVelocityX,
@@ -751,10 +783,13 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 	dx := w.ClipMove(playerBoxHeight(x, y, z, elytraCollisionHeight), 0, velocity.x)
 	dz := w.ClipMove(playerBoxHeight(x+dx, y, z, elytraCollisionHeight), 2, velocity.z)
 	dy := w.ClipMove(playerBoxHeight(x+dx, y, z+dz, elytraCollisionHeight), 1, velocity.y)
+	if !finiteFloat(dx) || !finiteFloat(dy) || !finiteFloat(dz) {
+		return
+	}
 	// 撞墙：原版按“碰撞前水平速度 - 碰撞后水平速度”结算 fly_into_wall 伤害
 	// （被挡住的期望速度仍算损失，因此不能直接用截断后的位移当速度）。
-	lost := math.Hypot(velocity.x, velocity.z) - math.Hypot(dx, dz)
-	if lost > 1e-9 {
+	lost := math.Sqrt(velocity.x*velocity.x+velocity.z*velocity.z) - math.Sqrt(dx*dx+dz*dz)
+	if finiteFloat(lost) && lost > 1e-9 {
 		s.applyElytraWallCrash(player, lost)
 	}
 	newX, newY, newZ := x+dx, y+dy, z+dz
@@ -797,8 +832,11 @@ var flyIntoWallDamageType = sync.OnceValues(func() (int32, bool) {
 })
 
 func (s *Server) applyElytraWallCrash(player *session, lostHorizontalSpeed float64) {
+	if s == nil || player == nil || !finiteFloat(lostHorizontalSpeed) || lostHorizontalSpeed <= 0 {
+		return
+	}
 	damage := float32(lostHorizontalSpeed*elytraWallCrashDamageScale - elytraWallCrashDamageBase)
-	if damage <= 0 {
+	if !finiteFloat(float64(damage)) || damage <= 0 {
 		return
 	}
 	damageTypeID, ok := cachedFlyIntoWallDamageType()
@@ -987,14 +1025,17 @@ func frostWalkerCandidateCells(level int32, x, y, z float64) []frostWalkerCell {
 	iceY := int(math.Floor(y)) - 1
 	baseX, baseZ := int(math.Floor(x)), int(math.Floor(z))
 	limit := float64(radius) * float64(radius)
+	dy3 := float64(iceY) + 0.5 - y
+	dy3Sq := dy3 * dy3
 	cells := make([]frostWalkerCell, 0, (2*radius+1)*(2*radius+1))
 	for dx := -radius; dx <= radius; dx++ {
+		cellX := baseX + dx
+		dx3 := float64(cellX) + 0.5 - x
+		dx3Sq := dx3*dx3 + dy3Sq
 		for dz := -radius; dz <= radius; dz++ {
-			cellX, cellZ := baseX+dx, baseZ+dz
-			dx3 := float64(cellX) + 0.5 - x
-			dy3 := float64(iceY) + 0.5 - y
+			cellZ := baseZ + dz
 			dz3 := float64(cellZ) + 0.5 - z
-			if dx3*dx3+dy3*dy3+dz3*dz3 >= limit {
+			if dx3Sq+dz3*dz3 >= limit {
 				continue
 			}
 			cells = append(cells, frostWalkerCell{cellX, iceY, cellZ})
@@ -1067,8 +1108,9 @@ func (s *Server) frostWalkerFreezableAt(w *world.World, x, y, z int) bool {
 // 返回冻结的格数。onGround 是本次移动前的腾空状态（原版 onEntityMoved 只在
 // onGround 时触发）。仅由会话读循环（移动包路径）调用。
 func (s *Server) freezeFrostWalkerWater(player *session, w *world.World, x, y, z float64, onGround bool) int {
-	if w == nil || !onGround || player.isDead() ||
-		player.gameModeID() == uint8(config.GameModeSpectator) {
+	if s == nil || player == nil || w == nil || !onGround || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) ||
+		!finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) {
 		return 0
 	}
 	level := frostWalkerLevel(player.inventory.Get(item.SlotFeet))
@@ -1127,11 +1169,15 @@ func (s *session) trackFrostWalkerIce(key containerKey, delay int32) {
 		return
 	}
 	s.frostWalkerIce[key] = delay
+	s.r2009HasFrostWalkerIce.Store(true)
 	s.frostWalkerMu.Unlock()
 }
 
 // trackFrostWalkerIceCount 返回当前登记（仍在老化）的霜冰格数；测试与诊断用。
 func (s *session) trackFrostWalkerIceCount() int {
+	if !s.r2009HasFrostWalkerIce.Load() {
+		return 0
+	}
 	s.frostWalkerMu.Lock()
 	count := len(s.frostWalkerIce)
 	s.frostWalkerMu.Unlock()
@@ -1159,6 +1205,8 @@ type frostedIceTickRecord struct {
 	Remaining int32  `json:"remaining"`
 }
 
+const serverFrostedIceMaxEntries = 8192
+
 func (s *Server) trackServerFrostedIce(key containerKey, delay int32) {
 	if delay <= 0 {
 		delay = 1
@@ -1166,6 +1214,10 @@ func (s *Server) trackServerFrostedIce(key containerKey, delay int32) {
 	s.frostedIceMu.Lock()
 	if s.frostedIceTicks == nil {
 		s.frostedIceTicks = make(map[containerKey]int32)
+	}
+	if _, exists := s.frostedIceTicks[key]; !exists && len(s.frostedIceTicks) >= serverFrostedIceMaxEntries {
+		s.frostedIceMu.Unlock()
+		return
 	}
 	s.frostedIceTicks[key] = delay
 	s.frostedIceMu.Unlock()
@@ -1209,27 +1261,27 @@ func (s *Server) advanceServerFrostedIce() {
 
 // snapshotFrostedIceTicks 合并服务端与全部在线玩家登记的霜冰老化计划刻以便持久化。
 func (s *Server) snapshotFrostedIceTicks() []frostedIceTickRecord {
-	merged := make(map[containerKey]int32)
+	var merged map[containerKey]int32
 	s.frostedIceMu.Lock()
-	for key, rem := range s.frostedIceTicks {
-		if rem > 0 {
-			merged[key] = rem
+	if len(s.frostedIceTicks) > 0 {
+		merged = make(map[containerKey]int32, len(s.frostedIceTicks))
+		for key, rem := range s.frostedIceTicks {
+			if rem > 0 {
+				merged[key] = rem
+			}
 		}
 	}
 	s.frostedIceMu.Unlock()
-	s.mu.Lock()
-	online := make([]*session, 0, len(s.players))
-	for _, player := range s.players {
-		online = append(online, player)
-	}
-	s.mu.Unlock()
-	for _, player := range online {
-		if player == nil {
+	for _, player := range s.playerSnapshot() {
+		if player == nil || !player.r2009HasFrostWalkerIce.Load() {
 			continue
 		}
 		player.frostWalkerMu.Lock()
 		for key, rem := range player.frostWalkerIce {
 			if rem > 0 {
+				if merged == nil {
+					merged = make(map[containerKey]int32, len(player.frostWalkerIce))
+				}
 				if prev, ok := merged[key]; !ok || rem < prev {
 					merged[key] = rem
 				}
@@ -1267,10 +1319,14 @@ func (s *Server) restoreFrostedIceTicks(records []frostedIceTickRecord) {
 // advanceFrostWalkerIce 递减该玩家登记表里每个霜冰格的延迟，到期格逐个结算。
 // 到期格在锁外结算（结算会写方块/广播/刷新光照，不应持有会话锁）。
 func (s *session) advanceFrostWalkerIce(server *Server) {
+	if !s.r2009HasFrostWalkerIce.Load() {
+		return
+	}
 	var dueBuf [16]containerKey
 	due := dueBuf[:0]
 	s.frostWalkerMu.Lock()
 	if len(s.frostWalkerIce) == 0 {
+		s.r2009HasFrostWalkerIce.Store(false)
 		s.frostWalkerMu.Unlock()
 		return
 	}
@@ -1298,6 +1354,9 @@ func (s *session) advanceFrostWalkerIce(server *Server) {
 		} else {
 			delete(s.frostWalkerIce, key)
 		}
+	}
+	if len(s.frostWalkerIce) == 0 {
+		s.r2009HasFrostWalkerIce.Store(false)
 	}
 	s.frostWalkerMu.Unlock()
 }

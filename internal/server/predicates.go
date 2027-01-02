@@ -148,7 +148,7 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 		}
 	}
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 || (len(trimmed) == 4 && string(trimmed) == "null") {
 		return true, nil
 	}
 	switch trimmed[0] {
@@ -170,9 +170,11 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 			entity, _ := s.executeCurrentEntity(executeContext{source: source, actor: actor}, actor)
 			return advancementEntityPredicateMatches(trimmed, predicateEntityName(entity)), nil
 		}
-		var condition string
-		if err := json.Unmarshal(conditionRaw, &condition); err != nil {
-			return false, fmt.Errorf("谓词 condition 必须是字符串")
+		condition, ok := r1609ParseSimpleJSONString(conditionRaw)
+		if !ok {
+			if err := json.Unmarshal(conditionRaw, &condition); err != nil {
+				return false, fmt.Errorf("谓词 condition 必须是字符串")
+			}
 		}
 		condition = normalizeFunctionID(condition)
 		switch condition {
@@ -239,17 +241,24 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 			}
 			return s.predicateLocationMatches(predicate, source), nil
 		case "minecraft:block_match":
-			var blockName string
-			if v, ok := object["block"]; !ok || json.Unmarshal(v, &blockName) != nil {
+			v, ok := object["block"]
+			if !ok {
+				return false, nil
+			}
+			blockName, ok := r1609ParseSimpleJSONString(v)
+			if !ok && json.Unmarshal(v, &blockName) != nil {
 				return false, nil
 			}
 			w := s.worldFor(source.dim)
 			if w == nil {
 				return false, nil
 			}
-			state := w.BlockAt(int(source.x), int(source.y), int(source.z))
+			state, loaded := w.BlockAtLoaded(int(math.Floor(source.x)), int(math.Floor(source.y)), int(math.Floor(source.z)))
+			if !loaded {
+				return false, nil
+			}
 			name, _ := s.blockNameOf(state)
-			return advancementBlockPredicateMatches(mustJSON(blockName), name), nil
+			return advancementBlockIDMatches(blockName, name), nil
 		case "minecraft:value_check":
 			valueRaw, ok := object["value"]
 			if !ok {
@@ -280,8 +289,8 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 			return predicateNumberRangeContains(valueRaw, float64(time)), nil
 		case "minecraft:weather_check":
 			if raw, ok := object["raining"]; ok {
-				var want bool
-				if json.Unmarshal(raw, &want) != nil {
+				want, boolOK := r1609ParseJSONBool(raw)
+				if !boolOK {
 					return false, nil
 				}
 				if s.isRaining() != want {
@@ -289,8 +298,8 @@ func (s *Server) evaluatePredicateJSONDepth(raw json.RawMessage, actor *session,
 				}
 			}
 			if raw, ok := object["thundering"]; ok {
-				var want bool
-				if json.Unmarshal(raw, &want) != nil {
+				want, boolOK := r1609ParseJSONBool(raw)
+				if !boolOK {
 					return false, nil
 				}
 				if s.isThundering() != want {
@@ -347,15 +356,21 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 				return false
 			}
 		case "dimension":
-			var dim string
-			if err := json.Unmarshal(value, &dim); err != nil || dimensionName(source.dim) != normalizeFunctionID(dim) {
+			dim, ok := r1609ParseSimpleJSONString(value)
+			if !ok && json.Unmarshal(value, &dim) != nil {
+				return false
+			}
+			if dimensionName(source.dim) != normalizeFunctionID(dim) {
 				return false
 			}
 		case "block":
 			if w == nil {
 				return false
 			}
-			state := w.BlockAt(int(source.x), int(source.y), int(source.z))
+			state, loaded := w.BlockAtLoaded(int(math.Floor(source.x)), int(math.Floor(source.y)), int(math.Floor(source.z)))
+			if !loaded {
+				return false
+			}
 			blockName, _ := s.blockNameOf(state)
 			if !advancementBlockPredicateMatches(value, blockName) {
 				return false
@@ -364,7 +379,11 @@ func (s *Server) predicateLocationMatches(raw json.RawMessage, source commandSou
 			if w == nil {
 				return false
 			}
-			biome, ok := w.BiomeAt(int(source.x), int(source.z))
+			bx, bz := int(math.Floor(source.x)), int(math.Floor(source.z))
+			if !w.ChunkLoaded(bx, bz) {
+				return false
+			}
+			biome, ok := w.BiomeAt(bx, bz)
 			if !ok {
 				return false
 			}
@@ -445,12 +464,22 @@ func (s *Server) executeFunctionCondition(executor, actor *session, source comma
 	if player == nil {
 		return false, nil
 	}
-	execution := newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	depth := source.funcDepth
+	if depth >= maxFunctionRecursionDepth {
+		return false, nil
+	}
+	execution := source.funcExec
+	if execution == nil {
+		execution = newFunctionExecution(s.rules.maxCommandChainLengthLimit())
+	}
+	lineSource := source
+	lineSource.funcDepth = depth + 1
+	lineSource.funcExec = execution
 	for _, line := range lines {
 		if !execution.allow(player) {
 			break
 		}
-		s.executeFunctionLine(executor, player, source, line, 1, execution)
+		s.executeFunctionLine(executor, player, lineSource, line, depth+1, execution)
 	}
 	return true, nil
 }
@@ -458,6 +487,9 @@ func (s *Server) executeFunctionCondition(executor, actor *session, source comma
 // predicateNumberRangeContains 判断数值是否落在原版 NumberRange 形状中：
 // 直接数值为精确匹配，{min,max} 为闭区间。
 func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
+	if !finiteFloat64(value) {
+		return false
+	}
 	if number, ok := predicateJSONNumber(raw); ok {
 		return value == number
 	}
@@ -471,10 +503,10 @@ func predicateNumberRangeContains(raw json.RawMessage, value float64) bool {
 	if bounds.Min == nil && bounds.Max == nil {
 		return false
 	}
-	if bounds.Min != nil && value < *bounds.Min {
+	if bounds.Min != nil && (!finiteFloat64(*bounds.Min) || value < *bounds.Min) {
 		return false
 	}
-	if bounds.Max != nil && value > *bounds.Max {
+	if bounds.Max != nil && (!finiteFloat64(*bounds.Max) || value > *bounds.Max) {
 		return false
 	}
 	return true
@@ -487,16 +519,19 @@ func predicateJSONNumber(raw json.RawMessage) (float64, bool) {
 	}
 	switch trimmed[0] {
 	case 't':
-		if bytes.Equal(trimmed, []byte("true")) {
+		if len(trimmed) == 4 && string(trimmed) == "true" {
 			return 1, true
 		}
 		return 0, false
 	case 'f':
-		if bytes.Equal(trimmed, []byte("false")) {
+		if len(trimmed) == 5 && string(trimmed) == "false" {
 			return 0, true
 		}
 		return 0, false
 	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if parsed, ok := r1609ParseSimpleIntFloat(trimmed); ok {
+			return parsed, true
+		}
 		if isStrictJSONNumber(trimmed) {
 			parsed, err := strconv.ParseFloat(string(trimmed), 64)
 			if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
@@ -761,6 +796,9 @@ func jsonValueToSNBT(value any) (string, bool) {
 	case json.Number:
 		return typed.String(), true
 	case float64:
+		if !finiteFloat64(typed) {
+			return "", false
+		}
 		return strconv.FormatFloat(typed, 'g', -1, 64), true
 	case bool:
 		if typed {
@@ -780,25 +818,108 @@ func jsonValueToSNBT(value any) (string, bool) {
 				keys[j], keys[j-1] = keys[j-1], keys[j]
 			}
 		}
-		parts := make([]string, 0, len(keys))
-		for _, key := range keys {
+		var b strings.Builder
+		b.WriteByte('{')
+		for i, key := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
 			encoded, ok := jsonValueToSNBT(typed[key])
 			if !ok {
 				return "", false
 			}
-			parts = append(parts, key+":"+encoded)
+			b.WriteString(key)
+			b.WriteByte(':')
+			b.WriteString(encoded)
 		}
-		return "{" + strings.Join(parts, ",") + "}", true
+		b.WriteByte('}')
+		return b.String(), true
 	case []any:
-		parts := make([]string, 0, len(typed))
-		for _, item := range typed {
+		var b strings.Builder
+		b.WriteByte('[')
+		for i, item := range typed {
+			if i > 0 {
+				b.WriteByte(',')
+			}
 			encoded, ok := jsonValueToSNBT(item)
 			if !ok {
 				return "", false
 			}
-			parts = append(parts, encoded)
+			b.WriteString(encoded)
 		}
-		return "[" + strings.Join(parts, ",") + "]", true
+		b.WriteByte(']')
+		return b.String(), true
 	}
 	return "", false
+}
+
+// r1609ParseSimpleJSONString decodes a JSON string without escapes or control
+// characters without calling reflection-based json.Unmarshal.
+func r1609ParseSimpleJSONString(raw []byte) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
+		return "", false
+	}
+	inner := trimmed[1 : len(trimmed)-1]
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c == '\\' || c == '"' || c < 0x20 {
+			return "", false
+		}
+	}
+	return string(inner), true
+}
+
+// r1609ParseJSONBool decodes a JSON boolean literal without json.Unmarshal.
+func r1609ParseJSONBool(raw []byte) (bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 4 && string(trimmed) == "true" {
+		return true, true
+	}
+	if len(trimmed) == 5 && string(trimmed) == "false" {
+		return false, true
+	}
+	return false, false
+}
+
+// r1609ParseSimpleIntFloat parses strict JSON integer literals up to 15 digits
+// into float64 with zero heap allocations.
+func r1609ParseSimpleIntFloat(b []byte) (float64, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if b[0] == '-' {
+		neg = true
+		i = 1
+		if i >= len(b) {
+			return 0, false
+		}
+	}
+	if b[i] == '0' {
+		if i+1 == len(b) {
+			return 0, true
+		}
+		return 0, false
+	}
+	if b[i] < '1' || b[i] > '9' {
+		return 0, false
+	}
+	digits := len(b) - i
+	if digits > 15 {
+		return 0, false
+	}
+	var val int64
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		val = val*10 + int64(c-'0')
+	}
+	if neg {
+		val = -val
+	}
+	return float64(val), true
 }

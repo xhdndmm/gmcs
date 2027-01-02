@@ -16,6 +16,9 @@ const minecraftVersion = "1.21.11"
 
 // handleVersionCommand 实现 /version：显示服务端名称、Minecraft 版本与协议号。
 func (s *Server) handleVersionCommand(player *session) {
+	if s == nil || player == nil {
+		return
+	}
 	name := s.config.VersionName
 	if name == "" {
 		name = "gmcs"

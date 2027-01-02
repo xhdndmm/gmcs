@@ -5,7 +5,6 @@
 package vanilla
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -55,6 +54,10 @@ type Node struct {
 	Spline *Spline
 	// RarityMapper 是 weird_scaled_sampler 的映射方式（type_1/type_2）。
 	RarityMapper string
+	// r1602RarityKind / r1602CoordAxis are pre-encoded enum values to avoid
+	// string switches on hot evaluation paths.
+	r1602RarityKind uint8
+	r1602CoordAxis  uint8
 	// RefName 是被引用密度函数的注册名（本节点来自字符串引用时填充）。
 	RefName string
 	// CellHeight 是 find_top_surface 的网格高度。
@@ -68,6 +71,41 @@ type Node struct {
 	ToValue   float64
 	// From 是 old_blended_noise 的遗留参数（按原版 JSON 顺序保存）。
 	Legacy [5]float64
+}
+
+const (
+	r1602CoordUnknown uint8 = iota
+	r1602CoordX
+	r1602CoordY
+	r1602CoordZ
+)
+
+const (
+	r1602RarityUnknown uint8 = iota
+	r1602RarityType1
+	r1602RarityType2
+)
+
+func r1602CoordAxisOf(name string) uint8 {
+	switch name {
+	case "minecraft:x":
+		return r1602CoordX
+	case "minecraft:y":
+		return r1602CoordY
+	case "minecraft:z":
+		return r1602CoordZ
+	}
+	return r1602CoordUnknown
+}
+
+func r1602RarityKindOf(mapper string) uint8 {
+	switch mapper {
+	case "type_1":
+		return r1602RarityType1
+	case "type_2":
+		return r1602RarityType2
+	}
+	return r1602RarityUnknown
 }
 
 // Spline 是原版 spline 密度函数（沿某个坐标做三次插值）。
@@ -269,7 +307,10 @@ func parseNode(data *Data, where string, raw json.RawMessage) (*Node, []Problem)
 // 使 DAG 中多次引用的 flat_cache / cache_2d / interpolated / cache_once 共享
 // 同一个 *Node（与原版 Registry<DensityFunction> 语义一致），消除重复建格与重复求值。
 func trimLeftJSON(raw []byte) []byte {
-	return bytes.TrimLeft(raw, " \t\r\n")
+	for len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n') {
+		raw = raw[1:]
+	}
+	return raw
 }
 
 func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[string]*Node) (*Node, []Problem) {
@@ -292,7 +333,7 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 				// 原版内置的坐标密度函数没有 JSON 文件，直接按名字识别
 				// （DensityFunctions.Y/X/Z）。
 				if builtinCoordinateNode(name) {
-					node := &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name}
+					node := &Node{Type: "coordinate", Kind: nodeCoordinate, RefName: name, r1602CoordAxis: r1602CoordAxisOf(name)}
 					if memo != nil {
 						memo[name] = node
 					}
@@ -425,6 +466,7 @@ func parseNodeMemo(data *Data, where string, raw json.RawMessage, memo map[strin
 			continue
 		}
 		node.RarityMapper = value
+		node.r1602RarityKind = r1602RarityKindOf(value)
 	}
 	if schema.spline {
 		splineRaw, ok := object["spline"]

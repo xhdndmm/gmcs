@@ -503,32 +503,32 @@ func IsPaneName(name string) bool {
 
 func connectionMask(props map[string]string) (mask int, wet bool, ok bool) {
 	for key, value := range props {
+		var bit int
 		switch key {
-		case "north", "east", "south", "west":
-			parsed, valid := boolProperty(value)
-			if !valid {
-				return 0, false, false
-			}
-			if parsed {
-				switch key {
-				case "north":
-					mask |= 1
-				case "east":
-					mask |= 2
-				case "south":
-					mask |= 4
-				case "west":
-					mask |= 8
-				}
-			}
+		case "north":
+			bit = 1
+		case "east":
+			bit = 2
+		case "south":
+			bit = 4
+		case "west":
+			bit = 8
 		case "waterlogged":
 			parsed, valid := boolProperty(value)
 			if !valid {
 				return 0, false, false
 			}
 			wet = parsed
+			continue
 		default:
 			return 0, false, false
+		}
+		parsed, valid := boolProperty(value)
+		if !valid {
+			return 0, false, false
+		}
+		if parsed {
+			mask |= bit
 		}
 	}
 	return mask, wet, true
@@ -585,6 +585,7 @@ func WallState(name string, props map[string]string) (uint16, bool) {
 	sides := [4]int{}
 	wet := false
 	for key, value := range props {
+		var sideIdx int
 		switch key {
 		case "up":
 			parsed, valid := boolProperty(value)
@@ -596,38 +597,38 @@ func WallState(name string, props map[string]string) (uint16, bool) {
 			} else {
 				up = 0
 			}
-		case "north", "east", "south", "west":
-			side := -1
-			switch value {
-			case "none":
-				side = 0
-			case "low":
-				side = 1
-			case "tall":
-				side = 2
-			}
-			if side < 0 {
-				return 0, false
-			}
-			switch key {
-			case "north":
-				sides[0] = side
-			case "east":
-				sides[1] = side
-			case "south":
-				sides[2] = side
-			case "west":
-				sides[3] = side
-			}
+			continue
+		case "north":
+			sideIdx = 0
+		case "east":
+			sideIdx = 1
+		case "south":
+			sideIdx = 2
+		case "west":
+			sideIdx = 3
 		case "waterlogged":
 			parsed, valid := boolProperty(value)
 			if !valid {
 				return 0, false
 			}
 			wet = parsed
+			continue
 		default:
 			return 0, false
 		}
+		side := -1
+		switch value {
+		case "none":
+			side = 0
+		case "low":
+			side = 1
+		case "tall":
+			side = 2
+		}
+		if side < 0 {
+			return 0, false
+		}
+		sides[sideIdx] = side
 	}
 	mask := ((sides[0]*3+sides[1])*3+sides[2])*3 + sides[3]
 	state := table[up*81+mask]

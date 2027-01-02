@@ -5,8 +5,6 @@
 package server
 
 import (
-	"strings"
-
 	"gmcs/internal/protocol"
 )
 
@@ -66,7 +64,8 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [6]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) != 3 && len(fields) != 5 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/advancement grant|revoke <目标> <进度> [only <条件>]"))
 		return
@@ -108,6 +107,7 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
+	var msgBuf [256]byte
 	for _, target := range targets {
 		if target == nil || (target != player && !target.isJoined()) {
 			continue
@@ -117,18 +117,38 @@ func (s *Server) handleAdvancementCommand(player *session, source commandSource,
 			if s.grantAdvancementCriterion(target, adv.ID, only) {
 				s.awardAdvancementRewards(target, adv)
 			}
-			player.tryWrite(protocol.EncodeSystemChat("已授予 " + target.name + " 进度 " + adv.ID + " 的条件 " + only))
+			b := append(msgBuf[:0], "已授予 "...)
+			b = append(b, target.name...)
+			b = append(b, " 进度 "...)
+			b = append(b, adv.ID...)
+			b = append(b, " 的条件 "...)
+			b = append(b, only...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		case isGrant:
 			if s.grantAdvancement(target, adv.ID) {
 				s.awardAdvancementRewards(target, adv)
 			}
-			player.tryWrite(protocol.EncodeSystemChat("已授予 " + target.name + " 进度 " + adv.ID))
+			b := append(msgBuf[:0], "已授予 "...)
+			b = append(b, target.name...)
+			b = append(b, " 进度 "...)
+			b = append(b, adv.ID...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		case only != "":
 			s.revokeAdvancementCriterion(target, adv.ID, only)
-			player.tryWrite(protocol.EncodeSystemChat("已撤销 " + target.name + " 的进度 " + adv.ID + " 的条件 " + only))
+			b := append(msgBuf[:0], "已撤销 "...)
+			b = append(b, target.name...)
+			b = append(b, " 的进度 "...)
+			b = append(b, adv.ID...)
+			b = append(b, " 的条件 "...)
+			b = append(b, only...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		default:
 			s.revokeAdvancement(target, adv.ID)
-			player.tryWrite(protocol.EncodeSystemChat("已撤销 " + target.name + " 的进度 " + adv.ID))
+			b := append(msgBuf[:0], "已撤销 "...)
+			b = append(b, target.name...)
+			b = append(b, " 的进度 "...)
+			b = append(b, adv.ID...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		}
 	}
 }

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -222,14 +223,22 @@ type interactionActionRecord struct {
 	Timestamp int64  `json:"timestamp"`
 }
 
+var r1509RawFieldMapPool = sync.Pool{
+	New: func() any {
+		return make(map[string]json.RawMessage, 24)
+	},
+}
+
 func (r *displayRecord) UnmarshalJSON(data []byte) error {
 	type plain displayRecord
 	var value plain
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	var fields map[string]json.RawMessage
+	fields := r1509RawFieldMapPool.Get().(map[string]json.RawMessage)
 	if err := json.Unmarshal(data, &fields); err != nil {
+		clear(fields)
+		r1509RawFieldMapPool.Put(fields)
 		return err
 	}
 	*r = displayRecord(value)
@@ -237,6 +246,8 @@ func (r *displayRecord) UnmarshalJSON(data []byte) error {
 	for key := range fields {
 		r.present[key] = struct{}{}
 	}
+	clear(fields)
+	r1509RawFieldMapPool.Put(fields)
 	return nil
 }
 
@@ -738,7 +749,10 @@ func storedMobHeldItem(stack item.Stack) *playerItem {
 const maxPassengerDepth = 16
 
 func storedMobPassengers(passengers []*mob) []mobPassengerRecord {
-	return storedMobPassengersDepth(passengers, 0, make(map[*mob]struct{}))
+	if len(passengers) == 0 {
+		return nil
+	}
+	return storedMobPassengersDepth(passengers, 0, make(map[*mob]struct{}, len(passengers)))
 }
 
 func storedMobPassengersDepth(passengers []*mob, depth int, visited map[*mob]struct{}) []mobPassengerRecord {
@@ -755,7 +769,7 @@ func storedMobPassengersDepth(passengers []*mob, depth int, visited map[*mob]str
 		}
 		visited[m] = struct{}{}
 		out = append(out, mobPassengerRecord{
-			Type: mobKinds[m.Kind].name, UUID: hex.EncodeToString(m.UUID[:]),
+			Type: mobKinds[m.Kind].name, UUID: r1509FormatUUIDHex(m.UUID),
 			X: m.X, Y: m.Y, Z: m.Z, Yaw: m.Yaw, Pitch: m.Pitch, Health: m.Health,
 			CustomName: m.CustomName, CustomNameVisible: m.CustomNameVisible,
 			NoAI: m.NoAI, PersistenceRequired: m.PersistenceRequired,
@@ -866,14 +880,31 @@ func (s *Server) restoreMobPassengerDepthLocked(record *mobPassengerRecord, dim 
 	return m
 }
 
+func r1509LoadSingleStack(stored playerItem) item.Stack {
+	if stored.Count <= 0 {
+		return item.Empty()
+	}
+	stack, err := item.FromName(stored.Item, stored.Count)
+	if err != nil {
+		return item.Empty()
+	}
+	stack.PotionID = stored.Potion
+	stack.Damage = stored.Damage
+	stack.RepairCost = stored.RepairCost
+	stack.CustomName = stored.CustomName
+	stack.Enchantments = itemEnchantments(stored.Enchantments)
+	applyStoredTrim(&stack, stored)
+	applyStoredComponents(&stack, stored.Components)
+	return sanitizeStoredStack(stack)
+}
+
 // loadMobHeldItem 恢复 storedMobHeldItem 写出的携带物品；缺字段/无效物品
 // 返回空堆栈。
 func loadMobHeldItem(stored *playerItem) item.Stack {
 	if stored == nil {
 		return item.Empty()
 	}
-	stacks := loadStackSlots([]playerItem{*stored}, 1)
-	return stacks[0]
+	return r1509LoadSingleStack(*stored)
 }
 
 // storedMobJobSite 返回村民认领的工作站坐标；没有工作站时返回 nil
@@ -951,11 +982,17 @@ func loadMerchantOffers(records []merchantOfferRecord) []merchantOffer {
 	return result
 }
 
+func r1509FormatUUIDHex(uuid [16]byte) string {
+	var buf [32]byte
+	hex.Encode(buf[:], uuid[:])
+	return string(buf[:])
+}
+
 func leashHolderHex(uuid [16]byte) string {
 	if uuid == [16]byte{} {
 		return ""
 	}
-	return hex.EncodeToString(uuid[:])
+	return r1509FormatUUIDHex(uuid)
 }
 
 // storedStackSlots 把容器库存转换为带槽位下标的持久化记录（空槽省略）。
@@ -1008,6 +1045,12 @@ func loadStackSlots(records []playerItem, slots int) []item.Stack {
 	return stacks
 }
 
+var r1509EntityJSONBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 8192))
+	},
+}
+
 // saveEntities 把全部维度中的生物、掉落物与箭矢写入各自目录（原子写入）。
 func (s *Server) saveEntities() error {
 	s.entitySaveMu.Lock()
@@ -1057,7 +1100,7 @@ func (s *Server) saveEntities() error {
 		file := get(m.Dim)
 		record := mobRecord{
 			Type:                       mobKinds[m.Kind].name,
-			UUID:                       hex.EncodeToString(m.UUID[:]),
+			UUID:                       r1509FormatUUIDHex(m.UUID),
 			X:                          m.X,
 			Y:                          m.Y,
 			Z:                          m.Z,
@@ -1391,25 +1434,31 @@ func (s *Server) saveEntities() error {
 	}
 	s.entityMu.Unlock()
 
+	buf := r1509EntityJSONBufPool.Get().(*bytes.Buffer)
+	enc := json.NewEncoder(buf)
+	enc.SetIndent("", "  ")
 	var firstErr error
 	for _, file := range files {
-		content, err := json.MarshalIndent(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Crystals: file.crystals, Frames: file.frames, Displays: file.displays, AEClouds: file.aeClouds}, "", "  ")
+		buf.Reset()
+		err := enc.Encode(entityFile{Mobs: file.mobs, Items: file.items, Arrows: file.arrows, XPOrbs: file.xpOrbs, Vehicles: file.vehicles, Falling: file.falling, Paintings: file.paintings, Crystals: file.crystals, Frames: file.frames, Displays: file.displays, AEClouds: file.aeClouds})
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		content = append(content, '\n')
 		path := s.entityFilePath(file.dim)
 		// 与 players.json 一致走 writeAtomicFile：临时文件先 fsync 再 rename。
 		// 直接 os.WriteFile + rename 只保证名字替换的原子性，掉电/强制终止后
 		// 可能出现“entities.json 存在但为空或被截断”的损坏存档。
-		if err := writeAtomicFileWithBackup(path, content, 0o644); err != nil {
+		if err := writeAtomicFileWithBackup(path, buf.Bytes(), 0o644); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("写入 %s：%w", path, err)
 			}
 		}
+	}
+	if buf.Cap() <= r1509MaxPooledJSONBufCap {
+		r1509EntityJSONBufPool.Put(buf)
 	}
 	return firstErr
 }
@@ -2082,14 +2131,13 @@ func (s *Server) loadEntitiesFor(dim world.Dimension) error {
 		}
 		var content item.Stack
 		if record.Item != "" {
-			loaded := loadStackSlots([]playerItem{{
+			content = r1509LoadSingleStack(playerItem{
 				Item: record.Item, Count: 1, Potion: record.Potion,
 				Damage: record.Damage, RepairCost: record.RepairCost,
 				CustomName: record.CustomName, Enchantments: record.Enchantments,
 				TrimPattern: record.TrimPattern, TrimMaterial: record.TrimMaterial,
 				Components: record.Components,
-			}}, 1)
-			content = loaded[0]
+			})
 			if content.IsEmpty() {
 				continue
 			}

@@ -87,7 +87,7 @@ func (r *Router) placeLakeInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 			}
 		}
 	}
-	air := SurfaceBlock{Name: "minecraft:cave_air"}
+	fluidID := internBlock(fluid)
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
@@ -99,9 +99,9 @@ func (r *Router) placeLakeInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 					continue
 				}
 				if iy >= 4 {
-					world.SetBlock(px, py, pz, air)
+					world.SetBlockID(px, py, pz, blockIDCaveAir)
 				} else {
-					world.SetBlock(px, py, pz, fluid)
+					world.SetBlockID(px, py, pz, fluidID)
 				}
 			}
 		}
@@ -110,6 +110,7 @@ func (r *Router) placeLakeInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 	if barrier.IsAir() {
 		return
 	}
+	barrierID := internBlock(barrier)
 	for ix := 0; ix < 16; ix++ {
 		for iz := 0; iz < 16; iz++ {
 			for iy := 0; iy < 8; iy++ {
@@ -132,7 +133,7 @@ func (r *Router) placeLakeInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 					lakeBlockInTag(block, "minecraft:lava_pool_stone_cannot_replace") {
 					continue
 				}
-				world.SetBlock(px, py, pz, barrier)
+				world.SetBlockID(px, py, pz, barrierID)
 			}
 		}
 	}
@@ -264,13 +265,32 @@ func (s springConfiguration) matches(block SurfaceBlock) bool {
 }
 
 func (r *Router) placePatch(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, patch patchConfiguration, x, y, z int) {
-	for attempt := 0; attempt < patch.tries; attempt++ {
+	if patch.feature == nil || patch.tries <= 0 {
+		return
+	}
+	tries := patch.tries
+	if tries > 1024 {
+		tries = 1024
+	}
+	xzSpread := patch.xzSpread
+	if xzSpread < 0 {
+		xzSpread = 0
+	} else if xzSpread > 32 {
+		xzSpread = 32
+	}
+	yzSpread := patch.yzSpread
+	if yzSpread < 0 {
+		yzSpread = 0
+	} else if yzSpread > 32 {
+		yzSpread = 32
+	}
+	for attempt := 0; attempt < tries; attempt++ {
 		// RandomPatchFeature 对每个轴调用两次 nextInt(spread+1) 并相减；
 		// 不是一次 nextInt(2*spread+1) 再减 spread。两者范围相同，但随机流
 		// 消费和分布不同，会从结构中的下一个 feature piece 开始整体错位。
-		offsetX := x + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
-		offsetY := y + random.nextIntBounded(patch.yzSpread+1) - random.nextIntBounded(patch.yzSpread+1)
-		offsetZ := z + random.nextIntBounded(patch.xzSpread+1) - random.nextIntBounded(patch.xzSpread+1)
+		offsetX := x + random.nextIntBounded(xzSpread+1) - random.nextIntBounded(xzSpread+1)
+		offsetY := y + random.nextIntBounded(yzSpread+1) - random.nextIntBounded(yzSpread+1)
+		offsetZ := z + random.nextIntBounded(xzSpread+1) - random.nextIntBounded(xzSpread+1)
 		r.applyFeatureRef(chunk, world, random, patch.feature, offsetX, offsetY, offsetZ)
 	}
 }
@@ -284,7 +304,7 @@ func (r *Router) placeSimple(chunk *GeneratedChunk, random *legacyRandom, simple
 // 地面当成空气，导致跨区块的花/草/南瓜/西瓜整片缺失。
 func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom,
 	simple simpleBlockConfiguration, x, y, z int) {
-	if !simpleBlockInRange(chunk, world, x, y, z) || !treeViewBlockAt(chunk, world, x, y, z).IsAir() {
+	if !simpleBlockInRange(chunk, world, x, y, z) || !r1603IsAirID(treeViewBlockIDAt(chunk, world, x, y, z)) {
 		return
 	}
 	state := simple.provider.sampleAt(random, x, y, z)
@@ -299,7 +319,7 @@ func (r *Router) placeSimpleAt(chunk *GeneratedChunk, world *featureWorld, rando
 	// 原版 DoublePlantBlock 会同时放置上半部分；此前只放了下半部分，
 	// 留下“只有一格高”的悬空植物。这里补上 upper 状态。
 	if upper, ok := doublePlantUpperBlock(state); ok {
-		if simpleBlockInRange(chunk, world, x, y+1, z) && treeViewBlockAt(chunk, world, x, y+1, z).IsAir() {
+		if simpleBlockInRange(chunk, world, x, y+1, z) && r1603IsAirID(treeViewBlockIDAt(chunk, world, x, y+1, z)) {
 			if world != nil {
 				world.SetBlock(x, y+1, z, upper)
 			} else {
@@ -802,7 +822,8 @@ func (r *Router) placeTree(chunk *GeneratedChunk, world *featureWorld, random *l
 		configuration.trunkType == "minecraft:fancy_trunk_placer" {
 		r.placeTreeBranches(chunk, world, random, configuration, x, y, z, height)
 	}
-	leaves := make([]featurePosition, 0, 64)
+	var leavesBuf [64]featurePosition
+	leaves := leavesBuf[:0]
 	leafX, leafZ := x, z
 	switch configuration.foliageType {
 	case "minecraft:spruce_foliage_placer":
@@ -828,6 +849,7 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 	if branchCount > 3 {
 		branchCount = 3
 	}
+	var branchLeavesBuf [16]featurePosition
 	for branch := 0; branch < branchCount; branch++ {
 		startY := y + height - 2 - random.nextIntBounded(2)
 		length := 2
@@ -851,7 +873,8 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 			}
 		}
 		if chunk.InRange(bx, by+1, bz) {
-			r.placeFoliageLayer(chunk, world, random, configuration, bx, by+1, bz, 1, &[]featurePosition{})
+			bl := branchLeavesBuf[:0]
+			r.placeFoliageLayer(chunk, world, random, configuration, bx, by+1, bz, 1, &bl)
 		}
 	}
 }
@@ -861,10 +884,9 @@ func (r *Router) placeTreeBranches(chunk *GeneratedChunk, world *featureWorld, r
 // 因此距离 >= 3 的光源最多贡献 15 - 3 = 12 < 13；只需精确检查 1 跳（发光 >= 14）与
 // 经由 lightBlock <= 1 透光邻居的 2 跳（发光 >= 15）即可与 BlockLightEngine 完全等价。
 func mushroomHasBrightBlockLight(chunk *GeneratedChunk, world *featureWorld, x, y, z int) bool {
-	dirs := [6][3]int{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 	blockLightAttrs := func(bx, by, bz int) (emission, lightBlock uint8) {
 		id := treeViewBlockIDAt(chunk, world, bx, by, bz)
-		if id == blockIDAir {
+		if r1603IsAirID(id) {
 			return 0, 0
 		}
 		b := SurfaceBlockByID(id)
@@ -877,7 +899,7 @@ func mushroomHasBrightBlockLight(chunk *GeneratedChunk, world *featureWorld, x, 
 		}
 		return registry.BlockLightAttributes(state)
 	}
-	for _, d1 := range dirs {
+	for _, d1 := range r1603CardDirs {
 		n1x, n1y, n1z := x+d1[0], y+d1[1], z+d1[2]
 		em1, lb1 := blockLightAttrs(n1x, n1y, n1z)
 		if em1 >= 14 {
@@ -886,7 +908,7 @@ func mushroomHasBrightBlockLight(chunk *GeneratedChunk, world *featureWorld, x, 
 		if lb1 > 1 {
 			continue
 		}
-		for _, d2 := range dirs {
+		for _, d2 := range r1603CardDirs {
 			if d2[0] == -d1[0] && d2[1] == -d1[1] && d2[2] == -d1[2] {
 				continue
 			}

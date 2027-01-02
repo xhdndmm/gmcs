@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -338,6 +339,30 @@ func (s *Server) entityInRain(dim world.Dimension, x, y, z, maxY float64) bool {
 	return s.isRainingAt(dim, int(math.Floor(x)), top, int(math.Floor(z)))
 }
 
+var r1705SkyBlockBits = sync.OnceValue(func() [1024]uint64 {
+	var bits [1024]uint64
+	for _, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		for s := int(r.Start); s <= int(r.End); s++ {
+			st := uint16(s)
+			if st == world.AirBlock {
+				continue
+			}
+			if registry.BlockStateCollides(st) {
+				bits[st>>6] |= 1 << (st & 63)
+				continue
+			}
+			if _, isFluid := fluidInfoOf(st); isFluid {
+				bits[st>>6] |= 1 << (st & 63)
+			}
+		}
+	}
+	return bits
+})
+
 // skyExposedAt 报告方块位置上方（含自身）没有阻挡降水的方块。
 // 原版用 Heightmap.MOTION_BLOCKING 与 BlockState.blocksMotion()；
 // gmcs 用“该状态有碰撞形状”近似（水/火/草/花等不阻挡降水）。
@@ -356,6 +381,7 @@ func skyExposedAt(w *world.World, x, y, z int) bool {
 	if y < world.WorldMinY {
 		y = world.WorldMinY
 	}
+	skyBits := r1705SkyBlockBits()
 	var buf [16]uint16
 	for start := y; start <= column.TopY; start += len(buf) {
 		end := start + len(buf) - 1
@@ -364,10 +390,8 @@ func skyExposedAt(w *world.World, x, y, z int) bool {
 		}
 		n := w.LoadedColumn(x, start, end, z, buf[:])
 		for i := 0; i < n; i++ {
-			if registry.BlockStateCollides(buf[i]) {
-				return false
-			}
-			if _, isFluid := fluidInfoOf(buf[i]); isFluid {
+			st := buf[i]
+			if skyBits[st>>6]&(1<<(st&63)) != 0 {
 				return false
 			}
 		}

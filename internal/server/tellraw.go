@@ -6,7 +6,6 @@ package server
 
 import (
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -542,12 +541,39 @@ func appendTellrawValueDepth(dst []byte, value any, root bool, depth int, budget
 			}
 			return out, nil
 		}
-		return appendTellrawCompoundDepth(dst, map[string]any{"text": typed}, depth+1, budget)
+		if depth+1 > maxTellrawDepth {
+			return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+		}
+		if err := budget.consume(); err != nil {
+			return nil, err
+		}
+		dst = append(dst, nbtTagCompound)
+		dst = appendNBTFieldString(dst, "text", typed)
+		dst = append(dst, 0)
+		if err := checkTellrawEncodedSize(len(dst)); err != nil {
+			return nil, err
+		}
+		return dst, nil
 	case map[string]any:
 		return appendTellrawCompoundDepth(dst, typed, depth+1, budget)
 	case []any:
-		compound := map[string]any{"extra": typed}
-		return appendTellrawCompoundDepth(dst, compound, depth+1, budget)
+		if depth+1 > maxTellrawDepth {
+			return nil, fmt.Errorf("文本组件编码深度超过上限 %d", maxTellrawDepth)
+		}
+		if err := budget.consume(); err != nil {
+			return nil, err
+		}
+		dst = append(dst, nbtTagCompound)
+		var err error
+		dst, err = appendNBTComponentList(dst, "extra", typed, depth+2, budget)
+		if err != nil {
+			return nil, err
+		}
+		dst = append(dst, 0)
+		if err := checkTellrawEncodedSize(len(dst)); err != nil {
+			return nil, err
+		}
+		return dst, nil
 	default:
 		return nil, fmt.Errorf("不支持的文本组件类型 %T", value)
 	}
@@ -685,8 +711,12 @@ func appendNBTComponentList(dst []byte, name string, values []any, depth int, bu
 	dst = appendNBTName(dst, name)
 	dst = append(dst, nbtTagCompound)
 	dst = appendInt32(dst, int32(len(values)))
+	var scratch []byte
+	if len(values) > 0 {
+		scratch = make([]byte, 0, 64)
+	}
 	for _, value := range values {
-		element, err := appendTellrawValueDepth(nil, value, false, depth+1, budget)
+		element, err := appendTellrawValueDepth(scratch[:0], value, false, depth+1, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -695,6 +725,7 @@ func appendNBTComponentList(dst []byte, name string, values []any, depth int, bu
 			return nil, errors.New("列表元素必须是文本组件 Compound")
 		}
 		dst = append(dst, element[1:]...)
+		scratch = element
 		if err := checkTellrawEncodedSize(len(dst)); err != nil {
 			return nil, err
 		}
@@ -758,7 +789,8 @@ func appendScoreComponent(value any) ([]byte, error) {
 	if !ok || objective == "" {
 		return nil, errors.New("score 缺少 objective")
 	}
-	encoded := []byte{nbtTagCompound}
+	encoded := make([]byte, 1, 64)
+	encoded[0] = nbtTagCompound
 	encoded = appendNBTFieldString(encoded, "name", name)
 	encoded = appendNBTFieldString(encoded, "objective", objective)
 	for key := range fields {
@@ -779,8 +811,8 @@ func appendClickEvent(value any) ([]byte, error) {
 	if !ok || action == "" {
 		return nil, errors.New("click_event 缺少 action")
 	}
-	var encoded []byte
-	encoded = append(encoded, nbtTagCompound)
+	encoded := make([]byte, 1, 64)
+	encoded[0] = nbtTagCompound
 	encoded = appendNBTFieldString(encoded, "action", action)
 	field := ""
 	switch action {
@@ -860,7 +892,8 @@ func appendHoverEvent(value any, depth int, budget *tellrawEncodeBudget) ([]byte
 	if !ok || action == "" {
 		return nil, errors.New("hover_event 缺少 action")
 	}
-	encoded := []byte{nbtTagCompound}
+	encoded := make([]byte, 1, 64)
+	encoded[0] = nbtTagCompound
 	encoded = appendNBTFieldString(encoded, "action", action)
 	switch action {
 	case "show_text":
@@ -958,15 +991,45 @@ func normalizeResourceLocation(value string) string {
 	return value
 }
 
-func parseUUIDIntArray(value string) ([4]int32, error) {
-	cleaned := strings.ReplaceAll(strings.TrimSpace(value), "-", "")
-	var result [4]int32
-	if len(cleaned) != 32 {
-		return result, errors.New("UUID 必须是 32 个十六进制字符（可含连字符）")
+func r1505HexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
 	}
-	raw, err := hex.DecodeString(cleaned)
-	if err != nil {
-		return result, errors.New("UUID 含非十六进制字符")
+}
+
+func parseUUIDIntArray(value string) ([4]int32, error) {
+	s := strings.TrimSpace(value)
+	var result [4]int32
+	var raw [16]byte
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' {
+			continue
+		}
+		if n >= 32 {
+			return result, errors.New("UUID 必须是 32 个十六进制字符（可含连字符）")
+		}
+		v, ok := r1505HexVal(c)
+		if !ok {
+			return result, errors.New("UUID 含非十六进制字符")
+		}
+		if n&1 == 0 {
+			raw[n>>1] = v << 4
+		} else {
+			raw[n>>1] |= v
+		}
+		n++
+	}
+	if n != 32 {
+		return result, errors.New("UUID 必须是 32 个十六进制字符（可含连字符）")
 	}
 	for i := 0; i < 4; i++ {
 		result[i] = int32(binary.BigEndian.Uint32(raw[i*4 : i*4+4]))
@@ -1098,24 +1161,28 @@ func appendJSONNBTDepth(dst []byte, value any, depth int, budget *jsonNBTBudget)
 		if err := budget.consumeBytes(6); err != nil {
 			return nil, err
 		}
-		encoded := make([][]byte, len(typed))
+		tagOffset := len(dst) + 1
+		dst = append(dst, nbtTagList, 0)
+		dst = appendInt32(dst, int32(len(typed)))
+		if len(typed) == 0 {
+			return dst, nil
+		}
 		tag := byte(0)
+		var elemBuf [64]byte
+		scratch := elemBuf[:0]
 		for i, element := range typed {
-			child, err := appendJSONNBTDepth(nil, element, depth+1, budget)
+			child, err := appendJSONNBTDepth(scratch[:0], element, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
 			if i == 0 {
 				tag = child[0]
+				dst[tagOffset] = tag
 			} else if child[0] != tag {
 				return nil, errors.New("payload 列表元素必须是相同 NBT 类型")
 			}
-			encoded[i] = child
-		}
-		dst = append(dst, nbtTagList, tag)
-		dst = appendInt32(dst, int32(len(encoded)))
-		for _, child := range encoded {
 			dst = append(dst, child[1:]...)
+			scratch = child
 		}
 		return dst, nil
 	default:

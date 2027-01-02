@@ -6,9 +6,9 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -18,14 +18,18 @@ const datapackUsage = "用法：/datapack create <id> <name> | /datapack list [a
 
 // isValidDatapackID 校验数据包目录名（防路径穿越与非法文件名）。
 func isValidDatapackID(id string) bool {
-	if id == "" || id == "." || id == ".." || len(id) > 128 || strings.HasPrefix(id, ".") {
+	if id == "" || id == "." || id == ".." || len(id) > 128 || id[0] == '.' {
 		return false
 	}
-	if strings.Contains(id, "..") || strings.ContainsAny(id, `/\:*?"<>|`) {
-		return false
-	}
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		if c == '.' {
+			if i+1 < len(id) && id[i+1] == '.' {
+				return false
+			}
 			continue
 		}
 		return false
@@ -34,8 +38,8 @@ func isValidDatapackID(id string) bool {
 }
 
 func isValidDatapackToggleName(rawName string) bool {
-	name := strings.TrimSpace(rawName)
-	if name == "" || len(name) > 160 || strings.ContainsRune(name, '\x00') {
+	name := r1910TrimSpace(rawName)
+	if name == "" || len(name) > 160 || strings.IndexByte(name, 0) >= 0 {
 		return false
 	}
 	name = strings.TrimPrefix(name, "file/")
@@ -47,15 +51,15 @@ func isValidDatapackToggleName(rawName string) bool {
 
 // parseDatapackCreateName 解析 /datapack create <id> <name> 的显示名（支持普通字符串、引号字符串或 JSON text 组件）。
 func parseDatapackCreateName(raw string) string {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := r1910TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
-	if strings.HasPrefix(trimmed, "{") {
+	if trimmed[0] == '{' {
 		var comp struct {
 			Text string `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(trimmed), &comp); err == nil && strings.TrimSpace(comp.Text) != "" {
+		if err := json.Unmarshal([]byte(trimmed), &comp); err == nil && r1910TrimSpace(comp.Text) != "" {
 			return comp.Text
 		}
 	}
@@ -70,26 +74,26 @@ func (s *Server) handleDatapackCommand(player *session, rawArg string) commandRe
 	if s == nil || player == nil {
 		return commandFailure()
 	}
-	trimmed := strings.TrimSpace(rawArg)
+	trimmed := r1910TrimSpace(rawArg)
 	if trimmed == "" {
 		player.tryWrite(protocol.EncodeSystemChat(datapackUsage))
 		return commandFailure()
 	}
-	parts := strings.SplitN(trimmed, " ", 2)
-	action := strings.ToLower(parts[0])
+	action := trimmed
 	rest := ""
-	if len(parts) == 2 {
-		rest = strings.TrimSpace(parts[1])
+	if idx := strings.IndexByte(trimmed, ' '); idx >= 0 {
+		action = trimmed[:idx]
+		rest = r1910TrimSpace(trimmed[idx+1:])
 	}
 
-	switch action {
-	case "create":
+	switch {
+	case r1910EqualFoldASCII(action, "create"):
 		return s.handleDatapackCreate(player, rest)
-	case "list":
+	case r1910EqualFoldASCII(action, "list"):
 		return s.handleDatapackList(player, rest)
-	case "enable":
+	case r1910EqualFoldASCII(action, "enable"):
 		return s.handleDatapackToggle(player, rest, true)
-	case "disable":
+	case r1910EqualFoldASCII(action, "disable"):
 		return s.handleDatapackToggle(player, rest, false)
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(datapackUsage))
@@ -111,7 +115,7 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack create <id> <name>"))
 		return commandFailure()
 	}
-	id := strings.TrimSpace(rest[:sep])
+	id := r1910TrimSpace(rest[:sep])
 	name := parseDatapackCreateName(rest[sep+1:])
 	if !isValidDatapackID(id) {
 		player.tryWrite(protocol.EncodeSystemChat("无效的数据包 ID：" + id))
@@ -143,11 +147,11 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 		return commandFailure()
 	}
 	if _, err := os.Lstat(packDir); err == nil {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("数据包 %s 已存在", id)))
+		player.tryWrite(protocol.EncodeSystemChat("数据包 " + id + " 已存在"))
 		return commandFailure()
 	}
 	if _, err := os.Lstat(packDir + ".zip"); err == nil {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("同名压缩数据包 %s.zip 已存在", id)))
+		player.tryWrite(protocol.EncodeSystemChat("同名压缩数据包 " + id + ".zip 已存在"))
 		return commandFailure()
 	}
 
@@ -166,7 +170,13 @@ func (s *Server) handleDatapackCreate(player *session, rest string) commandResul
 		player.tryWrite(protocol.EncodeSystemChat("写入 pack.mcmeta 失败：" + err.Error()))
 		return commandFailure()
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已创建数据包 file/%s（%s）", id, name)))
+	var buf [256]byte
+	b := append(buf[:0], "已创建数据包 file/"...)
+	b = append(b, id...)
+	b = append(b, "（"...)
+	b = append(b, name...)
+	b = append(b, "）"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	return commandSuccess(1)
 }
 
@@ -174,21 +184,45 @@ func (s *Server) handleDatapackList(player *session, filter string) commandResul
 	if s == nil || player == nil {
 		return commandFailure()
 	}
-	mode := strings.ToLower(strings.TrimSpace(filter))
-	if mode != "" && mode != "available" && mode != "enabled" {
+	trimmed := r1910TrimSpace(filter)
+	isAvailable := r1910EqualFoldASCII(trimmed, "available")
+	isEnabled := r1910EqualFoldASCII(trimmed, "enabled")
+	if trimmed != "" && !isAvailable && !isEnabled {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/datapack list [available|enabled]"))
 		return commandFailure()
 	}
 	enabled, available := s.listDatapacks()
-	if mode == "available" {
+	if isAvailable {
 		if len(available) == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("没有额外未启用的可用数据包"))
 			return commandSuccess(0)
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("未启用的可用数据包（%d 个）：%s", len(available), strings.Join(available, ", "))))
+		var b strings.Builder
+		var numBuf [24]byte
+		b.WriteString("未启用的可用数据包（")
+		b.Write(strconv.AppendInt(numBuf[:0], int64(len(available)), 10))
+		b.WriteString(" 个）：")
+		for i, name := range available {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(name)
+		}
+		player.tryWrite(protocol.EncodeSystemChat(b.String()))
 		return commandSuccess(len(available))
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已启用 %d 个数据包：%s", len(enabled), strings.Join(enabled, ", "))))
+	var b strings.Builder
+	var numBuf [24]byte
+	b.WriteString("已启用 ")
+	b.Write(strconv.AppendInt(numBuf[:0], int64(len(enabled)), 10))
+	b.WriteString(" 个数据包：")
+	for i, name := range enabled {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(name)
+	}
+	player.tryWrite(protocol.EncodeSystemChat(b.String()))
 	return commandSuccess(len(enabled))
 }
 
@@ -196,7 +230,7 @@ func (s *Server) handleDatapackToggle(player *session, rawName string, enable bo
 	if s == nil || player == nil {
 		return commandFailure()
 	}
-	name := strings.TrimSpace(rawName)
+	name := r1910TrimSpace(rawName)
 	if name == "" {
 		if enable {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/datapack enable <name>"))
@@ -215,9 +249,9 @@ func (s *Server) handleDatapackToggle(player *session, rawName string, enable bo
 		return commandFailure()
 	}
 	if enable {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已启用数据包 %s", packName)))
+		player.tryWrite(protocol.EncodeSystemChat("已启用数据包 " + packName))
 	} else {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已禁用数据包 %s", packName)))
+		player.tryWrite(protocol.EncodeSystemChat("已禁用数据包 " + packName))
 	}
 	return commandSuccess(1)
 }

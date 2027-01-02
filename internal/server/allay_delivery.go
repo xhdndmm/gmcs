@@ -212,12 +212,14 @@ func (s *Server) deliverAllayGive(give pendingAllayGive) {
 	}
 	// liked_player 优先（原版 getItemDepositPosition 只把 liked_player /
 	// liked_noteblock 当作投递目标）；其他玩家仍按距离从近到远作为近似回退。
-	sort.SliceStable(give.candidates, func(i, j int) bool {
-		if give.candidates[i].liked != give.candidates[j].liked {
-			return give.candidates[i].liked
-		}
-		return give.candidates[i].distanceSq < give.candidates[j].distanceSq
-	})
+	if len(give.candidates) > 1 {
+		sort.SliceStable(give.candidates, func(i, j int) bool {
+			if give.candidates[i].liked != give.candidates[j].liked {
+				return give.candidates[i].liked
+			}
+			return give.candidates[i].distanceSq < give.candidates[j].distanceSq
+		})
+	}
 	for _, candidate := range give.candidates {
 		player := candidate.player
 		if player == nil || !player.isJoined() || player.isDead() ||

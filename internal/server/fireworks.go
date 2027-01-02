@@ -160,7 +160,8 @@ func (s *Server) spawnFireworkProjectile(dim world.Dimension, x, y, z, vx, vy, v
 	s.arrows[projectile.ID] = projectile
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, projectile.ID)
 	add := s.arrowAddEntityPacket(projectile)
-	metadata := protocol.EncodeEntityMetadataItem(projectile.ID, shown.AppendSlot(nil))
+	var slotBuf [64]byte
+	metadata := protocol.EncodeEntityMetadataItem(projectile.ID, shown.AppendSlot(slotBuf[:0]))
 	s.entityMu.Unlock()
 	for _, player := range targets {
 		player.tryWrite(add)

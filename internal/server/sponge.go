@@ -26,11 +26,88 @@ var cachedSpongeAbsorbSoundID = sync.OnceValue(func() cachedStaticID {
 	return cachedStaticID{id: id, ok: ok}
 })
 
+const (
+	r1907SpongeNotAbsorbable uint16 = 0xFFFF
+)
+
+// r1907WaterOrWaterloggedBits caches a flat bitset over all water and waterlogged block states.
+// Built once on first use and shared by concrete.go and sugar_cane.go.
+var r1907WaterOrWaterloggedBits = sync.OnceValue(func() []uint64 {
+	maxState := 0
+	for st := uint32(0); st <= 65535; st++ {
+		id := uint16(st)
+		if isWaterState(id) || registry.IsWaterloggedState(id) {
+			maxState = int(st)
+		}
+	}
+	if maxState == 0 {
+		return nil
+	}
+	bits := make([]uint64, (maxState>>6)+1)
+	for st := uint32(0); st <= uint32(maxState); st++ {
+		id := uint16(st)
+		if isWaterState(id) || registry.IsWaterloggedState(id) {
+			bits[st>>6] |= uint64(1) << (st & 63)
+		}
+	}
+	return bits
+})
+
+func r1907IsWaterOrWaterlogged(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	bits := r1907WaterOrWaterloggedBits()
+	idx := int(state >> 6)
+	if idx >= len(bits) {
+		return false
+	}
+	return bits[idx]&(uint64(1)<<(state&63)) != 0
+}
+
+// r1907SpongeAbsorbTable caches the post-absorption block state for every water/waterlogged state.
+// Value r1907SpongeNotAbsorbable means non-absorbable; world.AirBlock means water; any other value
+// is the precomputed dried state for a waterlogged block (avoiding BlockStateWaterloggedPair binary search).
+var r1907SpongeAbsorbTable = sync.OnceValue(func() []uint16 {
+	maxState := 0
+	for st := uint32(0); st <= 65535; st++ {
+		id := uint16(st)
+		if isWaterState(id) || registry.IsWaterloggedState(id) {
+			maxState = int(st)
+		}
+	}
+	if maxState == 0 {
+		return nil
+	}
+	table := make([]uint16, maxState+1)
+	for i := range table {
+		table[i] = r1907SpongeNotAbsorbable
+	}
+	for st := uint32(0); st <= uint32(maxState); st++ {
+		id := uint16(st)
+		if isWaterState(id) {
+			table[id] = world.AirBlock
+			continue
+		}
+		if registry.IsWaterloggedState(id) {
+			if dry, ok := registry.WaterloggedState(id, false); ok {
+				table[id] = dry
+			}
+		}
+	}
+	return table
+})
+
 type spongeBFSNode struct {
 	x    int
 	y    int
 	z    int
 	dist int
+}
+
+type r1907SpongeBFSNode struct {
+	dx, dy, dz int8
+	dist       uint8
 }
 
 // absorbSpongeWater 从海绵位置按 BFS 吸收周围连通的水，返回吸收的方块数。
@@ -39,11 +116,14 @@ func (s *Server) absorbSpongeWater(dim world.Dimension, w *world.World, x, y, z 
 	if s == nil || w == nil {
 		return 0
 	}
-	if _, ok := world.SectionIndex(y); !ok {
+	const maxY = world.WorldMinY + world.WorldHeight
+	if y < world.WorldMinY || y >= maxY {
 		return 0
 	}
-	var queue [spongeAbsorbLimit + 1]spongeBFSNode
-	queue[0] = spongeBFSNode{x: x, y: y, z: z, dist: 0}
+	absorbTable := r1907SpongeAbsorbTable()
+	tableLen := len(absorbTable)
+	var queue [spongeAbsorbLimit + 1]r1907SpongeBFSNode
+	queue[0] = r1907SpongeBFSNode{}
 	head, tail := 0, 1
 	absorbed := 0
 	for head < tail && absorbed < spongeAbsorbLimit {
@@ -53,28 +133,21 @@ func (s *Server) absorbSpongeWater(dim world.Dimension, w *world.World, x, y, z 
 			continue
 		}
 		ndist := cur.dist + 1
+		cx, cy, cz := x+int(cur.dx), y+int(cur.dy), z+int(cur.dz)
 		for _, d := range neighborOffsets6 {
 			if absorbed >= spongeAbsorbLimit {
 				break
 			}
-			bx, by, bz := cur.x+d[0], cur.y+d[1], cur.z+d[2]
-			if _, ok := world.SectionIndex(by); !ok {
+			bx, by, bz := cx+d[0], cy+d[1], cz+d[2]
+			if by < world.WorldMinY || by >= maxY {
 				continue
 			}
 			state := w.BlockAtNoLoad(bx, by, bz)
-			if state == world.AirBlock {
+			if state == world.AirBlock || int(state) >= tableLen {
 				continue
 			}
-			next := world.AirBlock
-			switch {
-			case isWaterState(state):
-			case registry.IsWaterloggedState(state):
-				dry, ok := registry.WaterloggedState(state, false)
-				if !ok {
-					continue
-				}
-				next = dry
-			default:
+			next := absorbTable[state]
+			if next == r1907SpongeNotAbsorbable {
 				continue
 			}
 			if !w.SetBlock(bx, by, bz, next) {
@@ -83,7 +156,12 @@ func (s *Server) absorbSpongeWater(dim world.Dimension, w *world.World, x, y, z 
 			s.broadcastBlockUpdate(dim, bx, by, bz, int32(next))
 			absorbed++
 			if ndist < spongeAbsorbRadius && tail < len(queue) {
-				queue[tail] = spongeBFSNode{x: bx, y: by, z: bz, dist: ndist}
+				queue[tail] = r1907SpongeBFSNode{
+					dx:   cur.dx + int8(d[0]),
+					dy:   cur.dy + int8(d[1]),
+					dz:   cur.dz + int8(d[2]),
+					dist: ndist,
+				}
 				tail++
 			}
 		}

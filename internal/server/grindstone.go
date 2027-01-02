@@ -154,14 +154,20 @@ func grindstoneComputeResult(input, additional item.Stack) item.Stack {
 //   - 累积惩罚重置为「诅咒数」次 min(2n+1, MaxInt32) 递增（无诅咒时为 0，
 //     即清除之前的铁砧惩罚）。
 func grindstoneRemoveNonCurses(stack item.Stack) item.Stack {
-	remaining := make([]item.EnchantmentEntry, 0, len(stack.Enchantments))
+	curseCount := 0
 	for _, entry := range stack.Enchantments {
 		if registry.EnchantmentIsCurse(entry.ID) {
-			remaining = append(remaining, entry)
+			curseCount++
 		}
 	}
-	if len(remaining) == 0 {
-		remaining = nil
+	var remaining []item.EnchantmentEntry
+	if curseCount > 0 {
+		remaining = make([]item.EnchantmentEntry, 0, curseCount)
+		for _, entry := range stack.Enchantments {
+			if registry.EnchantmentIsCurse(entry.ID) {
+				remaining = append(remaining, entry)
+			}
+		}
 	}
 	clone := stack
 	clone.Enchantments = remaining
@@ -216,10 +222,91 @@ func grindstoneMergeItems(input, additional item.Stack) item.Stack {
 		}
 		result.Damage = int32(rem)
 	}
-	// 把添加物的附魔并入结果（非诅咒写入后会被 removeNonCurses 清掉；
-	// 净效果是双方的诅咒取并集，结果已有的同名诅咒保留原等级）。
-	result.Enchantments = grindstoneMergeEnchantments(result.Enchantments, additional.Enchantments)
-	return grindstoneRemoveNonCurses(result)
+	// 直接合并并仅保留双方诅咒（与先 grindstoneMergeEnchantments 再
+	// grindstoneRemoveNonCurses 语义完全一致，且在无诅咒时零分配）。
+	result.Enchantments = r1608GrindstoneMergeCurses(result.Enchantments, additional.Enchantments)
+	if len(result.Enchantments) == 0 && registry.HasStoredEnchantments(result.ItemID) {
+		result.ItemID = plainBookItemID()
+	}
+	penalty := int32(0)
+	for range result.Enchantments {
+		penalty = increasedRepairCost(penalty)
+	}
+	result.RepairCost = penalty
+	return result
+}
+
+// r1608GrindstoneMergeCurses 仅合并双方诅咒附魔（按 ID 升序），
+// 语义等价于 grindstoneMergeEnchantments 后移除全部非诅咒附魔。
+func r1608GrindstoneMergeCurses(base, extra []item.EnchantmentEntry) []item.EnchantmentEntry {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	var buf [16]item.EnchantmentEntry
+	entries := buf[:0]
+	for _, entry := range base {
+		if !registry.EnchantmentIsCurse(entry.ID) {
+			continue
+		}
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				entries[i].Level = entry.Level
+				found = true
+				break
+			}
+		}
+		if !found {
+			entries = append(entries, entry)
+		}
+	}
+	for _, entry := range extra {
+		if !registry.EnchantmentIsCurse(entry.ID) {
+			continue
+		}
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	r1608SortEnchantmentEntries(entries)
+	out := make([]item.EnchantmentEntry, len(entries))
+	copy(out, entries)
+	return out
+}
+
+// r1608SortEnchantmentEntries 按附魔 ID 升序排序（小列表使用插入排序避免回调开销）。
+func r1608SortEnchantmentEntries(entries []item.EnchantmentEntry) {
+	if len(entries) <= 16 {
+		for i := 1; i < len(entries); i++ {
+			cur := entries[i]
+			j := i - 1
+			for j >= 0 && entries[j].ID > cur.ID {
+				entries[j+1] = entries[j]
+				j--
+			}
+			entries[j+1] = cur
+		}
+		return
+	}
+	slices.SortFunc(entries, func(a, b item.EnchantmentEntry) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
 }
 
 // grindstoneMergeEnchantments 复刻原版合并路径的附魔并入（dij.c 的 lambda）：
@@ -228,30 +315,47 @@ func grindstoneMergeEnchantments(base, extra []item.EnchantmentEntry) []item.Enc
 	if len(base) == 0 && len(extra) == 0 {
 		return nil
 	}
-	merged := make(map[int32]int32, len(base)+len(extra))
-	ids := make([]int32, 0, len(base)+len(extra))
+	var buf [16]item.EnchantmentEntry
+	var entries []item.EnchantmentEntry
+	if len(base)+len(extra) <= len(buf) {
+		entries = buf[:0]
+	} else {
+		entries = make([]item.EnchantmentEntry, 0, len(base)+len(extra))
+	}
 	for _, entry := range base {
-		if _, exists := merged[entry.ID]; !exists {
-			ids = append(ids, entry.ID)
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				entries[i].Level = entry.Level
+				found = true
+				break
+			}
 		}
-		merged[entry.ID] = entry.Level
+		if !found {
+			entries = append(entries, entry)
+		}
 	}
 	for _, entry := range extra {
-		if _, exists := merged[entry.ID]; exists {
-			// 结果已有该附魔：诅咒保留原等级；非诅咒覆盖（随后会被移除）。
-			if registry.EnchantmentIsCurse(entry.ID) {
-				continue
+		found := false
+		for i := range entries {
+			if entries[i].ID == entry.ID {
+				// 结果已有该附魔：诅咒保留原等级；非诅咒覆盖（随后会被移除）。
+				if !registry.EnchantmentIsCurse(entry.ID) {
+					entries[i].Level = entry.Level
+				}
+				found = true
+				break
 			}
-			merged[entry.ID] = entry.Level
-			continue
 		}
-		merged[entry.ID] = entry.Level
-		ids = append(ids, entry.ID)
+		if !found {
+			entries = append(entries, entry)
+		}
 	}
-	slices.Sort(ids)
-	entries := make([]item.EnchantmentEntry, 0, len(ids))
-	for _, id := range ids {
-		entries = append(entries, item.EnchantmentEntry{ID: id, Level: merged[id]})
+	r1608SortEnchantmentEntries(entries)
+	if len(base)+len(extra) <= len(buf) {
+		out := make([]item.EnchantmentEntry, len(entries))
+		copy(out, entries)
+		return out
 	}
 	return entries
 }
@@ -338,12 +442,12 @@ func (s *Server) sendGrindstoneContent(player *session) {
 	}
 	state.refreshResult()
 	backing := grindstoneSlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, grindstoneSlots)
+	var slotsBuf [grindstoneSlots][]byte
 	for i := 0; i < grindstoneSlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+		slotsBuf[i] = backing.Get(i).AppendSlot(nil)
 	}
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slotsBuf[:], player.getCursor().AppendSlot(nil)))
 }
 
 // closeGrindstone 关闭砂轮机窗口：两个输入槽归还背包（放不下则掉落）。

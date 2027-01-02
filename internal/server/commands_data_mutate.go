@@ -181,6 +181,10 @@ func (s *Server) handleDataBlockMutation(player *session, source commandSource, 
 		player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
 		return true
 	}
+	if !w.ChunkLoaded(x>>4, z>>4) {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+		return true
+	}
 	entity, err := w.BlockEntityAt(x, y, z)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat("读取方块实体失败：" + err.Error()))
@@ -503,6 +507,9 @@ func (s *Server) commandDataModifySource(player *session, source commandSource, 
 		w := s.worldFor(source.dim)
 		if w == nil {
 			return "", fmt.Errorf("目标维度不可用。")
+		}
+		if !w.ChunkLoaded(x>>4, z>>4) {
+			return "", fmt.Errorf("目标区块未加载。")
 		}
 		entity, err := w.BlockEntityAt(x, y, z)
 		if err != nil {
@@ -1332,6 +1339,11 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		if err != nil || parsed < 0 {
 			return fmt.Errorf("items 数量无效：%s", value)
 		}
+		if limit := registry.MaxStackSize(entity.Items[index].ItemID); limit > 0 && parsed > limit {
+			parsed = limit
+		} else if limit <= 0 && parsed > 64 {
+			parsed = 64
+		}
 		entity.Items[index].Count = parsed
 	case "id":
 		_, name, ok := resolveItemName(r1101TrimQuotesASCII(value))
@@ -1343,6 +1355,11 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 			return fmt.Errorf("items 物品无效：%s", value)
 		}
 		entity.Items[index].ItemID = id
+		if limit := registry.MaxStackSize(id); limit > 0 && entity.Items[index].Count > limit {
+			entity.Items[index].Count = limit
+		} else if limit <= 0 && entity.Items[index].Count > 64 {
+			entity.Items[index].Count = 64
+		}
 	case "damage":
 		parsed, err := parseCommandInt32(value)
 		if err != nil || parsed < 0 {
@@ -1379,7 +1396,11 @@ func setBlockEntityItemField(entity *world.BlockEntity, index int, field, value,
 		entity.Items[index] = containerItemFromStack(stack)
 	case "slot":
 		parsed, err := parseCommandInt32(value)
-		if err != nil || parsed < 0 || parsed > 255 {
+		capacity := blockEntityItemCapacity(entity)
+		if capacity <= 0 || capacity > maxCommandContainerSlots {
+			capacity = maxCommandContainerSlots
+		}
+		if err != nil || parsed < 0 || int(parsed) >= capacity {
 			return fmt.Errorf("items 槽位无效：%s", value)
 		}
 		moveBlockEntityItem(entity, index, int(parsed))
@@ -1645,6 +1666,13 @@ func parseCommandContainerItems(value string) ([]commandContainerItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("items 物品无效：%s", idText)
 		}
+		limit := stack.MaxStack()
+		if limit <= 0 {
+			limit = 64
+		}
+		if stack.Count > limit {
+			stack.Count = limit
+		}
 		if rawComponents, ok := snbtField(fields, "components"); ok {
 			applySNBTItemComponents(&stack, rawComponents)
 		}
@@ -1684,9 +1712,13 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 	if body == "" {
 		return make(map[string]string), nil
 	}
-	fields := splitTopLevel(body, ',')
-	result := make(map[string]string, len(fields))
-	for _, field := range fields {
+	capHint := 1
+	if strings.IndexByte(body, ',') >= 0 {
+		capHint = 4
+	}
+	result := make(map[string]string, capHint)
+	for pos := 0; pos <= len(body); {
+		field, next := r1410NextTopLevel(body, ',', pos)
 		colon := snbtKeyValueColon(field)
 		if colon < 0 {
 			return nil, fmt.Errorf("NBT 字段无效：%s", field)
@@ -1694,6 +1726,10 @@ func parseSimpleSNBT(raw string) (map[string]string, error) {
 		key := r1101TrimQuotesASCII(field[:colon])
 		value := r1101TrimSpaceASCII(field[colon+1:])
 		result[key] = value
+		if next < 0 {
+			break
+		}
+		pos = next
 	}
 	return result, nil
 }
@@ -1752,13 +1788,13 @@ func snbtFieldValue(fields map[string]string, key string) string {
 	return value
 }
 
-func splitTopLevel(body string, separator byte) []string {
-	parts := make([]string, 0, 4)
+// r1410NextTopLevel iterates top-level separator-delimited segments without allocating a slice.
+// It returns the trimmed segment and the next start offset, or next == -1 after the final segment.
+func r1410NextTopLevel(body string, separator byte, start int) (string, int) {
 	depth := 0
-	start := 0
 	var quote byte
 	escaped := false
-	for i := 0; i < len(body); i++ {
+	for i := start; i < len(body); i++ {
 		if escaped {
 			escaped = false
 			continue
@@ -1780,12 +1816,26 @@ func splitTopLevel(body string, separator byte) []string {
 			depth--
 		case separator:
 			if depth == 0 {
-				parts = append(parts, r1101TrimSpaceASCII(body[start:i]))
-				start = i + 1
+				return r1101TrimSpaceASCII(body[start:i]), i + 1
 			}
 		}
 	}
-	parts = append(parts, r1101TrimSpaceASCII(body[start:]))
+	return r1101TrimSpaceASCII(body[start:]), -1
+}
+
+func splitTopLevel(body string, separator byte) []string {
+	if strings.IndexByte(body, separator) < 0 {
+		return []string{r1101TrimSpaceASCII(body)}
+	}
+	parts := make([]string, 0, 4)
+	for pos := 0; pos <= len(body); {
+		part, next := r1410NextTopLevel(body, separator, pos)
+		parts = append(parts, part)
+		if next < 0 {
+			break
+		}
+		pos = next
+	}
 	return parts
 }
 
@@ -1849,11 +1899,15 @@ func (s *Server) setCommandEntityIndexedField(entity commandEntity, path, value,
 		if err != nil {
 			return err
 		}
+		f32 := float32(number)
+		if math.IsNaN(float64(f32)) || math.IsInf(float64(f32), 0) {
+			return fmt.Errorf("Rotation 数值超出范围：%s", value)
+		}
 		yaw, pitch := entity.yaw, entity.pitch
 		if index == 0 {
-			yaw = float32(number)
+			yaw = f32
 		} else {
-			pitch = float32(number)
+			pitch = f32
 		}
 		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, yaw, pitch)
 	case "inventory":
@@ -2039,6 +2093,11 @@ func (s *Server) setCommandPlayerInventoryField(player *session, slot int, field
 			return fmt.Errorf("Inventory 物品无效：%s", value)
 		}
 		stack.ItemID = id
+		if limit := stack.MaxStack(); limit > 0 && stack.Count > limit {
+			stack.Count = limit
+		} else if limit <= 0 && stack.Count > 64 {
+			stack.Count = 64
+		}
 		s.setCommandInventorySlot(player, slot, stack)
 	case "slot":
 		parsed, err := parseCommandInt32(value)
@@ -2413,9 +2472,15 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		}
 		entity.player.stateMu.Lock()
 		if strings.EqualFold(key, "foodlevel") {
-			entity.player.food = min(max(int32(number), 0), maxPlayerFood)
+			clamped := min(max(number, 0), float64(maxPlayerFood))
+			entity.player.food = int32(clamped)
 		} else {
-			entity.player.saturation = max(0, float32(number))
+			sat := float32(number)
+			if math.IsNaN(float64(sat)) || math.IsInf(float64(sat), 0) {
+				entity.player.stateMu.Unlock()
+				return fmt.Errorf("%s 数值超出范围：%s", key, value)
+			}
+			entity.player.saturation = max(0, sat)
 		}
 		h, f, sat := entity.player.health, entity.player.food, entity.player.saturation
 		entity.player.stateMu.Unlock()
@@ -2432,7 +2497,12 @@ func (s *Server) setCommandEntityFieldAt(entity commandEntity, key, value, actio
 		if err != nil {
 			return err
 		}
-		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, float32(values[0]), float32(values[1]))
+		yaw, pitch := float32(values[0]), float32(values[1])
+		if math.IsNaN(float64(yaw)) || math.IsInf(float64(yaw), 0) ||
+			math.IsNaN(float64(pitch)) || math.IsInf(float64(pitch), 0) {
+			return fmt.Errorf("Rotation 数值超出范围：%s", value)
+		}
+		return s.teleportCommandEntity(entity, entity.dim, entity.x, entity.y, entity.z, yaw, pitch)
 	}
 	if strings.Contains(key, ".") || strings.Contains(key, "[") {
 		return s.setCommandEntityNestedPath(entity, key, value, action, insertIndex)
@@ -2700,10 +2770,10 @@ func parseMobEquipmentStack(value string) (item.Stack, error) {
 			stack.Damage = parsed
 		}
 	}
-	if rawCount, ok := snbtField(fields, "Count"); ok {
-		if parsed, err := parseCommandInt(rawCount); err == nil && parsed > 0 {
-			stack.Count = int32(parsed)
-		}
+	if limit := registry.MaxStackSize(stack.ItemID); limit > 0 && stack.Count > limit {
+		stack.Count = limit
+	} else if limit <= 0 && stack.Count > 64 {
+		stack.Count = 64
 	}
 	return stack, nil
 }
@@ -3096,8 +3166,9 @@ func (s *Server) setMobEquipmentField(entity commandEntity, value, action string
 
 // armorStandPoseIndex 返回 Pose 复合值键对应的姿态下标；大小写不敏感。
 func armorStandPoseIndex(name string) (int, bool) {
+	trimmed := r1101TrimSpaceASCII(name)
 	for index, candidate := range armorStandPoseNBTNames {
-		if strings.EqualFold(r1101TrimSpaceASCII(name), candidate) {
+		if strings.EqualFold(trimmed, candidate) {
 			return index, true
 		}
 	}
@@ -3110,7 +3181,13 @@ func parseArmorStandPoseRotation(value string) ([3]float32, error) {
 	if err != nil {
 		return [3]float32{}, err
 	}
-	return [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}, nil
+	rot := [3]float32{float32(values[0]), float32(values[1]), float32(values[2])}
+	for _, v := range rot {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return [3]float32{}, fmt.Errorf("Pose 数值超出范围：%s", value)
+		}
+	}
+	return rot, nil
 }
 
 // parseArmorStandPoseUpdates 解析 Pose 复合值；只返回显式出现的分量。
@@ -3376,18 +3453,31 @@ func parseCommandFloatList(value string, want int) ([]float64, error) {
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return nil, fmt.Errorf("需要 [%d 个数值]", want)
 	}
-	parts := splitTopLevel(value[1:len(value)-1], ',')
-	if len(parts) != want {
-		return nil, fmt.Errorf("需要 %d 个数值", want)
-	}
+	body := value[1 : len(value)-1]
 	out := make([]float64, want)
-	for i, part := range parts {
+	start := 0
+	for i := 0; i < want; i++ {
+		if start > len(body) {
+			return nil, fmt.Errorf("需要 %d 个数值", want)
+		}
+		part, next := r1410NextTopLevel(body, ',', start)
+		if i < want-1 && next < 0 {
+			return nil, fmt.Errorf("需要 %d 个数值", want)
+		}
+		if i == want-1 && next >= 0 {
+			return nil, fmt.Errorf("需要 %d 个数值", want)
+		}
 		part = r1101TrimSpaceASCII(strings.TrimSuffix(strings.TrimSuffix(part, "d"), "f"))
 		number, err := strconv.ParseFloat(part, 64)
 		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 			return nil, fmt.Errorf("数值无效：%s", part)
 		}
 		out[i] = number
+		if next < 0 {
+			start = len(body) + 1
+		} else {
+			start = next
+		}
 	}
 	return out, nil
 }

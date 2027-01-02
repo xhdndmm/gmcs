@@ -107,6 +107,9 @@ func ParseClientBrand(data []byte) (string, error) {
 // 偏移范围由聊天确认窗口校验器判断（原版 LastSeenMessagesValidator.applyOffset），
 // 协议层只负责读出完整的 int 值。
 func ParseChatAck(packet []byte) (int32, error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDChatAck && packet[1] < 0x80 {
+		return int32(packet[1]), nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDChatAck {
 		return 0, fmt.Errorf("invalid chat ack packet")
@@ -125,6 +128,9 @@ func ParseChatAck(packet []byte) (int32, error) {
 // bundle_contents 列表下标两个 VarInt。原版构造器同样只读取两个 VarInt，
 // 下标合法性由容器菜单的 setSelectedBundleItemIndex 结算。
 func ParseSelectBundleItem(packet []byte) (slot, index int32, err error) {
+	if len(packet) == 3 && packet[0] == PlayServerboundPacketIDBundleItemSelected && packet[1] < 0x80 && packet[2] < 0x80 {
+		return int32(packet[1]), int32(packet[2]), nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDBundleItemSelected {
 		return 0, 0, fmt.Errorf("invalid select bundle item packet")
@@ -144,6 +150,10 @@ func ParseSelectBundleItem(packet []byte) (slot, index int32, err error) {
 // ParsePingRequest 解析 Ping Request 包：单个 int64 时间戳，服务端必须把
 // 同一个值放进 Pong Response 原样回送（原版 handlePingRequest）。
 func ParsePingRequest(packet []byte) (int64, error) {
+	if len(packet) == 9 && packet[0] == PlayServerboundPacketIDPingRequest {
+		v, _, _ := DecodeInt64(packet, 1)
+		return v, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPingRequest {
 		return 0, fmt.Errorf("invalid ping request packet")
@@ -160,9 +170,12 @@ func ParsePingRequest(packet []byte) (int64, error) {
 
 // EncodePongResponse 编码 Clientbound Pong Response：int64 原样回声。
 func EncodePongResponse(value int64) []byte {
-	packet := make([]byte, 0, 1+8)
-	packet = AppendVarInt(packet, int32(PlayPacketIDPongResponse))
-	return AppendInt64(packet, value)
+	u := uint64(value)
+	return []byte{
+		PlayPacketIDPongResponse,
+		byte(u >> 56), byte(u >> 48), byte(u >> 40), byte(u >> 32),
+		byte(u >> 24), byte(u >> 16), byte(u >> 8), byte(u),
+	}
 }
 
 // ParsePlayerAbilities 解析 Serverbound Player Abilities：唯一的 flags 字节。
@@ -170,6 +183,9 @@ func EncodePongResponse(value int64) []byte {
 // 读入后丢弃；服务端按 flying && mayfly 结算（见 ServerGamePacketListenerImpl
 // .handlePlayerAbilities）。
 func ParsePlayerAbilities(packet []byte) (flying bool, err error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDPlayerAbilities {
+		return packet[1]&0x02 != 0, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerAbilities {
 		return false, fmt.Errorf("invalid player abilities packet")
@@ -200,6 +216,13 @@ type PlayerMovementFlags struct {
 // 没有位移/转向但仍需更新着地或水平碰撞状态时发送，服务端
 // handleMovePlayer 把它写入 ServerPlayer（Entity.setOnGroundWithMovement）。
 func ParsePlayerMovementFlags(packet []byte) (PlayerMovementFlags, error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDPlayerMovementFlags {
+		raw := packet[1]
+		return PlayerMovementFlags{
+			OnGround:            raw&0x01 != 0,
+			HorizontalCollision: raw&0x02 != 0,
+		}, nil
+	}
 	var flags PlayerMovementFlags
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerMovementFlags {
@@ -218,6 +241,10 @@ func ParsePlayerMovementFlags(packet []byte) (PlayerMovementFlags, error) {
 // 目标实体的 UUID。原版 handleTeleportToEntityPacket 只在玩家处于旁观模式时
 // 按 UUID 在已加载实体中查找目标并传送，找不到则静默忽略。
 func ParseSpectate(packet []byte) (target [16]byte, err error) {
+	if len(packet) == 17 && packet[0] == PlayServerboundPacketIDSpectate {
+		copy(target[:], packet[1:17])
+		return target, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDSpectate {
 		return target, fmt.Errorf("invalid spectate packet")

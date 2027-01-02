@@ -14,6 +14,9 @@ import (
 // 加载或生成；区块不在内存时返回 false。调用方用完后应调用 Release 归还
 // 方块数组。
 func (w *World) VanillaChunkSnapshot(chunkX, chunkZ int) (*vanilla.GeneratedChunk, bool) {
+	if w == nil {
+		return nil, false
+	}
 	w.mu.RLock()
 	chunk := w.chunks[ChunkPos{X: chunkX, Z: chunkZ}]
 	w.mu.RUnlock()
@@ -25,13 +28,28 @@ func (w *World) VanillaChunkSnapshot(chunkX, chunkZ int) (*vanilla.GeneratedChun
 	dim := chunk.dim
 	snapshot := vanilla.NewGeneratedChunk(chunkX, chunkZ, dim.MinY(), dim.Height())
 	minY, maxY := dim.MinY(), dim.MinY()+dim.Height()
-	type stateNameEntry struct {
+	type r2002StateNameEntry struct {
 		state uint16
-		name  string
+		block vanilla.SurfaceBlock
 		ok    bool
 		valid bool
 	}
-	var cache [128]stateNameEntry
+	var cache [256]r2002StateNameEntry
+	lookupBlock := func(state uint16) (vanilla.SurfaceBlock, bool) {
+		slot := &cache[state&255]
+		if slot.valid && slot.state == state {
+			return slot.block, slot.ok
+		}
+		name, ok := registry.BlockNameByState(state)
+		var block vanilla.SurfaceBlock
+		if ok {
+			block = vanilla.SurfaceBlock{Name: name}
+		}
+		*slot = r2002StateNameEntry{state: state, block: block, ok: ok, valid: true}
+		return block, ok
+	}
+	baseX := chunkX * SectionSize
+	baseZ := chunkZ * SectionSize
 	for sectionIndex, section := range chunk.sections {
 		if section == nil || section.storage.allAir() {
 			continue
@@ -40,27 +58,77 @@ func (w *World) VanillaChunkSnapshot(chunkX, chunkZ int) (*vanilla.GeneratedChun
 		if baseY+SectionSize <= minY || baseY >= maxY {
 			continue
 		}
-		for index := 0; index < SectionVolume; index++ {
-			state := section.storage.at(index)
+		st := &section.storage
+		if st.bits == 0 {
+			state := st.uniform
 			if state == AirBlock {
 				continue
 			}
-			slot := &cache[state&127]
-			var name string
-			var ok bool
-			if slot.valid && slot.state == state {
-				name, ok = slot.name, slot.ok
-			} else {
-				name, ok = registry.BlockNameByState(state)
-				*slot = stateNameEntry{state: state, name: name, ok: ok, valid: true}
-			}
+			block, ok := lookupBlock(state)
 			if !ok {
 				continue
 			}
-			x := chunkX*SectionSize + (index & (SectionSize - 1))
-			z := chunkZ*SectionSize + ((index >> 4) & (SectionSize - 1))
+			for dy := 0; dy < SectionSize; dy++ {
+				y := baseY + dy
+				for dz := 0; dz < SectionSize; dz++ {
+					z := baseZ + dz
+					for dx := 0; dx < SectionSize; dx++ {
+						snapshot.SetBlock(baseX+dx, y, z, block)
+					}
+				}
+			}
+			continue
+		}
+		if st.validLayout() && st.bits <= 8 {
+			var paletteBlocks [256]vanilla.SurfaceBlock
+			var paletteValid [256]bool
+			var paletteAir [256]bool
+			for pi, state := range st.palette {
+				if state == AirBlock {
+					paletteAir[pi] = true
+					continue
+				}
+				block, ok := lookupBlock(state)
+				if ok {
+					paletteBlocks[pi] = block
+					paletteValid[pi] = true
+				}
+			}
+			bits := uint(st.bits)
+			mask := (uint64(1) << bits) - 1
+			paletteLen := len(st.palette)
+			data := st.data
+			perWord := 64 / bits
+			index := 0
+			for _, word := range data {
+				w := word
+				for slot := uint(0); slot < perWord && index < SectionVolume; slot++ {
+					raw := int(w & mask)
+					w >>= bits
+					if raw < paletteLen && !paletteAir[raw] && paletteValid[raw] {
+						x := baseX + (index & (SectionSize - 1))
+						z := baseZ + ((index >> 4) & (SectionSize - 1))
+						y := baseY + (index >> 8)
+						snapshot.SetBlock(x, y, z, paletteBlocks[raw])
+					}
+					index++
+				}
+			}
+			continue
+		}
+		for index := 0; index < SectionVolume; index++ {
+			state := st.at(index)
+			if state == AirBlock {
+				continue
+			}
+			block, ok := lookupBlock(state)
+			if !ok {
+				continue
+			}
+			x := baseX + (index & (SectionSize - 1))
+			z := baseZ + ((index >> 4) & (SectionSize - 1))
 			y := baseY + (index >> 8)
-			snapshot.SetBlock(x, y, z, vanilla.SurfaceBlock{Name: name})
+			snapshot.SetBlock(x, y, z, block)
 		}
 	}
 	return snapshot, true

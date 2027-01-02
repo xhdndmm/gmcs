@@ -63,13 +63,30 @@ func vanillaPlayerFilePath(worldDir, subdir string, uuid [16]byte) string {
 	var name [37]byte
 	hex.Encode(name[:32], uuid[:])
 	copy(name[32:], ".json")
-	return filepath.Join(worldDir, subdir, string(name[:]))
+	if worldDir == "" {
+		var b strings.Builder
+		b.Grow(len(subdir) + 1 + len(name))
+		b.WriteString(subdir)
+		b.WriteByte(filepath.Separator)
+		b.Write(name[:])
+		return b.String()
+	}
+	var b strings.Builder
+	b.Grow(len(worldDir) + 1 + len(subdir) + 1 + len(name))
+	b.WriteString(worldDir)
+	if !os.IsPathSeparator(worldDir[len(worldDir)-1]) {
+		b.WriteByte(filepath.Separator)
+	}
+	b.WriteString(subdir)
+	b.WriteByte(filepath.Separator)
+	b.Write(name[:])
+	return b.String()
 }
 
 // vanillaNamespaced 给缺少命名空间的注册名补上 minecraft:。
 func vanillaNamespaced(name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.Contains(name, ":") {
+	if name == "" || strings.IndexByte(name, ':') >= 0 {
 		return name
 	}
 	return "minecraft:" + name
@@ -149,12 +166,12 @@ func writeVanillaPlayerStats(worldDir string, uuid [16]byte, records []storedSta
 		}
 		entries[name] = record.Value
 	}
-	content, err := json.MarshalIndent(file, "", "  ")
+	buf, err := r1709MarshalIndentNewline(file)
 	if err != nil {
 		return err
 	}
-	content = append(content, '\n')
-	return writeAtomicFile(vanillaPlayerFilePath(worldDir, vanillaPlayerStatsDir, uuid), content, 0o644)
+	defer r1709PutJSONBuf(buf)
+	return writeAtomicFile(vanillaPlayerFilePath(worldDir, vanillaPlayerStatsDir, uuid), buf.Bytes(), 0o644)
 }
 
 // readVanillaPlayerAdvancements 从 advancements/<uuid>.json 读取进度。只
@@ -213,10 +230,13 @@ func readVanillaPlayerAdvancements(worldDir string, uuid [16]byte) ([]advancemen
 // null/空字符串视为未完成。
 func vanillaCriterionCompleted(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
+	if len(trimmed) == 0 || bytes.Equal(trimmed, r1709NullJSON) {
 		return false
 	}
 	if trimmed[0] == '"' {
+		if len(trimmed) >= 2 && trimmed[len(trimmed)-1] == '"' && bytes.IndexByte(trimmed[1:len(trimmed)-1], '\\') < 0 {
+			return len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) != 0
+		}
 		var text string
 		if err := json.Unmarshal(trimmed, &text); err != nil {
 			return false
@@ -232,12 +252,14 @@ func vanillaCriterionCompleted(raw json.RawMessage) bool {
 	}
 	for _, value := range object {
 		val := bytes.TrimSpace(value)
-		if len(val) != 0 && string(val) != "null" {
+		if len(val) != 0 && !bytes.Equal(val, r1709NullJSON) {
 			return true
 		}
 	}
 	return false
 }
+
+var r1709NullJSON = []byte("null")
 
 // writeVanillaPlayerAdvancements 把进度写入 advancements/<uuid>.json。
 // 条件时间戳使用保存时刻（UTC），格式与原版一致。
@@ -270,12 +292,12 @@ func writeVanillaPlayerAdvancements(worldDir string, uuid [16]byte, records []ad
 		}
 		file.Data[id] = vanillaAdvancementProgress{Criteria: criteria, Done: true}
 	}
-	content, err := json.MarshalIndent(file, "", "  ")
+	buf, err := r1709MarshalIndentNewline(file)
 	if err != nil {
 		return err
 	}
-	content = append(content, '\n')
-	return writeAtomicFile(vanillaPlayerFilePath(worldDir, vanillaPlayerAdvancementsDir, uuid), content, 0o644)
+	defer r1709PutJSONBuf(buf)
+	return writeAtomicFile(vanillaPlayerFilePath(worldDir, vanillaPlayerAdvancementsDir, uuid), buf.Bytes(), 0o644)
 }
 
 // vanillaPlayerFileExists 报告玩家对应的原版 JSON 是否存在，用于避免为
@@ -315,7 +337,7 @@ func writeVanillaPlayerExtras(worldDir string, record playerRecord) error {
 	// players.json 的 UUID 通常是 32 位十六进制，旧测试/外部写入也可能使用
 	// 带连字符的 36 位标准形式；两种都接受。
 	uuidText := record.UUID
-	if strings.ContainsRune(uuidText, '-') {
+	if strings.IndexByte(uuidText, '-') >= 0 {
 		uuidText = strings.ReplaceAll(uuidText, "-", "")
 	}
 	uuid, err := parseMobUUID(uuidText)

@@ -30,7 +30,7 @@ func resolveCreeperTarget(ctx *aiContext) (*session, float64) {
 		return nil, 0
 	}
 	m, stats := ctx.m, ctx.stats
-	if stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
+	if stats.passive || (!m.Angry && mobNeutralUntilProvoked(m.Kind)) {
 		return nil, 0
 	}
 	return selectAITargetPlayer(ctx, nil)
@@ -73,14 +73,19 @@ func (g *goalCreeperCore) step(ctx *aiContext) {
 		return
 	}
 	m := ctx.m
-	if ctx.playerTarget != nil {
-		m.TargetName = ctx.playerTarget.name
-	} else {
+	playerTarget := ctx.playerTarget
+	targetDist := ctx.playerTargetDistance
+	stats := ctx.stats
+	if playerTarget != nil {
+		if m.TargetName != playerTarget.name {
+			m.TargetName = playerTarget.name
+		}
+	} else if m.TargetName != "" {
 		m.TargetName = ""
 	}
 	// 原版苦力怕躲避猫/豹猫：未点燃时 6 格内发现猫/豹猫先远离；已点燃保持
 	// 引信。legacy 在此分支提前返回，只同步移动并递减冷却。
-	if moved, handled := ctx.s.tickCreeperAvoidCats(ctx.w, m, ctx.stats); handled {
+	if moved, handled := ctx.s.tickCreeperAvoidCats(ctx.w, m, stats); handled {
 		if moved {
 			ctx.queueMove()
 		}
@@ -94,12 +99,12 @@ func (g *goalCreeperCore) step(ctx *aiContext) {
 	}
 	attemptedMove := false
 	moved := false
-	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
-		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+	if playerTarget != nil && targetDist <= stats.followRange {
+		px, py, pz, _, _ := playerTarget.playerPosition()
 		hasSight := math.Abs(py-m.Y) < 3 &&
 			attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 		previousSwell := m.Fuse
-		swell, primed, exploded := creeperSwellStep(m, ctx.playerTargetDistance, hasSight)
+		swell, primed, exploded := creeperSwellStep(m, targetDist, hasSight)
 		if primed {
 			ctx.q.priming = append(ctx.q.priming, pendingPriming{
 				mobID: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z,
@@ -117,7 +122,7 @@ func (g *goalCreeperCore) step(ctx *aiContext) {
 		// 正在膨胀或保持膨胀时站定；未进入膨胀/正在衰减时继续接近目标。
 		if swell <= previousSwell {
 			attemptedMove = true
-			moved = ctx.navigateCore(px, py, pz, ctx.stats.walkSpeed)
+			moved = ctx.navigateCore(px, py, pz, stats.walkSpeed)
 		}
 	} else {
 		if m.Sitting {

@@ -36,6 +36,42 @@ func respawnAnchorTable() respawnAnchorStateTable {
 	return respawnAnchorTableCache()
 }
 
+type r1908RespawnAnchorMeta struct {
+	states         [5]uint16
+	valid          [5]bool
+	glowstoneID    int32
+	hasGlowstone   bool
+	chargeSound    int32
+	hasChargeSound bool
+	setSpawnSound  int32
+	hasSetSpawn    bool
+}
+
+var r1908RespawnAnchorMetaCache = sync.OnceValue(func() r1908RespawnAnchorMeta {
+	var m r1908RespawnAnchorMeta
+	t := respawnAnchorTable()
+	m.states = t.states
+	for charges := 0; charges <= 4; charges++ {
+		_, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{
+			"charges": string(rune('0' + charges)),
+		})
+		m.valid[charges] = ok
+	}
+	if id, err := registry.ItemID("minecraft:glowstone"); err == nil {
+		m.glowstoneID = id
+		m.hasGlowstone = true
+	}
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.respawn_anchor.charge"); ok {
+		m.chargeSound = id
+		m.hasChargeSound = true
+	}
+	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.respawn_anchor.set_spawn"); ok {
+		m.setSpawnSound = id
+		m.hasSetSpawn = true
+	}
+	return m
+})
+
 func r1308RespawnAnchorCharges(t respawnAnchorStateTable, state uint16) (int, bool) {
 	for charges, candidate := range t.states {
 		if candidate == state {
@@ -54,41 +90,37 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 	if _, ok := world.SectionIndex(use.Y); !ok {
 		return false
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != respawnAnchorName {
-		return false
-	}
-	charges := 0
-	rawCharges := props["charges"]
-	if len(rawCharges) == 1 && rawCharges[0] >= '0' && rawCharges[0] <= '4' {
-		charges = int(rawCharges[0] - '0')
+	meta := r1908RespawnAnchorMetaCache()
+	charges := -1
+	for c := 0; c <= 4; c++ {
+		if meta.valid[c] && meta.states[c] == state {
+			charges = c
+			break
+		}
 	}
 	if charges < 0 {
-		charges = 0
-	} else if charges > 4 {
-		charges = 4
+		return false
 	}
 	slot := player.selectedHotbarSlot()
 	held := player.inventory.Get(slot)
-	heldName, _ := registry.ItemName(held.ItemID)
-	if charges < 4 && heldName == "minecraft:glowstone" && held.Count > 0 {
+	if charges < 4 && meta.hasGlowstone && held.ItemID == meta.glowstoneID && held.Count > 0 {
 		creative := player.gameModeID() == uint8(config.GameModeCreative)
-		glowstoneID := held.ItemID
-		next, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{"charges": string(rune('0' + charges + 1))})
-		if !ok {
+		if !meta.valid[charges+1] {
 			return false
 		}
+		next := meta.states[charges+1]
 		if !w.SetBlock(use.X, use.Y, use.Z, next) {
 			return false
 		}
 		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
 		if !creative {
-			if after, ok := player.inventory.ConsumeMatching(slot, glowstoneID, 1); ok {
-				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(nil)))
+			if after, ok := player.inventory.ConsumeMatching(slot, meta.glowstoneID, 1); ok {
+				var slotBuf [64]byte
+				player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), after.AppendSlot(slotBuf[:0])))
 			}
 		}
-		if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.respawn_anchor.charge"); ok {
-			s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, sound)
+		if meta.hasChargeSound {
+			s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+0.5, float64(use.Z)+0.5, meta.chargeSound)
 		}
 		return true
 	}
@@ -114,13 +146,15 @@ func (s *Server) tryUseRespawnAnchor(player *session, w *world.World, dim world.
 	if charges == 1 {
 		s.playRespawnAnchorDepleteSoundF45(dim, [3]int{use.X, use.Y, use.Z})
 	}
-	next, ok := registry.BlockStateWithProps(respawnAnchorName, map[string]string{"charges": string(rune('0' + charges - 1))})
-	if ok && w.SetBlock(use.X, use.Y, use.Z, next) {
-		s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+	if meta.valid[charges-1] {
+		next := meta.states[charges-1]
+		if w.SetBlock(use.X, use.Y, use.Z, next) {
+			s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
+		}
 	}
 	player.tryWrite(protocol.EncodeSystemChat("已设置重生点。"))
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.respawn_anchor.set_spawn"); ok {
-		s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+1, float64(use.Z)+0.5, sound)
+	if meta.hasSetSpawn {
+		s.playSoundAt(dim, float64(use.X)+0.5, float64(use.Y)+1, float64(use.Z)+0.5, meta.setSpawnSound)
 	}
 	return true
 }

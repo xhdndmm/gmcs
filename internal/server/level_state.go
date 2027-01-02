@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,36 @@ import (
 	"gmcs/internal/world"
 )
 
-const maxLevelStateFileBytes = 16 << 20
+const (
+	maxLevelStateFileBytes = 16 << 20
+	r1709MaxPooledJSONBuf  = 256 << 10
+)
+
+var r1709JSONBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+func r1709MarshalIndentNewline(v any) (*bytes.Buffer, error) {
+	buf := r1709JSONBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		r1709PutJSONBuf(buf)
+		return nil, err
+	}
+	return buf, nil
+}
+
+func r1709PutJSONBuf(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > r1709MaxPooledJSONBuf {
+		return
+	}
+	buf.Reset()
+	r1709JSONBufPool.Put(buf)
+}
 
 // readRegularFileLimited refuses symlinks/non-regular files and caps reads to maxBytes.
 func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
@@ -38,14 +68,32 @@ func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
+	initCap := int64(512)
+	if sz := info.Size(); sz >= 0 {
+		initCap = sz + 1
 	}
-	if int64(len(data)) > maxBytes {
+	if initCap > maxBytes+1 {
+		initCap = maxBytes + 1
+	}
+	buf := make([]byte, 0, int(initCap))
+	limited := io.LimitReader(f, maxBytes+1)
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, readErr := limited.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
+		}
+	}
+	if int64(len(buf)) > maxBytes {
 		return nil, fmt.Errorf("文件过大（超过 %d 字节）：%s", maxBytes, path)
 	}
-	return data, nil
+	return buf, nil
 }
 
 // 主世界级别状态持久化（gmcs 自定义 level.json，不是原版 level.dat）。
@@ -360,18 +408,24 @@ func (s *Server) loadLevelState() error {
 	if len(state.FrostedIceTicks) > 0 {
 		s.restoreFrostedIceTicks(state.FrostedIceTicks)
 	}
-	for _, stored := range state.Spawns {
-		dim, ok := world.ParseDimension(stored.Dimension)
-		if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
-			slog.Warn("跳过无效的世界出生点", "dimension", stored.Dimension)
-			continue
-		}
+	if len(state.Spawns) > 0 {
 		s.spawnMu.Lock()
 		s.worldMu.Lock()
-		if s.spawns == nil {
-			s.spawns = make(map[world.Dimension]spawnPoint)
+		for _, stored := range state.Spawns {
+			dim, ok := world.ParseDimension(stored.Dimension)
+			if !ok || !finiteFloat(stored.X) || !finiteFloat(stored.Y) || !finiteFloat(stored.Z) {
+				s.worldMu.Unlock()
+				s.spawnMu.Unlock()
+				slog.Warn("跳过无效的世界出生点", "dimension", stored.Dimension)
+				s.spawnMu.Lock()
+				s.worldMu.Lock()
+				continue
+			}
+			if s.spawns == nil {
+				s.spawns = make(map[world.Dimension]spawnPoint, len(state.Spawns))
+			}
+			s.spawns[dim] = spawnPoint{x: stored.X, y: stored.Y, z: stored.Z}
 		}
-		s.spawns[dim] = spawnPoint{x: stored.X, y: stored.Y, z: stored.Z}
 		s.worldMu.Unlock()
 		s.spawnMu.Unlock()
 	}
@@ -468,15 +522,15 @@ func (s *Server) saveLevelState() error {
 	_ = s.saveDataStorage()
 	_ = s.saveRaids()
 
-	content, err := json.MarshalIndent(state, "", "  ")
+	buf, err := r1709MarshalIndentNewline(state)
 	if err != nil {
 		return err
 	}
-	content = append(content, '\n')
+	defer r1709PutJSONBuf(buf)
 	path := filepath.Join(s.config.WorldDir, levelFileName)
 	levelSaveMu.Lock()
 	defer levelSaveMu.Unlock()
-	if err := writeAtomicFile(path, content, 0o644); err != nil {
+	if err := writeAtomicFile(path, buf.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("写入 %s：%w", path, err)
 	}
 	return s.mirrorVanillaLevelDat(state)

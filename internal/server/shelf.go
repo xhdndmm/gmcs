@@ -473,7 +473,7 @@ func (s *Server) applyShelfState(dim world.Dimension, w *world.World, pos [3]int
 		return false
 	}
 	next := uint16(offset)
-	if !t.valid[next-t.minState] || t.byState[next-t.minState].name != info.name {
+	if !t.valid[next-t.minState] || t.byState[next-t.minState].base != info.base {
 		return false
 	}
 	if !w.SetBlock(pos[0], pos[1], pos[2], next) {

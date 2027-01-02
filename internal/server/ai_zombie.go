@@ -45,9 +45,11 @@ func resolveZombieTargets(ctx *aiContext) (*session, float64, *mob) {
 		return nil, 0, nil
 	}
 	m, stats := ctx.m, ctx.stats
-	nearest, nearestDistance := selectAITargetPlayer(ctx, func(source aiTargetSource) bool {
-		return stats.passive || (mobNeutralUntilProvoked(m.Kind) && !m.Angry)
-	})
+	var nearest *session
+	var nearestDistance float64
+	if !stats.passive && !(mobNeutralUntilProvoked(m.Kind) && !m.Angry) {
+		nearest, nearestDistance = selectAITargetPlayer(ctx, nil)
+	}
 	var prey *mob
 	switch {
 	case ctx.s == nil:
@@ -190,7 +192,7 @@ func (g *goalZombieCore) step(ctx *aiContext) {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
 		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
 			ctx.playerTarget = nil
-		} else if m.Kind == mobDrowned && mobHoldsTrident(m) && ctx.s.tridentTypeID != 0 {
+		} else if m.Kind == mobDrowned && r1804HoldsTrident(m) && ctx.s.tridentTypeID != 0 {
 			clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 			switch {
 			case clear && ctx.playerTargetDistance >= 3 && ctx.playerTargetDistance <= 10:

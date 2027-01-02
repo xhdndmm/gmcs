@@ -5,16 +5,18 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var r1810ErrLootDimUnavailable = errors.New("当前维度不可用")
 
 const lootCommandUsage = "用法：/loot give <目标> loot <战利品表> | /loot spawn <x> <y> <z> loot <战利品表> | " +
 	"/loot insert <x> <y> <z> loot <战利品表> | " +
@@ -30,20 +32,21 @@ const lootCommandUsage = "用法：/loot give <目标> loot <战利品表> | /lo
 // 表 id 支持命名空间与原版简写（无命名空间时补 minecraft:）；注册表中不
 // 存在的表会先尝试从世界 datapacks 惰性加载。
 func (s *Server) handleLootCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [10]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 		return
 	}
-	switch strings.ToLower(fields[0]) {
+	switch r1810ToLowerASCII(fields[0]) {
 	case "give":
-		if len(fields) != 4 || !strings.EqualFold(fields[2], "loot") {
+		if len(fields) != 4 || !r1810EqualFoldASCII(fields[2], "loot") {
 			player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 			return
 		}
 		s.executeLootGive(player, source, fields[1], fields[3])
 	case "spawn":
-		if len(fields) != 6 || !strings.EqualFold(fields[4], "loot") {
+		if len(fields) != 6 || !r1810EqualFoldASCII(fields[4], "loot") {
 			player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 			return
 		}
@@ -66,7 +69,7 @@ func (s *Server) handleLootCommand(player *session, source commandSource, argume
 		}
 		s.executeLootSpawn(player, source.dim, x, y, z, fields[5])
 	case "insert":
-		if len(fields) != 6 || !strings.EqualFold(fields[4], "loot") {
+		if len(fields) != 6 || !r1810EqualFoldASCII(fields[4], "loot") {
 			player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 			return
 		}
@@ -81,7 +84,7 @@ func (s *Server) handleLootCommand(player *session, source commandSource, argume
 		}
 		s.executeLootInsert(player, source.dim, x, y, z, fields[5])
 	case "replace":
-		if len(fields) != 8 || !strings.EqualFold(fields[1], "block") || !strings.EqualFold(fields[6], "loot") {
+		if len(fields) != 8 || !r1810EqualFoldASCII(fields[1], "block") || !r1810EqualFoldASCII(fields[6], "loot") {
 			player.tryWrite(protocol.EncodeSystemChat(lootCommandUsage))
 			return
 		}
@@ -159,17 +162,35 @@ func (s *Server) executeLootGive(executor *session, source commandSource, target
 		executor.tryWrite(protocol.EncodeSystemChat("没有匹配的玩家。"))
 		return
 	}
+	var buf [128]byte
 	if given == 1 {
-		executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"已给予 %s %d 个物品", lastTarget.name, total)))
+		b := append(buf[:0], "已给予 "...)
+		b = append(b, lastTarget.name...)
+		b = append(b, ' ')
+		b = strconv.AppendInt(b, total, 10)
+		b = append(b, " 个物品"...)
+		executor.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
-	executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"已给予 %d 名玩家共 %d 个物品", given, total)))
+	b := append(buf[:0], "已给予 "...)
+	b = strconv.AppendInt(b, int64(given), 10)
+	b = append(b, " 名玩家共 "...)
+	b = strconv.AppendInt(b, total, 10)
+	b = append(b, " 个物品"...)
+	executor.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 // executeLootSpawn 在指定位置抽取一次战利品表并生成带拾取延迟的掉落实体。
 func (s *Server) executeLootSpawn(player *session, dim world.Dimension, x, y, z float64, tableID string) {
+	w := s.worldFor(dim)
+	if w == nil {
+		player.tryWrite(protocol.EncodeSystemChat("当前维度不可用"))
+		return
+	}
+	if !w.ChunkLoaded(int(math.Floor(x)), int(math.Floor(z))) {
+		player.tryWrite(protocol.EncodeSystemChat("目标区块未加载"))
+		return
+	}
 	table, err := s.lootCommandTable(tableID)
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
@@ -184,7 +205,11 @@ func (s *Server) executeLootSpawn(player *session, dim world.Dimension, x, y, z 
 		total += int64(stack.Count)
 		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已生成 %d 个物品", total)))
+	var buf [64]byte
+	b := append(buf[:0], "已生成 "...)
+	b = strconv.AppendInt(b, total, 10)
+	b = append(b, " 个物品"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 // executeLootInsert 在指定方块位置抽取一次战利品表，把掉落尽量插入该位置
@@ -216,11 +241,18 @@ func (s *Server) executeLootInsert(player *session, dim world.Dimension, x, y, z
 		}
 	}
 	target.commit()
-	message := fmt.Sprintf("已向容器 %s 插入 %d 个物品", blockName, inserted)
+	var buf [192]byte
+	b := append(buf[:0], "已向容器 "...)
+	b = append(b, blockName...)
+	b = append(b, " 插入 "...)
+	b = strconv.AppendInt(b, inserted, 10)
+	b = append(b, " 个物品"...)
 	if overflow > 0 {
-		message += fmt.Sprintf("（%d 个物品因容器已满未插入）", overflow)
+		b = append(b, "（"...)
+		b = strconv.AppendInt(b, overflow, 10)
+		b = append(b, " 个物品因容器已满未插入）"...)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(message))
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 // executeLootReplaceBlock 在指定方块位置抽取一次战利品表，并用第一个掉落
@@ -237,9 +269,14 @@ func (s *Server) executeLootReplaceBlock(player *session, dim world.Dimension, x
 		return
 	}
 	defer target.close()
+	var buf [192]byte
 	if slot >= len(target.items) {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"槽位超出容器范围：%d（有效范围 0–%d）", slot, len(target.items)-1)))
+		b := append(buf[:0], "槽位超出容器范围："...)
+		b = strconv.AppendInt(b, int64(slot), 10)
+		b = append(b, "（有效范围 0–"...)
+		b = strconv.AppendInt(b, int64(len(target.items)-1), 10)
+		b = append(b, "）"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
 	var replaced item.Stack
@@ -250,16 +287,27 @@ func (s *Server) executeLootReplaceBlock(player *session, dim world.Dimension, x
 	target.markTouched(slot)
 	target.commit()
 	if replaced.IsEmpty() {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-			"已清空容器 %s 的槽位 %d", blockName, slot)))
+		b := append(buf[:0], "已清空容器 "...)
+		b = append(b, blockName...)
+		b = append(b, " 的槽位 "...)
+		b = strconv.AppendInt(b, int64(slot), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
-	itemName, ok := registry.ItemName(replaced.ItemID)
-	if !ok {
-		itemName = fmt.Sprintf("#%d", replaced.ItemID)
+	b := append(buf[:0], "已将容器 "...)
+	b = append(b, blockName...)
+	b = append(b, " 的槽位 "...)
+	b = strconv.AppendInt(b, int64(slot), 10)
+	b = append(b, " 替换为 "...)
+	if itemName, ok := registry.ItemName(replaced.ItemID); ok {
+		b = append(b, itemName...)
+	} else {
+		b = append(b, '#')
+		b = strconv.AppendInt(b, int64(replaced.ItemID), 10)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf(
-		"已将容器 %s 的槽位 %d 替换为 %s ×%d", blockName, slot, itemName, replaced.Count)))
+	b = append(b, " ×"...)
+	b = strconv.AppendInt(b, int64(replaced.Count), 10)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 // lootBlockContainer 取得方块位置处容器的槽位事务：非容器、维度不可用或
@@ -267,18 +315,30 @@ func (s *Server) executeLootReplaceBlock(player *session, dim world.Dimension, x
 func (s *Server) lootBlockContainer(dim world.Dimension, x, y, z int) (*transferTarget, string, error) {
 	w := s.worldFor(dim)
 	if w == nil {
-		return nil, "", fmt.Errorf("当前维度不可用")
+		return nil, "", r1810ErrLootDimUnavailable
 	}
-	_, blockName, ok := s.containerForState(w.BlockAt(x, y, z))
+	state, loaded := w.BlockAtLoaded(x, y, z)
+	if !loaded {
+		return nil, "", errors.New("目标区块未加载")
+	}
+	_, blockName, ok := s.containerForState(state)
 	if !ok {
 		if blockName == "" {
-			blockName = fmt.Sprintf("(%d, %d, %d)", x, y, z)
+			var buf [64]byte
+			b := append(buf[:0], '(')
+			b = strconv.AppendInt(b, int64(x), 10)
+			b = append(b, ", "...)
+			b = strconv.AppendInt(b, int64(y), 10)
+			b = append(b, ", "...)
+			b = strconv.AppendInt(b, int64(z), 10)
+			b = append(b, ')')
+			blockName = string(b)
 		}
-		return nil, "", fmt.Errorf("该方块不是容器：%s", blockName)
+		return nil, "", errors.New("该方块不是容器：" + blockName)
 	}
 	target := s.acquireTransferTarget(dim, [3]int{x, y, z})
 	if target == nil {
-		return nil, "", fmt.Errorf("无法读取容器：%s", blockName)
+		return nil, "", errors.New("无法读取容器：" + blockName)
 	}
 	return target, blockName, nil
 }
@@ -295,5 +355,5 @@ func (s *Server) lootCommandTable(id string) (lootTable, error) {
 	if table, ok := s.lootTableByID(id); ok {
 		return table, nil
 	}
-	return lootTable{}, fmt.Errorf("未知战利品表：%s", id)
+	return lootTable{}, errors.New("未知战利品表：" + id)
 }

@@ -187,20 +187,274 @@ var (
 	}()
 	gameRuleRawTrue  = json.RawMessage("true")
 	gameRuleRawFalse = json.RawMessage("false")
+
+	// r1606GameRuleEntries indexes both canonical and short rule names to their
+	// spec and compact integer accessor ID, eliminating redundant map lookups
+	// and string switches in get/set/raw hot paths.
+	r1606GameRuleEntries = func() map[string]r1606GameRuleEntry {
+		index := make(map[string]r1606GameRuleEntry, len(gameRuleSpecs)*2)
+		for _, spec := range gameRuleSpecs {
+			entry := r1606GameRuleEntry{spec: spec}
+			if spec.kind == gameRuleBool {
+				entry.boolID = r1606BoolRuleIDFromCanonical(spec.name)
+			} else {
+				entry.intID = r1606IntRuleIDFromCanonical(spec.name)
+			}
+			index[spec.name] = entry
+			if short, ok := strings.CutPrefix(spec.name, "minecraft:"); ok {
+				index[short] = entry
+			}
+		}
+		return index
+	}()
+	r1606BoolIDByCanonical = func() map[string]r1606BoolRuleID {
+		index := make(map[string]r1606BoolRuleID, len(gameRuleSpecs))
+		for _, spec := range gameRuleSpecs {
+			if spec.kind == gameRuleBool {
+				index[spec.name] = r1606BoolRuleIDFromCanonical(spec.name)
+			}
+		}
+		return index
+	}()
+	r1606IntIDByCanonical = func() map[string]r1606IntRuleID {
+		index := make(map[string]r1606IntRuleID, len(gameRuleSpecs))
+		for _, spec := range gameRuleSpecs {
+			if spec.kind == gameRuleInt {
+				index[spec.name] = r1606IntRuleIDFromCanonical(spec.name)
+			}
+		}
+		return index
+	}()
+	r1606RawInt0     = json.RawMessage("0")
+	r1606RawInt1     = json.RawMessage("1")
+	r1606RawInt3     = json.RawMessage("3")
+	r1606RawInt8     = json.RawMessage("8")
+	r1606RawInt10    = json.RawMessage("10")
+	r1606RawInt24    = json.RawMessage("24")
+	r1606RawInt80    = json.RawMessage("80")
+	r1606RawInt100   = json.RawMessage("100")
+	r1606RawInt128   = json.RawMessage("128")
+	r1606RawInt32768 = json.RawMessage("32768")
+	r1606RawInt65536 = json.RawMessage("65536")
 )
+
+type r1606BoolRuleID uint8
+
+const (
+	r1606BoolNone r1606BoolRuleID = iota
+	r1606BoolAdvanceWeather
+	r1606BoolAdvanceTime
+	r1606BoolKeepInventory
+	r1606BoolMobGriefing
+	r1606BoolNaturalHealthRegen
+	r1606BoolSpawnMobs
+	r1606BoolShowDeathMessages
+	r1606BoolBlockDrops
+	r1606BoolMobDrops
+	r1606BoolSpawnPhantoms
+	r1606BoolEntityDrops
+	r1606BoolRaids
+	r1606BoolElytraMovementCheck
+	r1606BoolPlayerMovementCheck
+	r1606BoolImmediateRespawn
+	r1606BoolLimitedCrafting
+	r1606BoolCommandBlocksWork
+	r1606BoolShowAdvancementMessages
+	r1606BoolSpawnPatrols
+	r1606BoolSpawnWanderingTraders
+	r1606BoolSpawnWardens
+	r1606BoolSpawnerBlocksWork
+	r1606BoolSpreadVines
+	r1606BoolLocatorBar
+	r1606BoolFallDamage
+	r1606BoolDrowningDamage
+	r1606BoolFireDamage
+	r1606BoolFreezeDamage
+	r1606BoolPVP
+	r1606BoolTNTExplodes
+	r1606BoolEnderPearlsVanishOnDeath
+	r1606BoolAllowEnteringNetherPortals
+	r1606BoolCommandBlockOutput
+	r1606BoolSpawnMonsters
+	r1606BoolGlobalSoundEvents
+	r1606BoolReducedDebugInfo
+)
+
+type r1606IntRuleID uint8
+
+const (
+	r1606IntNone r1606IntRuleID = iota
+	r1606IntFireSpreadRadiusAroundPlayer
+	r1606IntMaxCommandSequenceLength
+	r1606IntMaxBlockModifications
+	r1606IntPlayersSleepingPercentage
+	r1606IntRandomTickSpeed
+	r1606IntMaxSnowAccumulationHeight
+	r1606IntRespawnRadius
+	r1606IntMaxEntityCramming
+	r1606IntMaxCommandForks
+	r1606IntPlayersNetherPortalCreativeDelay
+	r1606IntPlayersNetherPortalDefaultDelay
+	r1606IntMaxMinecartSpeed
+)
+
+type r1606GameRuleEntry struct {
+	spec   gameRuleSpec
+	boolID r1606BoolRuleID
+	intID  r1606IntRuleID
+}
+
+func r1606BoolRuleIDFromCanonical(canonical string) r1606BoolRuleID {
+	switch canonical {
+	case "minecraft:advance_weather":
+		return r1606BoolAdvanceWeather
+	case "minecraft:advance_time":
+		return r1606BoolAdvanceTime
+	case "minecraft:keep_inventory":
+		return r1606BoolKeepInventory
+	case "minecraft:mob_griefing":
+		return r1606BoolMobGriefing
+	case "minecraft:natural_health_regeneration":
+		return r1606BoolNaturalHealthRegen
+	case "minecraft:spawn_mobs":
+		return r1606BoolSpawnMobs
+	case "minecraft:show_death_messages":
+		return r1606BoolShowDeathMessages
+	case "minecraft:block_drops":
+		return r1606BoolBlockDrops
+	case "minecraft:mob_drops":
+		return r1606BoolMobDrops
+	case "minecraft:spawn_phantoms":
+		return r1606BoolSpawnPhantoms
+	case "minecraft:entity_drops":
+		return r1606BoolEntityDrops
+	case "minecraft:raids":
+		return r1606BoolRaids
+	case "minecraft:elytra_movement_check":
+		return r1606BoolElytraMovementCheck
+	case "minecraft:player_movement_check":
+		return r1606BoolPlayerMovementCheck
+	case "minecraft:immediate_respawn":
+		return r1606BoolImmediateRespawn
+	case "minecraft:limited_crafting":
+		return r1606BoolLimitedCrafting
+	case "minecraft:command_blocks_work":
+		return r1606BoolCommandBlocksWork
+	case "minecraft:show_advancement_messages":
+		return r1606BoolShowAdvancementMessages
+	case "minecraft:spawn_patrols":
+		return r1606BoolSpawnPatrols
+	case "minecraft:spawn_wandering_traders":
+		return r1606BoolSpawnWanderingTraders
+	case "minecraft:spawn_wardens":
+		return r1606BoolSpawnWardens
+	case "minecraft:spawner_blocks_work":
+		return r1606BoolSpawnerBlocksWork
+	case "minecraft:spread_vines":
+		return r1606BoolSpreadVines
+	case "minecraft:locator_bar":
+		return r1606BoolLocatorBar
+	case "minecraft:fall_damage":
+		return r1606BoolFallDamage
+	case "minecraft:drowning_damage":
+		return r1606BoolDrowningDamage
+	case "minecraft:fire_damage":
+		return r1606BoolFireDamage
+	case "minecraft:freeze_damage":
+		return r1606BoolFreezeDamage
+	case "minecraft:pvp":
+		return r1606BoolPVP
+	case "minecraft:tnt_explodes":
+		return r1606BoolTNTExplodes
+	case "minecraft:ender_pearls_vanish_on_death":
+		return r1606BoolEnderPearlsVanishOnDeath
+	case "minecraft:allow_entering_nether_using_portals":
+		return r1606BoolAllowEnteringNetherPortals
+	case "minecraft:command_block_output":
+		return r1606BoolCommandBlockOutput
+	case "minecraft:spawn_monsters":
+		return r1606BoolSpawnMonsters
+	case "minecraft:global_sound_events":
+		return r1606BoolGlobalSoundEvents
+	case "minecraft:reduced_debug_info":
+		return r1606BoolReducedDebugInfo
+	default:
+		return r1606BoolNone
+	}
+}
+
+func r1606IntRuleIDFromCanonical(canonical string) r1606IntRuleID {
+	switch canonical {
+	case "minecraft:fire_spread_radius_around_player":
+		return r1606IntFireSpreadRadiusAroundPlayer
+	case "minecraft:max_command_sequence_length":
+		return r1606IntMaxCommandSequenceLength
+	case "minecraft:max_block_modifications":
+		return r1606IntMaxBlockModifications
+	case "minecraft:players_sleeping_percentage":
+		return r1606IntPlayersSleepingPercentage
+	case "minecraft:random_tick_speed":
+		return r1606IntRandomTickSpeed
+	case "minecraft:max_snow_accumulation_height":
+		return r1606IntMaxSnowAccumulationHeight
+	case "minecraft:respawn_radius":
+		return r1606IntRespawnRadius
+	case "minecraft:max_entity_cramming":
+		return r1606IntMaxEntityCramming
+	case "minecraft:max_command_forks":
+		return r1606IntMaxCommandForks
+	case "minecraft:players_nether_portal_creative_delay":
+		return r1606IntPlayersNetherPortalCreativeDelay
+	case "minecraft:players_nether_portal_default_delay":
+		return r1606IntPlayersNetherPortalDefaultDelay
+	case "minecraft:max_minecart_speed":
+		return r1606IntMaxMinecartSpeed
+	default:
+		return r1606IntNone
+	}
+}
+
+func r1606RawInt(value int32) json.RawMessage {
+	switch value {
+	case 0:
+		return r1606RawInt0
+	case 1:
+		return r1606RawInt1
+	case 3:
+		return r1606RawInt3
+	case 8:
+		return r1606RawInt8
+	case 10:
+		return r1606RawInt10
+	case 24:
+		return r1606RawInt24
+	case 80:
+		return r1606RawInt80
+	case 100:
+		return r1606RawInt100
+	case 128:
+		return r1606RawInt128
+	case 32768:
+		return r1606RawInt32768
+	case 65536:
+		return r1606RawInt65536
+	default:
+		return json.RawMessage(strconv.FormatInt(int64(value), 10))
+	}
+}
 
 // normalizeGameRuleName 把合法的 1.21.11 规则名规整为 minecraft:<snake_case>。
 // 不接受旧 camelCase 名称（例如 doDaylightCycle 会返回 ok=false）。
 func normalizeGameRuleName(name string) (string, bool) {
-	if spec, ok := gameRuleAllIndex[name]; ok {
-		return spec.name, true
+	if entry, ok := r1606GameRuleEntries[name]; ok {
+		return entry.spec.name, true
 	}
 	return "", false
 }
 
 func gameRuleSpecByName(name string) (gameRuleSpec, bool) {
-	spec, ok := gameRuleAllIndex[name]
-	return spec, ok
+	entry, ok := r1606GameRuleEntries[name]
+	return entry.spec, ok
 }
 
 // resolvePersistedGameRuleName 解析持久化层（level.json / level.dat）中的规则名，
@@ -338,158 +592,158 @@ func (r *gameRuleState) reset() {
 	r.maxMinecartSpeedDelta.Store(0)
 }
 
-func (r *gameRuleState) loadBool(canonical string) (bool, bool) {
-	switch canonical {
-	case "minecraft:advance_weather":
+func (r *gameRuleState) r1606LoadBoolByID(id r1606BoolRuleID) (bool, bool) {
+	switch id {
+	case r1606BoolAdvanceWeather:
 		return r.doWeatherCycle.Load(), true
-	case "minecraft:advance_time":
+	case r1606BoolAdvanceTime:
 		return r.doDaylightCycle.Load(), true
-	case "minecraft:keep_inventory":
+	case r1606BoolKeepInventory:
 		return r.keepInventory.Load(), true
-	case "minecraft:mob_griefing":
+	case r1606BoolMobGriefing:
 		return r.mobGriefing.Load(), true
-	case "minecraft:natural_health_regeneration":
+	case r1606BoolNaturalHealthRegen:
 		return r.naturalRegeneration.Load(), true
-	case "minecraft:spawn_mobs":
+	case r1606BoolSpawnMobs:
 		return r.doMobSpawning.Load(), true
-	case "minecraft:show_death_messages":
+	case r1606BoolShowDeathMessages:
 		return r.showDeathMessages.Load(), true
-	case "minecraft:block_drops":
+	case r1606BoolBlockDrops:
 		return r.doTileDrops.Load(), true
-	case "minecraft:mob_drops":
+	case r1606BoolMobDrops:
 		return r.doMobLoot.Load(), true
-	case "minecraft:spawn_phantoms":
+	case r1606BoolSpawnPhantoms:
 		return r.doInsomnia.Load(), true
-	case "minecraft:entity_drops":
+	case r1606BoolEntityDrops:
 		return r.doEntityDrops.Load(), true
-	case "minecraft:raids":
+	case r1606BoolRaids:
 		return !r.raidsDisabled.Load(), true
-	case "minecraft:elytra_movement_check":
+	case r1606BoolElytraMovementCheck:
 		return !r.elytraMovementCheckDisabled.Load(), true
-	case "minecraft:player_movement_check":
+	case r1606BoolPlayerMovementCheck:
 		return !r.playerMovementCheckDisabled.Load(), true
-	case "minecraft:immediate_respawn":
+	case r1606BoolImmediateRespawn:
 		return r.immediateRespawnEnabled.Load(), true
-	case "minecraft:limited_crafting":
+	case r1606BoolLimitedCrafting:
 		return r.limitedCraftingEnabled.Load(), true
-	case "minecraft:command_blocks_work":
+	case r1606BoolCommandBlocksWork:
 		return !r.commandBlocksWorkDisabled.Load(), true
-	case "minecraft:show_advancement_messages":
+	case r1606BoolShowAdvancementMessages:
 		return !r.showAdvancementMessagesDisabled.Load(), true
-	case "minecraft:spawn_patrols":
+	case r1606BoolSpawnPatrols:
 		return !r.spawnPatrolsDisabled.Load(), true
-	case "minecraft:spawn_wandering_traders":
+	case r1606BoolSpawnWanderingTraders:
 		return !r.spawnWanderingTradersDisabled.Load(), true
-	case "minecraft:spawn_wardens":
+	case r1606BoolSpawnWardens:
 		return !r.spawnWardensDisabled.Load(), true
-	case "minecraft:spawner_blocks_work":
+	case r1606BoolSpawnerBlocksWork:
 		return !r.spawnerBlocksWorkDisabled.Load(), true
-	case "minecraft:spread_vines":
+	case r1606BoolSpreadVines:
 		return !r.spreadVinesDisabled.Load(), true
-	case "minecraft:locator_bar":
+	case r1606BoolLocatorBar:
 		return !r.locatorBarDisabled.Load(), true
-	case "minecraft:fall_damage":
+	case r1606BoolFallDamage:
 		return !r.fallDamageDisabled.Load(), true
-	case "minecraft:drowning_damage":
+	case r1606BoolDrowningDamage:
 		return !r.drowningDamageDisabled.Load(), true
-	case "minecraft:fire_damage":
+	case r1606BoolFireDamage:
 		return !r.fireDamageDisabled.Load(), true
-	case "minecraft:freeze_damage":
+	case r1606BoolFreezeDamage:
 		return !r.freezeDamageDisabled.Load(), true
-	case "minecraft:pvp":
+	case r1606BoolPVP:
 		return !r.pvpDisabled.Load(), true
-	case "minecraft:tnt_explodes":
+	case r1606BoolTNTExplodes:
 		return !r.tntExplodesDisabled.Load(), true
-	case "minecraft:ender_pearls_vanish_on_death":
+	case r1606BoolEnderPearlsVanishOnDeath:
 		return !r.enderPearlsVanishOnDeathDisabled.Load(), true
-	case "minecraft:allow_entering_nether_using_portals":
+	case r1606BoolAllowEnteringNetherPortals:
 		return !r.allowEnteringNetherPortalsDisabled.Load(), true
-	case "minecraft:command_block_output":
+	case r1606BoolCommandBlockOutput:
 		return !r.commandBlockOutputDisabled.Load(), true
-	case "minecraft:spawn_monsters":
+	case r1606BoolSpawnMonsters:
 		return !r.spawnMonstersDisabled.Load(), true
-	case "minecraft:global_sound_events":
+	case r1606BoolGlobalSoundEvents:
 		return !r.globalSoundEventsDisabled.Load(), true
-	case "minecraft:reduced_debug_info":
+	case r1606BoolReducedDebugInfo:
 		return r.reducedDebugInfoEnabled.Load(), true
 	default:
 		return false, false
 	}
 }
 
-func (r *gameRuleState) storeBool(canonical string, value bool) bool {
-	switch canonical {
-	case "minecraft:advance_weather":
+func (r *gameRuleState) r1606StoreBoolByID(id r1606BoolRuleID, value bool) bool {
+	switch id {
+	case r1606BoolAdvanceWeather:
 		r.doWeatherCycle.Store(value)
-	case "minecraft:advance_time":
+	case r1606BoolAdvanceTime:
 		r.doDaylightCycle.Store(value)
-	case "minecraft:keep_inventory":
+	case r1606BoolKeepInventory:
 		r.keepInventory.Store(value)
-	case "minecraft:mob_griefing":
+	case r1606BoolMobGriefing:
 		r.mobGriefing.Store(value)
-	case "minecraft:natural_health_regeneration":
+	case r1606BoolNaturalHealthRegen:
 		r.naturalRegeneration.Store(value)
-	case "minecraft:spawn_mobs":
+	case r1606BoolSpawnMobs:
 		r.doMobSpawning.Store(value)
-	case "minecraft:show_death_messages":
+	case r1606BoolShowDeathMessages:
 		r.showDeathMessages.Store(value)
-	case "minecraft:block_drops":
+	case r1606BoolBlockDrops:
 		r.doTileDrops.Store(value)
-	case "minecraft:mob_drops":
+	case r1606BoolMobDrops:
 		r.doMobLoot.Store(value)
-	case "minecraft:spawn_phantoms":
+	case r1606BoolSpawnPhantoms:
 		r.doInsomnia.Store(value)
-	case "minecraft:entity_drops":
+	case r1606BoolEntityDrops:
 		r.doEntityDrops.Store(value)
-	case "minecraft:raids":
+	case r1606BoolRaids:
 		r.raidsDisabled.Store(!value)
-	case "minecraft:elytra_movement_check":
+	case r1606BoolElytraMovementCheck:
 		r.elytraMovementCheckDisabled.Store(!value)
-	case "minecraft:player_movement_check":
+	case r1606BoolPlayerMovementCheck:
 		r.playerMovementCheckDisabled.Store(!value)
-	case "minecraft:immediate_respawn":
+	case r1606BoolImmediateRespawn:
 		r.immediateRespawnEnabled.Store(value)
-	case "minecraft:limited_crafting":
+	case r1606BoolLimitedCrafting:
 		r.limitedCraftingEnabled.Store(value)
-	case "minecraft:command_blocks_work":
+	case r1606BoolCommandBlocksWork:
 		r.commandBlocksWorkDisabled.Store(!value)
-	case "minecraft:show_advancement_messages":
+	case r1606BoolShowAdvancementMessages:
 		r.showAdvancementMessagesDisabled.Store(!value)
-	case "minecraft:spawn_patrols":
+	case r1606BoolSpawnPatrols:
 		r.spawnPatrolsDisabled.Store(!value)
-	case "minecraft:spawn_wandering_traders":
+	case r1606BoolSpawnWanderingTraders:
 		r.spawnWanderingTradersDisabled.Store(!value)
-	case "minecraft:spawn_wardens":
+	case r1606BoolSpawnWardens:
 		r.spawnWardensDisabled.Store(!value)
-	case "minecraft:spawner_blocks_work":
+	case r1606BoolSpawnerBlocksWork:
 		r.spawnerBlocksWorkDisabled.Store(!value)
-	case "minecraft:spread_vines":
+	case r1606BoolSpreadVines:
 		r.spreadVinesDisabled.Store(!value)
-	case "minecraft:locator_bar":
+	case r1606BoolLocatorBar:
 		r.locatorBarDisabled.Store(!value)
-	case "minecraft:fall_damage":
+	case r1606BoolFallDamage:
 		r.fallDamageDisabled.Store(!value)
-	case "minecraft:drowning_damage":
+	case r1606BoolDrowningDamage:
 		r.drowningDamageDisabled.Store(!value)
-	case "minecraft:fire_damage":
+	case r1606BoolFireDamage:
 		r.fireDamageDisabled.Store(!value)
-	case "minecraft:freeze_damage":
+	case r1606BoolFreezeDamage:
 		r.freezeDamageDisabled.Store(!value)
-	case "minecraft:pvp":
+	case r1606BoolPVP:
 		r.pvpDisabled.Store(!value)
-	case "minecraft:tnt_explodes":
+	case r1606BoolTNTExplodes:
 		r.tntExplodesDisabled.Store(!value)
-	case "minecraft:ender_pearls_vanish_on_death":
+	case r1606BoolEnderPearlsVanishOnDeath:
 		r.enderPearlsVanishOnDeathDisabled.Store(!value)
-	case "minecraft:allow_entering_nether_using_portals":
+	case r1606BoolAllowEnteringNetherPortals:
 		r.allowEnteringNetherPortalsDisabled.Store(!value)
-	case "minecraft:command_block_output":
+	case r1606BoolCommandBlockOutput:
 		r.commandBlockOutputDisabled.Store(!value)
-	case "minecraft:spawn_monsters":
+	case r1606BoolSpawnMonsters:
 		r.spawnMonstersDisabled.Store(!value)
-	case "minecraft:global_sound_events":
+	case r1606BoolGlobalSoundEvents:
 		r.globalSoundEventsDisabled.Store(!value)
-	case "minecraft:reduced_debug_info":
+	case r1606BoolReducedDebugInfo:
 		r.reducedDebugInfoEnabled.Store(value)
 	default:
 		return false
@@ -497,65 +751,65 @@ func (r *gameRuleState) storeBool(canonical string, value bool) bool {
 	return true
 }
 
-func (r *gameRuleState) loadInt(canonical string) (int32, bool) {
-	switch canonical {
-	case "minecraft:fire_spread_radius_around_player":
+func (r *gameRuleState) r1606LoadIntByID(id r1606IntRuleID) (int32, bool) {
+	switch id {
+	case r1606IntFireSpreadRadiusAroundPlayer:
 		return r.fireSpreadRadiusValue(), true
-	case "minecraft:max_command_sequence_length":
+	case r1606IntMaxCommandSequenceLength:
 		return int32(r.maxCommandChainLengthLimit()), true
-	case "minecraft:max_block_modifications":
+	case r1606IntMaxBlockModifications:
 		return int32(r.commandModificationBlockLimitValue()), true
-	case "minecraft:players_sleeping_percentage":
+	case r1606IntPlayersSleepingPercentage:
 		return r.playersSleepingPercentageValue(), true
-	case "minecraft:random_tick_speed":
+	case r1606IntRandomTickSpeed:
 		return r.randomTickSpeedValue(), true
-	case "minecraft:max_snow_accumulation_height":
+	case r1606IntMaxSnowAccumulationHeight:
 		return r.maxSnowAccumulationHeightValue(), true
-	case "minecraft:respawn_radius":
+	case r1606IntRespawnRadius:
 		return r.respawnRadiusValue(), true
-	case "minecraft:max_entity_cramming":
+	case r1606IntMaxEntityCramming:
 		return r.maxEntityCrammingValue(), true
-	case "minecraft:max_command_forks":
+	case r1606IntMaxCommandForks:
 		return r.maxCommandForksValue(), true
-	case "minecraft:players_nether_portal_creative_delay":
+	case r1606IntPlayersNetherPortalCreativeDelay:
 		return r.playersNetherPortalCreativeDelayValue(), true
-	case "minecraft:players_nether_portal_default_delay":
+	case r1606IntPlayersNetherPortalDefaultDelay:
 		return r.playersNetherPortalDefaultDelayValue(), true
-	case "minecraft:max_minecart_speed":
+	case r1606IntMaxMinecartSpeed:
 		return r.maxMinecartSpeedValue(), true
 	default:
 		return 0, false
 	}
 }
 
-func (r *gameRuleState) storeInt(canonical string, value int32) bool {
-	switch canonical {
-	case "minecraft:fire_spread_radius_around_player":
+func (r *gameRuleState) r1606StoreIntByID(id r1606IntRuleID, value int32) bool {
+	switch id {
+	case r1606IntFireSpreadRadiusAroundPlayer:
 		r.fireSpreadRadiusDelta.Store(int64(value) - defaultFireSpreadRadiusAroundPlayer)
 		r.fireSpreadRadiusAroundPlayer.Store(value)
-	case "minecraft:max_command_sequence_length":
+	case r1606IntMaxCommandSequenceLength:
 		r.maxCommandSequenceLengthDelta.Store(int64(value) - defaultMaxCommandChainLength)
 		r.maxCommandChainLength.Store(value)
-	case "minecraft:max_block_modifications":
+	case r1606IntMaxBlockModifications:
 		r.maxBlockModificationsDelta.Store(int64(value) - defaultCommandModificationBlockLimit)
 		r.commandModificationBlockLimit.Store(value)
-	case "minecraft:players_sleeping_percentage":
+	case r1606IntPlayersSleepingPercentage:
 		r.playersSleepingPercentageDelta.Store(int64(value) - defaultPlayersSleepingPercentage)
-	case "minecraft:random_tick_speed":
+	case r1606IntRandomTickSpeed:
 		r.randomTickSpeedDelta.Store(int64(value) - defaultRandomTickSpeed)
-	case "minecraft:max_snow_accumulation_height":
+	case r1606IntMaxSnowAccumulationHeight:
 		r.maxSnowAccumulationHeightDelta.Store(int64(value) - defaultMaxSnowAccumulationHeight)
-	case "minecraft:respawn_radius":
+	case r1606IntRespawnRadius:
 		r.respawnRadiusDelta.Store(int64(value) - defaultRespawnRadius)
-	case "minecraft:max_entity_cramming":
+	case r1606IntMaxEntityCramming:
 		r.maxEntityCrammingDelta.Store(int64(value) - defaultMaxEntityCramming)
-	case "minecraft:max_command_forks":
+	case r1606IntMaxCommandForks:
 		r.maxCommandForksDelta.Store(int64(value) - defaultMaxCommandForks)
-	case "minecraft:players_nether_portal_creative_delay":
+	case r1606IntPlayersNetherPortalCreativeDelay:
 		r.playersNetherPortalCreativeDelta.Store(int64(value) - defaultPlayersNetherPortalCreativeWait)
-	case "minecraft:players_nether_portal_default_delay":
+	case r1606IntPlayersNetherPortalDefaultDelay:
 		r.playersNetherPortalDefaultDelta.Store(int64(value) - defaultPlayersNetherPortalDefaultWait)
-	case "minecraft:max_minecart_speed":
+	case r1606IntMaxMinecartSpeed:
 		r.maxMinecartSpeedDelta.Store(int64(value) - defaultMaxMinecartSpeed)
 	default:
 		return false
@@ -563,20 +817,39 @@ func (r *gameRuleState) storeInt(canonical string, value int32) bool {
 	return true
 }
 
+func (r *gameRuleState) loadBool(canonical string) (bool, bool) {
+	return r.r1606LoadBoolByID(r1606BoolIDByCanonical[canonical])
+}
+
+func (r *gameRuleState) storeBool(canonical string, value bool) bool {
+	return r.r1606StoreBoolByID(r1606BoolIDByCanonical[canonical], value)
+}
+
+func (r *gameRuleState) loadInt(canonical string) (int32, bool) {
+	return r.r1606LoadIntByID(r1606IntIDByCanonical[canonical])
+}
+
+func (r *gameRuleState) storeInt(canonical string, value int32) bool {
+	return r.r1606StoreIntByID(r1606IntIDByCanonical[canonical], value)
+}
+
 // get 返回规则的字符串值。支持 minecraft:<snake_case> 与省略命名空间的 <snake_case>。
 func (r *gameRuleState) get(name string) (string, bool) {
-	spec, ok := gameRuleSpecByName(name)
+	entry, ok := r1606GameRuleEntries[name]
 	if !ok {
 		return "", false
 	}
-	if spec.kind == gameRuleBool {
-		value, ok := r.loadBool(spec.name)
+	if entry.spec.kind == gameRuleBool {
+		value, ok := r.r1606LoadBoolByID(entry.boolID)
 		if !ok {
 			return "", false
 		}
-		return strconv.FormatBool(value), true
+		if value {
+			return "true", true
+		}
+		return "false", true
 	}
-	value, ok := r.loadInt(spec.name)
+	value, ok := r.r1606LoadIntByID(entry.intID)
 	if !ok {
 		return "", false
 	}
@@ -594,19 +867,20 @@ func validateIntRuleValue(spec gameRuleSpec, value string) (int32, error) {
 
 // set 设置规则；返回错误时保留旧值。仅接受 1.21.11 规范名（含或不含 minecraft: 前缀）。
 func (r *gameRuleState) set(name, value string) error {
-	spec, ok := gameRuleSpecByName(name)
+	entry, ok := r1606GameRuleEntries[name]
 	if !ok {
 		if mig, legacy := legacyGameRuleMigrations[name]; legacy {
 			return fmt.Errorf("未知游戏规则 %q（1.21.11 已迁移为 %s）", name, mig.canonical)
 		}
 		return fmt.Errorf("未知游戏规则 %q", name)
 	}
+	spec := entry.spec
 	if spec.kind == gameRuleBool {
 		parsed, err := strconv.ParseBool(value)
 		if err != nil {
 			return fmt.Errorf("规则 %s 需要 true/false", spec.name)
 		}
-		if !r.storeBool(spec.name, parsed) {
+		if !r.r1606StoreBoolByID(entry.boolID, parsed) {
 			return fmt.Errorf("规则 %s 不是布尔规则", spec.name)
 		}
 		return nil
@@ -615,7 +889,7 @@ func (r *gameRuleState) set(name, value string) error {
 	if err != nil {
 		return err
 	}
-	if !r.storeInt(spec.name, parsed) {
+	if !r.r1606StoreIntByID(entry.intID, parsed) {
 		return fmt.Errorf("规则 %s 不是整数规则", spec.name)
 	}
 	return nil
@@ -712,7 +986,7 @@ func (r *gameRuleState) raw() map[string]json.RawMessage {
 	values := make(map[string]json.RawMessage, len(gameRuleSpecs))
 	for _, spec := range gameRuleSpecs {
 		if spec.kind == gameRuleBool {
-			if value, ok := r.loadBool(spec.name); ok {
+			if value, ok := r.r1606LoadBoolByID(r1606BoolIDByCanonical[spec.name]); ok {
 				if value {
 					values[spec.name] = gameRuleRawTrue
 				} else {
@@ -721,8 +995,8 @@ func (r *gameRuleState) raw() map[string]json.RawMessage {
 			}
 			continue
 		}
-		if value, ok := r.loadInt(spec.name); ok {
-			values[spec.name] = json.RawMessage(strconv.FormatInt(int64(value), 10))
+		if value, ok := r.r1606LoadIntByID(r1606IntIDByCanonical[spec.name]); ok {
+			values[spec.name] = r1606RawInt(value)
 		}
 	}
 	return values

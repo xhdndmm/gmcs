@@ -156,7 +156,7 @@ func EncodeDeclareCommands(commands []CommandDef) []byte {
 			id = int32(len(nodes))
 			nodes = append(nodes, commandTreeNode{flags: flags, name: command.Name})
 			childStart := len(allChildIDs)
-			allChildIDs = append(allChildIDs, make([]int32, len(command.Args))...)
+			allChildIDs = allChildIDs[:childStart+len(command.Args)]
 			nodes[id].childStart = childStart
 			nodes[id].childCount = len(command.Args)
 			for j, arg := range command.Args {
@@ -304,7 +304,7 @@ func appendCommandArgNode(nodes []commandTreeNode, allChildIDs []int32, arg Comm
 		childCount: childCount,
 	})
 	if childCount > 0 {
-		allChildIDs = append(allChildIDs, make([]int32, childCount)...)
+		allChildIDs = allChildIDs[:childStart+childCount]
 		for i := range arg.Children {
 			var childID int32
 			childID, nodes, allChildIDs = appendCommandArgNode(nodes, allChildIDs, arg.Children[i])

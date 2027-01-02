@@ -7,7 +7,15 @@ package vanilla
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 )
+
+type r1902EndIslandEntry struct {
+	seed  int64
+	noise *SimplexNoise
+}
+
+var r1902LastEndIsland atomic.Pointer[r1902EndIslandEntry]
 
 // 末地岛屿密度函数（DensityFunctions.EndIslandDensityFunction）的移植。
 //
@@ -20,10 +28,14 @@ var endIslandNoise struct {
 }
 
 func endIslandNoiseFor(seed int64) *SimplexNoise {
+	if last := r1902LastEndIsland.Load(); last != nil && last.seed == seed {
+		return last.noise
+	}
 	endIslandNoise.mu.RLock()
 	noise, ok := endIslandNoise.bySeed[seed]
 	endIslandNoise.mu.RUnlock()
 	if ok {
+		r1902LastEndIsland.Store(&r1902EndIslandEntry{seed: seed, noise: noise})
 		return noise
 	}
 	endIslandNoise.mu.Lock()
@@ -32,12 +44,14 @@ func endIslandNoiseFor(seed int64) *SimplexNoise {
 		endIslandNoise.bySeed = make(map[int64]*SimplexNoise)
 	}
 	if noise, ok = endIslandNoise.bySeed[seed]; ok {
+		r1902LastEndIsland.Store(&r1902EndIslandEntry{seed: seed, noise: noise})
 		return noise
 	}
 	random := newLegacyRandom(seed)
 	random.consumeCount(17292)
 	noise = newBiomeSimplexNoise(random)
 	endIslandNoise.bySeed[seed] = noise
+	r1902LastEndIsland.Store(&r1902EndIslandEntry{seed: seed, noise: noise})
 	return noise
 }
 

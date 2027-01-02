@@ -41,13 +41,24 @@ func (s *Server) spiderClimbStep(w *world.World, m *mob) bool {
 	if w == nil || m == nil || m.Dead || !spiderClimbKind(m.Kind) {
 		return false
 	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) || !isFiniteFloat32(m.Yaw) {
+		return false
+	}
+	nextY := math.Round((m.Y+spiderClimbSpeed)*1_000_000) / 1_000_000
+	if _, ok := world.SectionIndex(int(math.Floor(m.Y))); !ok {
+		return false
+	}
+	if _, ok := world.SectionIndex(int(math.Floor(nextY))); !ok {
+		return false
+	}
 	// 水中走游泳/漂浮分支，不触发 onClimbable 的攀爬加速。
 	if mobBoxHasWater(w, mobBox(m.X, m.Y, m.Z)) {
 		return false
 	}
 	// 原版攀爬沿实体朝向（yaw）发生；gmcs 的 yaw 约定为 0=+Z、90=-X。
-	yaw := float64(m.Yaw) * math.Pi / 180
-	forwardX, forwardZ := -math.Sin(yaw), math.Cos(yaw)
+	const r2005DegToRad = math.Pi / 180
+	sinYaw, cosYaw := math.Sincos(float64(m.Yaw) * r2005DegToRad)
+	forwardX, forwardZ := -sinYaw, cosYaw
 	probe := mobBox(m.X+forwardX*spiderClimbProbe, m.Y, m.Z+forwardZ*spiderClimbProbe)
 	if !w.Collides(probe) {
 		return false
@@ -58,6 +69,6 @@ func (s *Server) spiderClimbStep(w *world.World, m *mob) bool {
 	}
 	// 量化到 1e-6 格：0.2 不是二进制精确值，多次累加会让墙顶判定出现
 	// 浮点漂移（可能多爬一格）；量化后整数起点的攀爬高度稳定落在格边界。
-	m.Y = math.Round((m.Y+spiderClimbSpeed)*1_000_000) / 1_000_000
+	m.Y = nextY
 	return true
 }

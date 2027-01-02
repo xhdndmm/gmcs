@@ -57,15 +57,19 @@ func EncodeSetObjectiveWithRenderType(name, display string, method byte, renderT
 		}
 		size += 3 + len(display) + varIntLen(renderType) + 1
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetObjective))
-	packet = AppendString(packet, name)
-	packet = append(packet, method)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetObjective
+	off := r1501PutString(packet, 1, name)
+	packet[off] = method
+	off++
 	if includeDisplay {
-		packet = append(packet, nbtTagString, byte(len(display)>>8), byte(len(display)))
-		packet = append(packet, display...)
-		packet = AppendVarInt(packet, renderType)
-		packet = AppendBool(packet, false) // Optional number format
+		packet[off] = nbtTagString
+		packet[off+1] = byte(len(display) >> 8)
+		packet[off+2] = byte(len(display))
+		off += 3
+		off += copy(packet[off:], display)
+		off = r1501PutVarInt(packet, off, renderType)
+		packet[off] = 0 // Optional number format
 	}
 	return packet
 }
@@ -80,14 +84,15 @@ func EncodeSetObjectiveWithRenderTypeComponent(name string, display []byte, meth
 	if includeDisplay {
 		size += len(display) + varIntLen(renderType) + 1
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetObjective))
-	packet = AppendString(packet, name)
-	packet = append(packet, method)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetObjective
+	off := r1501PutString(packet, 1, name)
+	packet[off] = method
+	off++
 	if includeDisplay {
-		packet = append(packet, display...)
-		packet = AppendVarInt(packet, renderType)
-		packet = AppendBool(packet, false) // Optional number format
+		off += copy(packet[off:], display)
+		off = r1501PutVarInt(packet, off, renderType)
+		packet[off] = 0 // Optional number format
 	}
 	return packet
 }
@@ -95,10 +100,11 @@ func EncodeSetObjectiveWithRenderTypeComponent(name string, display []byte, meth
 // EncodeSetDisplayObjective 编码 Set Display Objective。
 func EncodeSetDisplayObjective(slot int32, objective string) []byte {
 	size := 1 + varIntLen(slot) + varIntLen(int32(len(objective))) + len(objective)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetDisplayObjective))
-	packet = AppendVarInt(packet, slot)
-	return AppendString(packet, objective)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetDisplayObjective
+	off := r1501PutVarInt(packet, 1, slot)
+	r1501PutString(packet, off, objective)
+	return packet
 }
 
 // EncodeSetScore 编码 Set Score；不发送可选显示名与数字格式。
@@ -106,13 +112,13 @@ func EncodeSetScore(owner, objective string, score int32) []byte {
 	size := 1 + varIntLen(int32(len(owner))) + len(owner) +
 		varIntLen(int32(len(objective))) + len(objective) +
 		varIntLen(score) + 2
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetScore))
-	packet = AppendString(packet, owner)
-	packet = AppendString(packet, objective)
-	packet = AppendVarInt(packet, score)
-	packet = AppendBool(packet, false) // Optional display component
-	packet = AppendBool(packet, false) // Optional number format
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetScore
+	off := r1501PutString(packet, 1, owner)
+	off = r1501PutString(packet, off, objective)
+	off = r1501PutVarInt(packet, off, score)
+	packet[off] = 0   // Optional display component
+	packet[off+1] = 0 // Optional number format
 	return packet
 }
 
@@ -123,12 +129,14 @@ func EncodeResetScore(owner, objective string, hasObjective bool) []byte {
 	if hasObjective {
 		size += varIntLen(int32(len(objective))) + len(objective)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDResetScore))
-	packet = AppendString(packet, owner)
-	packet = AppendBool(packet, hasObjective)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDResetScore
+	off := r1501PutString(packet, 1, owner)
 	if hasObjective {
-		packet = AppendString(packet, objective)
+		packet[off] = 1
+		r1501PutString(packet, off+1, objective)
+	} else {
+		packet[off] = 0
 	}
 	return packet
 }

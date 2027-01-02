@@ -121,19 +121,20 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 			return nil, fmt.Errorf("目标选择器缺少 ]")
 		}
 		options := rest[1 : len(rest)-1]
-		if strings.TrimSpace(options) != "" {
-			optionList := splitTopLevel(options, ',')
-			if len(optionList) > 64 {
-				return nil, fmt.Errorf("目标选择器选项过多")
-			}
-			for _, option := range optionList {
-				option = strings.TrimSpace(option)
+		if r1101TrimSpaceASCII(options) != "" {
+			optionCount := 0
+			for pos := 0; pos <= len(options); {
+				option, next := r1410NextTopLevel(options, ',', pos)
+				optionCount++
+				if optionCount > 64 {
+					return nil, fmt.Errorf("目标选择器选项过多")
+				}
 				key, value, ok := strings.Cut(option, "=")
 				if !ok {
 					return nil, fmt.Errorf("目标选择器选项无效：%s", option)
 				}
-				key = strings.ToLower(strings.TrimSpace(key))
-				value = strings.TrimSpace(value)
+				key = r1101LowerASCII(r1101TrimSpaceASCII(key))
+				value = r1101TrimSpaceASCII(value)
 				switch key {
 				case "limit":
 					parsed, err := strconv.Atoi(value)
@@ -142,9 +143,10 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 					}
 					limit = parsed
 				case "sort":
-					switch strings.ToLower(value) {
+					lowerVal := r1101LowerASCII(value)
+					switch lowerVal {
 					case "nearest", "furthest", "random":
-						sortMode = strings.ToLower(value)
+						sortMode = lowerVal
 					default:
 						return nil, fmt.Errorf("sort 只能是 nearest/furthest/random")
 					}
@@ -187,6 +189,10 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 				default:
 					return nil, fmt.Errorf("暂不支持目标选择器选项：%s", key)
 				}
+				if next < 0 {
+					break
+				}
+				pos = next
 			}
 		}
 	}
@@ -207,11 +213,53 @@ func (s *Server) resolveCommandTargetsFrom(sourceSession *session, source comman
 		nbtEnabled = true
 	}
 
-	candidates := s.playerSnapshot()
 	sx, sy, sz := source.x, source.y, source.z
 	needDim := kind == 'p' || kind == 'r' || !math.IsInf(maxDist, 1) || minDist > 0
 	minDistSq := minDist * minDist
 	maxDistSq := maxDist * maxDist
+	if kind == 's' {
+		if sourceSession == nil || !sourceSession.isJoined() || sourceSession.isDead() {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if nameOnly != "" && !commandNameMatches(sourceSession.name, nameOnly) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if needDim && sourceSession.dimensionID() != source.dim {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if gameModeSet && !commandGameModeMatches(sourceSession.gameModeID(), gameModeValue, gameModeNeg) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if levelEnabled {
+			_, level, _ := sourceSession.experienceStatus()
+			if float64(level) < minLevel || float64(level) > maxLevel {
+				return nil, fmt.Errorf("命令执行者不在目标集合中")
+			}
+		}
+		if tagOnly != "" && !commandTagMatches(s.entityTagsOf(sourceSession.uuid), tagOnly) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if teamOnly != "" && !commandTeamMatches(s.commandEntityTeam(sourceSession.name), teamOnly) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		cx, cy, cz, _, _ := sourceSession.playerPosition()
+		if !spatial.contains(cx, cy, cz) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		dx, dy, dz := cx-sx, cy-sy, cz-sz
+		distanceSq := dx*dx + dy*dy + dz*dz
+		if distanceSq < minDistSq || distanceSq > maxDistSq {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if scoresEnabled && !s.commandScoresMatchParsed(sourceSession.name, scoresFilter) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		if nbtEnabled && !commandNBTMatches(s.commandEntityData(snapshotPlayerEntity(sourceSession)), nbtFilter) {
+			return nil, fmt.Errorf("命令执行者不在目标集合中")
+		}
+		return []*session{sourceSession}, nil
+	}
+	candidates := s.playerSnapshot()
 	if sortMode == "" {
 		switch kind {
 		case 'p':

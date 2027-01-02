@@ -240,12 +240,22 @@ func (s *Server) sendSmithingContent(player *session) {
 		return
 	}
 	backing := smithingSlotBacking{player: player, state: state}
-	slots := make([][]byte, smithingSlots)
+	var slotsBuf [smithingSlots][]byte
+	var offsets [smithingSlots][2]int
+	var encBuf [512]byte
+	buf := encBuf[:0]
 	for i := 0; i < smithingSlots; i++ {
-		slots[i] = backing.Get(i).AppendSlot(nil)
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		offsets[i] = [2]int{start, len(buf)}
 	}
+	for i := 0; i < smithingSlots; i++ {
+		slotsBuf[i] = buf[offsets[i][0]:offsets[i][1]]
+	}
+	var cursorBuf [64]byte
+	cursorBytes := player.getCursor().AppendSlot(cursorBuf[:0])
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slotsBuf[:], cursorBytes))
 }
 
 // closeSmithing 关闭锻造台窗口：三个输入槽归还背包（放不下则掉落）。
@@ -288,16 +298,26 @@ func (s *Server) smithingResultClick(player *session, b smithingSlotBacking, wor
 		if len(working) < 3 {
 			return
 		}
-		for i := 0; i < 3; i++ {
-			working[i] = b.state.inputStack(i)
-		}
+		b.state.mu.Lock()
+		working[0] = b.state.inputs[0]
+		working[1] = b.state.inputs[1]
+		working[2] = b.state.inputs[2]
+		b.state.mu.Unlock()
 	}
+	var snapBuf [smithingSlots]item.Stack
+	var snapshot []item.Stack
 	quickMoveOnce := func() bool {
 		result := b.state.resultStack()
 		if result.IsEmpty() {
 			return false
 		}
-		snapshot := make([]item.Stack, len(working))
+		if snapshot == nil {
+			if len(working) <= len(snapBuf) {
+				snapshot = snapBuf[:len(working)]
+			} else {
+				snapshot = make([]item.Stack, len(working))
+			}
+		}
 		copy(snapshot, working)
 		// 原版：结果槽 → moveItemStackTo(4, 40, true)——反向填充（先快捷栏末尾）；
 		// 背包放不下则不动。

@@ -49,11 +49,21 @@ func (s *Server) worldBorderPacket(centerX, centerZ, size float64) []byte {
 	return protocol.EncodeInitializeWorldBorder(centerX, centerZ, size, size, 0, 29999984, warningBlocks, warningTime)
 }
 
-// worldBorderStatePacket 用当前权威状态构造同步包；不会重置正在进行的
-// 收缩/扩展，因此可安全用于重新广播。
 func (s *Server) worldBorderStatePacket() []byte {
-	centerX, centerZ, half := s.worldBorderSnapshot()
-	return s.worldBorderPacket(centerX, centerZ, half*2)
+	if s == nil {
+		return protocol.EncodeInitializeWorldBorder(0, 0, 0, 0, 0, 29999984, 0, 0)
+	}
+	s.borderMu.RLock()
+	centerX, centerZ, half := s.borderCenterX, s.borderCenterZ, s.borderHalfSize
+	targetHalf, ticksLeft := s.borderTargetHalf, s.borderTicksLeft
+	warningBlocks, warningTime := s.borderWarningBlocks, s.borderWarningTime
+	s.borderMu.RUnlock()
+	size := half * 2
+	if ticksLeft > 0 {
+		return protocol.EncodeInitializeWorldBorder(centerX, centerZ, size, targetHalf*2,
+			worldBorderLerpTicks(ticksLeft), 29999984, warningBlocks, warningTime)
+	}
+	return protocol.EncodeInitializeWorldBorder(centerX, centerZ, size, size, 0, 29999984, warningBlocks, warningTime)
 }
 
 // setWorldBorder 立即更新世界边界并把 Set Border Size 包返回给调用方广播。

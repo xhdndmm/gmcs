@@ -80,6 +80,47 @@ type statusResponse struct {
 	PreviewsChat bool `json:"previewsChat"`
 }
 
+type r1803RawStatusPlayer struct {
+	name string
+	uuid [16]byte
+}
+
+func (s *Server) r1803StatusSnapshot() (maxPlayers int, motd string, sample []statusPlayer, online int) {
+	var rawBuf [maxStatusPlayerSample]r1803RawStatusPlayer
+	n := 0
+	s.mu.Lock()
+	maxPlayers = s.config.MaxPlayers
+	motd = s.config.MOTD
+	online = len(s.players)
+	for _, player := range s.players {
+		if player == nil {
+			continue
+		}
+		if n >= maxStatusPlayerSample {
+			break
+		}
+		rawBuf[n] = r1803RawStatusPlayer{name: player.name, uuid: player.uuid}
+		n++
+	}
+	s.mu.Unlock()
+	if n == 0 {
+		return maxPlayers, motd, nil, online
+	}
+	sample = make([]statusPlayer, n)
+	for i := 0; i < n; i++ {
+		sample[i] = statusPlayer{Name: rawBuf[i].name, ID: statusPlayerID(rawBuf[i].uuid)}
+	}
+	if n > 1 {
+		sort.Slice(sample, func(i, j int) bool {
+			if sample[i].Name != sample[j].Name {
+				return sample[i].Name < sample[j].Name
+			}
+			return sample[i].ID < sample[j].ID
+		})
+	}
+	return maxPlayers, motd, sample, online
+}
+
 // buildStatusResponse 构造状态响应。协议号 0（或异常负值）回退到服务器实际
 // 实现的协议号，避免状态列表把兼容客户端标记为不兼容；版本名为空时回退到
 // 默认名称。
@@ -92,11 +133,11 @@ func (s *Server) buildStatusResponse() statusResponse {
 	if protocolVersion <= 0 {
 		protocolVersion = supportedProtocolVersion
 	}
-	sample, online := s.statusPlayerSample()
+	maxPlayers, motd, sample, online := s.r1803StatusSnapshot()
 	return statusResponse{
 		Version:            statusVersion{Name: versionName, Protocol: protocolVersion},
-		Players:            statusPlayers{Max: s.serverMaxPlayers(), Online: online, Sample: sample},
-		Description:        statusDescription{Text: s.serverMOTD()},
+		Players:            statusPlayers{Max: maxPlayers, Online: online, Sample: sample},
+		Description:        statusDescription{Text: motd},
 		Favicon:            loadServerFavicon(s.config.WorldDir),
 		EnforcesSecureChat: s.secureProfileEnforced(),
 		PreviewsChat:       false,
@@ -109,31 +150,7 @@ const maxStatusPlayerSample = 64
 // 的悬浮提示；map 遍历顺序不稳定，按名称（再按 UUID）排序以保证相同在线
 // 集合产生稳定的 JSON。
 func (s *Server) statusPlayerSample() ([]statusPlayer, int) {
-	s.mu.Lock()
-	online := len(s.players)
-	capSample := online
-	if capSample > maxStatusPlayerSample {
-		capSample = maxStatusPlayerSample
-	}
-	sample := make([]statusPlayer, 0, capSample)
-	for _, player := range s.players {
-		if player == nil {
-			continue
-		}
-		if len(sample) >= maxStatusPlayerSample {
-			break
-		}
-		sample = append(sample, statusPlayer{Name: player.name, ID: statusPlayerID(player.uuid)})
-	}
-	s.mu.Unlock()
-	if len(sample) > 1 {
-		sort.Slice(sample, func(i, j int) bool {
-			if sample[i].Name != sample[j].Name {
-				return sample[i].Name < sample[j].Name
-			}
-			return sample[i].ID < sample[j].ID
-		})
-	}
+	_, _, sample, online := s.r1803StatusSnapshot()
 	return sample, online
 }
 
@@ -167,7 +184,7 @@ type cachedFavicon struct {
 }
 
 var (
-	faviconCacheMu sync.Mutex
+	faviconCacheMu sync.RWMutex
 	faviconCache   = make(map[string]cachedFavicon)
 )
 
@@ -176,6 +193,13 @@ func loadServerFavicon(worldDir string) string {
 		return ""
 	}
 	path := filepath.Join(worldDir, serverIconFileName)
+	linfo, err := os.Lstat(path)
+	if err != nil || !linfo.Mode().IsRegular() || linfo.Size() == 0 || linfo.Size() > maxServerIconBytes {
+		faviconCacheMu.Lock()
+		delete(faviconCache, path)
+		faviconCacheMu.Unlock()
+		return ""
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		faviconCacheMu.Lock()
@@ -185,18 +209,18 @@ func loadServerFavicon(worldDir string) string {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxServerIconBytes {
+	if err != nil || !os.SameFile(linfo, info) || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxServerIconBytes {
 		faviconCacheMu.Lock()
 		delete(faviconCache, path)
 		faviconCacheMu.Unlock()
 		return ""
 	}
-	faviconCacheMu.Lock()
+	faviconCacheMu.RLock()
 	if cached, ok := faviconCache[path]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
-		faviconCacheMu.Unlock()
+		faviconCacheMu.RUnlock()
 		return cached.uri
 	}
-	faviconCacheMu.Unlock()
+	faviconCacheMu.RUnlock()
 
 	data, err := io.ReadAll(io.LimitReader(f, maxServerIconBytes+1))
 	if err != nil || len(data) == 0 || len(data) > maxServerIconBytes {
@@ -430,10 +454,12 @@ func (s *Server) rejectUnsupportedProtocol(conn net.Conn, clientVersion int32) {
 	_ = protocol.WritePacket(conn, protocol.EncodeLoginDisconnect(statusProtocolMismatchMessage()))
 }
 
+const r1803ProtocolMismatchMsg = "Incompatible client! Please use " + minecraftVersion
+
 // statusProtocolMismatchMessage 返回登录阶段协议不匹配提示，文案与原版
 // multiplayer.disconnect.incompatible 一致。
 func statusProtocolMismatchMessage() string {
-	return fmt.Sprintf("Incompatible client! Please use %s", minecraftVersion)
+	return r1803ProtocolMismatchMsg
 }
 
 // DecodeStatusResponse 解析 Status Response 包，返回其中的 JSON 字符串。

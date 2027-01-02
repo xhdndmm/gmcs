@@ -7,6 +7,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/subtle"
@@ -22,7 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,7 @@ const (
 	msmpMaxClients            = 16
 	msmpMaxPlayersLimit       = 10000
 	msmpMaxMOTDBytes          = 1024
+	msmpMaxSystemMessageBytes = 4096
 	msmpWriteTimeout          = 10 * time.Second
 	msmpReadIdleTimeout       = 5 * time.Minute
 	msmpJSONRPCVersion        = "2.0"
@@ -285,7 +287,7 @@ func isAllowedMSMPOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
 	return strings.EqualFold(u.Host, r.Host)
@@ -352,7 +354,7 @@ func (s *Server) handleMSMPWebSocket(w http.ResponseWriter, r *http.Request) {
 	reader := rw.Reader
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(msmpReadIdleTimeout))
-		opcode, payload, err := readWSFrame(reader)
+		opcode, payload, err := readWSFrameChecked(reader, true)
 		if err != nil {
 			return
 		}
@@ -440,12 +442,23 @@ func (s *Server) broadcastMSMPNotification(method string, params any) {
 
 // readWSFrame 读取单帧 RFC 6455 WebSocket 载荷（支持客户端掩码解包与 7/16/64 位长度）。
 func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
+	return readWSFrameChecked(r, false)
+}
+
+func readWSFrameChecked(r *bufio.Reader, requireMask bool) (byte, []byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
+	fin := (hdr[0] & 0x80) != 0
+	if hdr[0]&0x70 != 0 {
+		return 0, nil, errors.New("websocket reserved bits must be zero")
+	}
 	opcode := hdr[0] & 0x0F
 	masked := (hdr[1] & 0x80) != 0
+	if requireMask && !masked {
+		return 0, nil, errors.New("websocket client frame must be masked")
+	}
 	length := uint64(hdr[1] & 0x7F)
 	switch length {
 	case 126:
@@ -461,8 +474,13 @@ func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
 		}
 		length = binary.BigEndian.Uint64(ext[:])
 	}
-	if opcode&0x08 != 0 && length > 125 {
-		return 0, nil, fmt.Errorf("websocket control frame too large: %d", length)
+	if opcode&0x08 != 0 {
+		if !fin {
+			return 0, nil, errors.New("websocket control frame must not be fragmented")
+		}
+		if length > 125 {
+			return 0, nil, fmt.Errorf("websocket control frame too large: %d", length)
+		}
 	}
 	if length > msmpMaxFrameBytes {
 		return 0, nil, fmt.Errorf("websocket frame too large: %d", length)
@@ -523,6 +541,14 @@ func writeWSFrame(w io.Writer, opcode byte, payload []byte) error {
 	return nil
 }
 
+var r2109MSMPBatchBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+const r2109MaxMSMPPooledBufCap = 256 << 10
+
 // dispatchMSMPPayload 解析单个或批量 JSON-RPC 2.0 请求并返回序列化响应。
 func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 	trimmed := bytes.TrimSpace(raw)
@@ -537,22 +563,43 @@ func (s *Server) dispatchMSMPPayload(raw []byte) []byte {
 		if len(batch) > msmpMaxBatchSize {
 			return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInvalidReq, fmt.Sprintf("batch size exceeds limit (%d)", msmpMaxBatchSize)))
 		}
-		responses := make([]msmpResponse, 0, len(batch))
-		approxBytes := 2 // "[]"
+		buf := r2109MSMPBatchBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		buf.Grow(len(batch) * 64)
+		buf.WriteByte('[')
+		count := 0
 		for _, item := range batch {
 			if resp, hasResp := s.handleSingleMSMP(item); hasResp {
 				encoded := mustMarshalMSMP(resp)
-				approxBytes += len(encoded) + 1
-				if approxBytes > msmpMaxBatchResponseBytes {
+				nextLen := buf.Len() + len(encoded) + 1 // +1 for closing ']'
+				if count > 0 {
+					nextLen++ // +1 for ','
+				}
+				if nextLen > msmpMaxBatchResponseBytes {
+					if buf.Cap() <= r2109MaxMSMPPooledBufCap {
+						r2109MSMPBatchBufPool.Put(buf)
+					}
 					return mustMarshalMSMP(msmpErrorResp(nil, msmpErrInternal, "batch response exceeds size limit"))
 				}
-				responses = append(responses, resp)
+				if count > 0 {
+					buf.WriteByte(',')
+				}
+				buf.Write(encoded)
+				count++
 			}
 		}
-		if len(responses) == 0 {
+		if count == 0 {
+			if buf.Cap() <= r2109MaxMSMPPooledBufCap {
+				r2109MSMPBatchBufPool.Put(buf)
+			}
 			return nil
 		}
-		return mustMarshalMSMP(responses)
+		buf.WriteByte(']')
+		out := bytes.Clone(buf.Bytes())
+		if buf.Cap() <= r2109MaxMSMPPooledBufCap {
+			r2109MSMPBatchBufPool.Put(buf)
+		}
+		return out
 	}
 	if resp, hasResp := s.handleSingleMSMP(trimmed); hasResp {
 		return mustMarshalMSMP(resp)
@@ -777,7 +824,7 @@ func (s *Server) msmpOnlinePlayers() []msmpPlayerDTO {
 		})
 	}
 	s.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b msmpPlayerDTO) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -807,6 +854,9 @@ func (s *Server) msmpSystemMessage(params json.RawMessage) (any, *msmpRPCError) 
 	text := extractMSMPMessageText(body.Message)
 	if text == "" {
 		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: "message must not be empty"}
+	}
+	if len(text) > msmpMaxSystemMessageBytes {
+		return nil, &msmpRPCError{Code: msmpErrInvalidParams, Message: fmt.Sprintf("message exceeds maximum length (%d bytes)", msmpMaxSystemMessageBytes)}
 	}
 	pkt := protocol.EncodeSystemChatComponent(protocol.AppendNBTString(nil, text), body.Overlay)
 	var targetSet map[string]struct{}
@@ -891,10 +941,7 @@ func (s *Server) msmpKickPlayers(params json.RawMessage) (any, *msmpRPCError) {
 		}
 		s.mu.Unlock()
 		if matched != nil {
-			matched.tryWrite(protocol.EncodePlayDisconnect(t.reason))
-			if matched.conn != nil {
-				_ = matched.conn.Close()
-			}
+			matched.kickWithMessage(t.reason)
 			kicked = append(kicked, msmpPlayerDTO{ID: formatUUIDDashed(matchedUUID), Name: matched.name})
 		}
 	}
@@ -1023,7 +1070,7 @@ func (s *Server) msmpGetBans() []msmpBanDTO {
 		})
 	}
 	s.banMu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Player.Name < out[j].Player.Name })
+	slices.SortFunc(out, func(a, b msmpBanDTO) int { return cmp.Compare(a.Player.Name, b.Player.Name) })
 	return out
 }
 
@@ -1116,7 +1163,7 @@ func (s *Server) msmpGetIPBans() []msmpIPBanDTO {
 		out = append(out, msmpIPBanDTO{IP: ip, Reason: reason, Source: "MSMP"})
 	}
 	s.banIPMu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
+	slices.SortFunc(out, func(a, b msmpIPBanDTO) int { return cmp.Compare(a.IP, b.IP) })
 	return out
 }
 
@@ -1223,7 +1270,7 @@ func (s *Server) msmpGetOperators() []msmpOperatorDTO {
 		})
 	}
 	s.opsMu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Player.Name < out[j].Player.Name })
+	slices.SortFunc(out, func(a, b msmpOperatorDTO) int { return cmp.Compare(a.Player.Name, b.Player.Name) })
 	return out
 }
 

@@ -13,6 +13,7 @@ import (
 var (
 	errInvalidHandshakePacketID = errors.New("invalid handshake packet ID")
 	errInvalidHandshakeAddrLen  = errors.New("invalid handshake server address length")
+	errInvalidHandshakeAddrCtrl = errors.New("handshake server address contains control character")
 	errInvalidHandshakeAddrUTF8 = errors.New("handshake server address is not valid UTF-8")
 	errIncompleteHandshakeTail  = errors.New("incomplete handshake port or next state")
 	errInvalidHandshakeState    = errors.New("invalid handshake next state or trailing data")
@@ -42,13 +43,29 @@ func ParseHandshake(packet []byte) (Handshake, error) {
 	}
 	addressEnd := offset + int(addressLength)
 	address := packet[offset:addressEnd]
-	if !isASCIIOrValidUTF8(address) {
-		return handshake, errInvalidHandshakeAddrUTF8
-	}
-	for _, b := range address {
-		if b < 0x20 || b == 0x7f {
-			return handshake, fmt.Errorf("handshake server address contains control character")
+	hasCtrl := false
+	for i, b := range address {
+		if b >= 0x80 {
+			if !utf8.Valid(address[i:]) {
+				return handshake, errInvalidHandshakeAddrUTF8
+			}
+			if hasCtrl {
+				return handshake, errInvalidHandshakeAddrCtrl
+			}
+			for _, c := range address[i+1:] {
+				if c < 0x20 || c == 0x7f {
+					return handshake, errInvalidHandshakeAddrCtrl
+				}
+			}
+			hasCtrl = false
+			break
 		}
+		if b < 0x20 || b == 0x7f {
+			hasCtrl = true
+		}
+	}
+	if hasCtrl {
+		return handshake, errInvalidHandshakeAddrCtrl
 	}
 	handshake.ServerAddress = string(address)
 	offset = addressEnd
@@ -65,15 +82,6 @@ func ParseHandshake(packet []byte) (Handshake, error) {
 		return handshake, errInvalidHandshakeState
 	}
 	return handshake, nil
-}
-
-func isASCIIOrValidUTF8(b []byte) bool {
-	for _, c := range b {
-		if c >= 0x80 {
-			return utf8.Valid(b)
-		}
-	}
-	return true
 }
 
 func decodeVarIntAt(data []byte, offset int) (int32, int, error) {

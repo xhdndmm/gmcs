@@ -30,6 +30,63 @@ var (
 	whitelistCommandMu sync.Mutex
 )
 
+func r1809TrimSpaceASCII(s string) string {
+	start := 0
+	end := len(s)
+	for start < end {
+		c := s[start]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			start++
+		} else if c >= 0x80 {
+			return strings.TrimSpace(s)
+		} else {
+			break
+		}
+	}
+	for end > start {
+		c := s[end-1]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			end--
+		} else if c >= 0x80 {
+			return strings.TrimSpace(s[start:])
+		} else {
+			break
+		}
+	}
+	return s[start:end]
+}
+
+func r1809LowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			var b strings.Builder
+			b.Grow(len(s))
+			b.WriteString(s[:i])
+			b.WriteByte(c + ('a' - 'A'))
+			for j := i + 1; j < len(s); j++ {
+				cj := s[j]
+				if cj >= 0x80 {
+					return strings.ToLower(s)
+				}
+				if cj >= 'A' && cj <= 'Z' {
+					cj += 'a' - 'A'
+				}
+				b.WriteByte(cj)
+			}
+			return b.String()
+		}
+	}
+	return s
+}
+
+func r1809LowerTrimASCII(s string) string {
+	return r1809LowerASCII(r1809TrimSpaceASCII(s))
+}
+
 type diskWhitelistEntry struct {
 	UUID string `json:"uuid,omitempty"`
 	Name string `json:"name"`
@@ -98,7 +155,7 @@ func (s *Server) loadWhitelist() error {
 	}
 	for _, entry := range disk.Entries {
 		name := r1101TrimSpaceASCII(entry.Name)
-		lower := r1101LowerASCII(name)
+		lower := r1809LowerASCII(name)
 		if lower != "" {
 			players[lower] = struct{}{}
 		}
@@ -112,7 +169,7 @@ func (s *Server) loadWhitelist() error {
 		}
 	}
 	for _, name := range disk.Players {
-		name = r1101LowerTrimASCII(name)
+		name = r1809LowerTrimASCII(name)
 		if name != "" {
 			players[name] = struct{}{}
 		}
@@ -167,7 +224,7 @@ func (s *Server) saveWhitelist() error {
 	}
 	if len(entries) > 1 {
 		slices.SortFunc(entries, func(a, b diskWhitelistEntry) int {
-			if c := cmp.Compare(r1101LowerASCII(a.Name), r1101LowerASCII(b.Name)); c != 0 {
+			if c := cmp.Compare(r1809LowerASCII(a.Name), r1809LowerASCII(b.Name)); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.UUID, b.UUID)
@@ -188,7 +245,7 @@ func (s *Server) isWhitelisted(name string) bool {
 
 // isWhitelistedPlayer 按 UUID 优先、名称回退判断玩家是否在白名单中。
 func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
-	lower := r1101LowerTrimASCII(name)
+	lower := r1809LowerTrimASCII(name)
 	var zero [16]byte
 	onlineOrVelocity := s.config.OnlineMode || s.config.VelocityForwardingEnabled
 	s.whitelistMu.Lock()
@@ -203,7 +260,7 @@ func (s *Server) isWhitelistedPlayer(uuid [16]byte, name string) bool {
 		// 在线/Velocity 模式下，若白名单中已存在绑定了其他 UUID 的同名条目，拒绝按姓名回退绕过。
 		if onlineOrVelocity && lower != "" {
 			for _, boundName := range s.whitelistUUIDs {
-				if r1101LowerTrimASCII(boundName) == lower {
+				if r1809LowerTrimASCII(boundName) == lower {
 					return false
 				}
 			}
@@ -224,14 +281,14 @@ func (s *Server) whitelistNames() []string {
 	}
 	seen := make(map[string]struct{}, len(s.whitelistUUIDs)+len(s.whitelistPlayers))
 	for uuid, name := range s.whitelistUUIDs {
-		lower := r1101LowerTrimASCII(name)
+		lower := r1809LowerTrimASCII(name)
 		if lower == "" {
 			lower = vanillaPlayerDatUUIDString(uuid)
 		}
 		seen[lower] = struct{}{}
 	}
 	for name := range s.whitelistPlayers {
-		lower := r1101LowerTrimASCII(name)
+		lower := r1809LowerTrimASCII(name)
 		if lower != "" {
 			seen[lower] = struct{}{}
 		}
@@ -277,7 +334,7 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/whitelist on|off|add <玩家>|remove <玩家>|list|reload"))
 		return
 	}
-	action := r1101LowerASCII(fields[0])
+	action := r1809LowerASCII(fields[0])
 	switch action {
 	case "on", "off":
 		enabled := action == "on"
@@ -299,7 +356,7 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			return
 		}
 		rawTarget := r1101TrimSpaceASCII(fields[1])
-		lower := r1101LowerASCII(rawTarget)
+		lower := r1809LowerASCII(rawTarget)
 		if lower == "" {
 			player.tryWrite(protocol.EncodeSystemChat("玩家名不能为空"))
 			return
@@ -318,7 +375,7 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			if s.whitelistUUIDs == nil {
 				s.whitelistUUIDs = make(map[[16]byte]string)
 			}
-			s.whitelistPlayers[r1101LowerASCII(display)] = struct{}{}
+			s.whitelistPlayers[r1809LowerASCII(display)] = struct{}{}
 			s.whitelistUUIDs[uuid] = display
 			s.whitelistMu.Unlock()
 		} else {
@@ -328,7 +385,7 @@ func (s *Server) handleWhitelistCommand(player *session, argument string) {
 			for u, storedName := range s.whitelistUUIDs {
 				if strings.EqualFold(storedName, rawTarget) || (isUUID == nil && u == parsedUUID) {
 					delete(s.whitelistUUIDs, u)
-					delete(s.whitelistPlayers, r1101LowerASCII(storedName))
+					delete(s.whitelistPlayers, r1809LowerASCII(storedName))
 				}
 			}
 			s.whitelistMu.Unlock()

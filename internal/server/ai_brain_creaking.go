@@ -33,6 +33,9 @@ func init() {
 }
 
 func creakingCoreTick(ctx *aiContext) {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
 	ctx.s.tickCreakingHeartBindingLocked(m)
 	if m.Dead {

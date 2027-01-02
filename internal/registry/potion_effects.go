@@ -4,8 +4,6 @@
 
 package registry
 
-import "sync"
-
 // PotionEffect 是一个药水携带的效果：效果注册表 ID、持续时间 tick 与等级。
 type PotionEffect struct {
 	ID        int32
@@ -61,7 +59,12 @@ var potionEffects = map[int32][]PotionEffect{
 	PotionInfested:           {{MobEffectInfested, 3600, 0}},
 }
 
-var potionEffectsByID = sync.OnceValue(func() [][]PotionEffect {
+var (
+	r1505PotionEffectsByID [][]PotionEffect
+	r1505PotionColorsByID  []int32
+)
+
+func init() {
 	var maxID int32 = -1
 	for id := range potionEffects {
 		if id > maxID {
@@ -69,7 +72,7 @@ var potionEffectsByID = sync.OnceValue(func() [][]PotionEffect {
 		}
 	}
 	if maxID < 0 {
-		return nil
+		return
 	}
 	table := make([][]PotionEffect, maxID+1)
 	for id, effects := range potionEffects {
@@ -77,26 +80,10 @@ var potionEffectsByID = sync.OnceValue(func() [][]PotionEffect {
 			table[id] = effects
 		}
 	}
-	return table
-})
+	r1505PotionEffectsByID = table
 
-// PotionEffectList 返回药水的效果列表；未知/无效果药水返回 nil。
-func PotionEffectList(potionID int32) []PotionEffect {
-	table := potionEffectsByID()
-	if potionID < 0 || int(potionID) >= len(table) {
-		return nil
-	}
-	return table[potionID]
-}
-
-// potionWaterColor 是 1.21.11 PotionContents.getColor() 在无可见效果时的
-// 回退色（客户端 jar 常量 -13083194 = 0xFF385DC6，水色 ARGB）。
-const potionWaterColor = int32(-13083194)
-
-var potionColorsByID = sync.OnceValue(func() []int32 {
-	effectsTable := potionEffectsByID()
-	colors := make([]int32, len(effectsTable))
-	for id, effects := range effectsTable {
+	colors := make([]int32, len(table))
+	for id, effects := range table {
 		if len(effects) == 0 {
 			colors[id] = potionWaterColor
 			continue
@@ -120,8 +107,20 @@ var potionColorsByID = sync.OnceValue(func() []int32 {
 		// 与官方 ARGB 工具一致：alpha 固定 0xFF。
 		colors[id] = int32(uint32(0xFF)<<24 | uint32(r/weight)<<16 | uint32(g/weight)<<8 | uint32(b/weight))
 	}
-	return colors
-})
+	r1505PotionColorsByID = colors
+}
+
+// PotionEffectList 返回药水的效果列表；未知/无效果药水返回 nil。
+func PotionEffectList(potionID int32) []PotionEffect {
+	if potionID < 0 || int(potionID) >= len(r1505PotionEffectsByID) {
+		return nil
+	}
+	return r1505PotionEffectsByID[potionID]
+}
+
+// potionWaterColor 是 1.21.11 PotionContents.getColor() 在无可见效果时的
+// 回退色（客户端 jar 常量 -13083194 = 0xFF385DC6，水色 ARGB）。
+const potionWaterColor = int32(-13083194)
 
 // PotionColor 按 1.21.11 PotionContents.getColor() 的混色规则返回药水的
 // ARGB 颜色：可见效果的颜色按（amplifier+1）加权平均（客户端 jar 的
@@ -129,9 +128,8 @@ var potionColorsByID = sync.OnceValue(func() []int32 {
 // 回退水色。药水 ID 为 0 基注册表 ID，与 PotionEffectList 一致。
 // 该值即药水箭 ID_EFFECT_COLOR 元数据的线上值。
 func PotionColor(potionID int32) int32 {
-	colors := potionColorsByID()
-	if potionID < 0 || int(potionID) >= len(colors) {
+	if potionID < 0 || int(potionID) >= len(r1505PotionColorsByID) {
 		return potionWaterColor
 	}
-	return colors[potionID]
+	return r1505PotionColorsByID[potionID]
 }

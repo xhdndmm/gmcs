@@ -92,7 +92,7 @@ func parseMemAvailable(data []byte) (uint64, bool) {
 			digits++
 			vpos++
 		}
-		if invalid || overflow || digits == 0 {
+		if invalid || overflow || digits == 0 || kib > math.MaxUint64/1024 {
 			continue
 		}
 

@@ -15,7 +15,7 @@ import (
 // rename 只保证名字替换的原子性；若临时数据未落盘就崩溃，可能出现“文件存在但
 // 内容为空/损坏”。白名单、封禁、管理员和玩家数据都必须走这里。
 func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
-	if path == "" || strings.ContainsRune(path, 0) || strings.HasSuffix(path, string(os.PathSeparator)) {
+	if path == "" || strings.IndexByte(path, 0) >= 0 || path[len(path)-1] == os.PathSeparator {
 		return fmt.Errorf("原子写入路径无效：%q", path)
 	}
 	clean := filepath.Clean(path)

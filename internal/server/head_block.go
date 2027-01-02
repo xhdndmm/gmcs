@@ -6,12 +6,55 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+type r1808HeadRange struct {
+	start  uint16
+	end    uint16
+	isWall bool
+	ok     bool
+}
+
+type r1808HeadTableData struct {
+	ranges             []r1808HeadRange
+	skullBlockEntityID cachedStaticID
+}
+
+var r1808HeadBlockTable = sync.OnceValue(func() r1808HeadTableData {
+	ranges := make([]r1808HeadRange, 0, len(headStandingToWall)+len(headWallToStanding))
+	for standing, wall := range headStandingToWall {
+		if def, ok := registry.BlockStateIDs[standing]; ok {
+			if r, ok := registry.BlockStateRangeOf(def); ok && r.End-r.Start == 31 {
+				ranges = append(ranges, r1808HeadRange{start: r.Start, end: r.End, isWall: false, ok: true})
+			}
+		}
+		if def, ok := registry.BlockStateIDs[wall]; ok {
+			if r, ok := registry.BlockStateRangeOf(def); ok && r.End-r.Start == 7 {
+				ranges = append(ranges, r1808HeadRange{start: r.Start, end: r.End, isWall: true, ok: true})
+			}
+		}
+	}
+	id, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:skull")
+	return r1808HeadTableData{
+		ranges:             ranges,
+		skullBlockEntityID: cachedStaticID{id: id, ok: ok},
+	}
+})
+
+func r1808LookupHeadState(state uint16) (r1808HeadRange, bool) {
+	for _, r := range r1808HeadBlockTable().ranges {
+		if state >= r.start && state <= r.end {
+			return r, true
+		}
+	}
+	return r1808HeadRange{}, false
+}
 
 // playerHeadBlockNames 返回玩家头方块名（地面/墙面）。
 func isPlayerHeadBlockName(name string) bool {
@@ -119,8 +162,8 @@ func headPlacementState(name string, yaw float32, use protocol.UseItemOn) (uint1
 
 // isHeadBlockState 报告方块状态是否为任意地面或墙面头颅（含玩家与非玩家头颅）。
 func isHeadBlockState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	return ok && isHeadBlockName(name)
+	_, ok := r1808LookupHeadState(state)
+	return ok
 }
 
 // headStatePowered 返回 powered=true 的头颅状态。
@@ -130,76 +173,43 @@ func headStatePowered(state uint16) (uint16, bool) {
 
 // headStateWithPowered 返回保持 rotation/facing 不变、仅将 powered 设为指定值的头颅状态。
 func headStateWithPowered(state uint16, powered bool) (uint16, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isHeadBlockName(name) {
-		return 0, false
-	}
-	defaultState, ok := registry.BlockStateIDs[name]
+	r, ok := r1808LookupHeadState(state)
 	if !ok {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok {
-		return 0, false
-	}
-	if _, wall := headWallToStanding[name]; wall {
-		if state < r.Start || state > r.End || r.End-r.Start != 7 {
-			return 0, false
-		}
-		base := (state - r.Start) &^ 1
+	if r.isWall {
+		base := (state - r.start) &^ 1
 		if !powered {
 			base |= 1
 		}
-		return r.Start + base, true
+		return r.start + base, true
 	}
-	if state < r.Start || state > r.End || r.End-r.Start != 31 {
-		return 0, false
-	}
-	rot := (state - r.Start) & 15
+	rot := (state - r.start) & 15
 	if !powered {
 		rot += 16
 	}
-	return r.Start + rot, true
+	return r.start + rot, true
 }
 
 // headStateIsPowered 返回头颅状态当前的 powered 属性值。
 func headStateIsPowered(state uint16) (bool, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || !isHeadBlockName(name) {
-		return false, false
-	}
-	defaultState, ok := registry.BlockStateIDs[name]
+	r, ok := r1808LookupHeadState(state)
 	if !ok {
 		return false, false
 	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || state < r.Start || state > r.End {
-		return false, false
+	if r.isWall {
+		return (state-r.start)%2 == 0, true
 	}
-	if _, wall := headWallToStanding[name]; wall {
-		return (state-r.Start)%2 == 0, true
-	}
-	return (state - r.Start) < 16, true
+	return (state - r.start) < 16, true
 }
 
 // wallHeadFacingOf 返回墙式头颅状态的 facing。
 func wallHeadFacingOf(state uint16) (string, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	r, ok := r1808LookupHeadState(state)
+	if !ok || !r.isWall {
 		return "", false
 	}
-	if _, wall := headWallToStanding[name]; !wall {
-		return "", false
-	}
-	defaultState, ok := registry.BlockStateIDs[name]
-	if !ok {
-		return "", false
-	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || state < r.Start || state > r.End || r.End-r.Start != 7 {
-		return "", false
-	}
-	index := int((state - r.Start) / 2)
+	index := int((state - r.start) / 2)
 	if index < 0 || index >= len(horizontalFacings) {
 		return "", false
 	}
@@ -223,16 +233,20 @@ func worldProfileFromStack(stack item.Stack) (name string, uuid [16]byte, proper
 	if len(profile.Name) > maxHeadProfileNameLen || len(profile.Properties) > maxHeadProfileProperties {
 		return "", uuid, nil, false
 	}
-	properties = make([]world.BlockEntityProfileProperty, 0, len(profile.Properties))
-	for _, property := range profile.Properties {
-		if len(property.Name) > maxHeadProfilePropertyNameLen ||
-			len(property.Value) > maxHeadProfilePropertyValueLen ||
-			len(property.Signature) > maxHeadProfilePropertySigLen {
-			return "", uuid, nil, false
+	if len(profile.Properties) > 0 {
+		for _, property := range profile.Properties {
+			if len(property.Name) > maxHeadProfilePropertyNameLen ||
+				len(property.Value) > maxHeadProfilePropertyValueLen ||
+				len(property.Signature) > maxHeadProfilePropertySigLen {
+				return "", uuid, nil, false
+			}
 		}
-		properties = append(properties, world.BlockEntityProfileProperty{
-			Name: property.Name, Value: property.Value, Signature: property.Signature,
-		})
+		properties = make([]world.BlockEntityProfileProperty, len(profile.Properties))
+		for i, property := range profile.Properties {
+			properties[i] = world.BlockEntityProfileProperty{
+				Name: property.Name, Value: property.Value, Signature: property.Signature,
+			}
+		}
 	}
 	return profile.Name, profile.UUID, properties, true
 }
@@ -245,16 +259,21 @@ func attachBlockEntityPlayerProfile(stack item.Stack, entity world.BlockEntity) 
 	if len(entity.ProfileName) > maxHeadProfileNameLen || len(entity.ProfileProperties) > maxHeadProfileProperties {
 		return stack
 	}
-	properties := make([]item.ProfileProperty, 0, len(entity.ProfileProperties))
-	for _, property := range entity.ProfileProperties {
-		if len(property.Name) > maxHeadProfilePropertyNameLen ||
-			len(property.Value) > maxHeadProfilePropertyValueLen ||
-			len(property.Signature) > maxHeadProfilePropertySigLen {
-			return stack
+	var properties []item.ProfileProperty
+	if len(entity.ProfileProperties) > 0 {
+		for _, property := range entity.ProfileProperties {
+			if len(property.Name) > maxHeadProfilePropertyNameLen ||
+				len(property.Value) > maxHeadProfilePropertyValueLen ||
+				len(property.Signature) > maxHeadProfilePropertySigLen {
+				return stack
+			}
 		}
-		properties = append(properties, item.ProfileProperty{
-			Name: property.Name, Value: property.Value, Signature: property.Signature,
-		})
+		properties = make([]item.ProfileProperty, len(entity.ProfileProperties))
+		for i, property := range entity.ProfileProperties {
+			properties[i] = item.ProfileProperty{
+				Name: property.Name, Value: property.Value, Signature: property.Signature,
+			}
+		}
 	}
 	return stack.WithPlayerProfile(item.PlayerProfile{
 		Name: entity.ProfileName, UUID: entity.ProfileUUID, Properties: properties,
@@ -273,11 +292,11 @@ func (s *Server) placePlayerHeadBlockEntity(w *world.World, x, y, z int, stack i
 	if !ok {
 		return
 	}
-	typeID, ok := registry.StaticEntryID("minecraft:block_entity_type", "minecraft:skull")
-	if !ok {
+	typeID := r1808HeadBlockTable().skullBlockEntityID
+	if !typeID.ok {
 		return
 	}
 	_ = w.SetBlockEntity(x, y, z, world.BlockEntity{
-		TypeID: typeID, ProfileName: name, ProfileUUID: uuid, ProfileProperties: properties,
+		TypeID: typeID.id, ProfileName: name, ProfileUUID: uuid, ProfileProperties: properties,
 	})
 }

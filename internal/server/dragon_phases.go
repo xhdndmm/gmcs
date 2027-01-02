@@ -172,6 +172,14 @@ func dragonDistanceToCenterSquared(point dragonPathPoint, at dragonPathPoint) fl
 
 // dragonNearbyPlayers 返回同维度、可攻击且距离不超过 range 的玩家。
 func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLimit float64) []*session {
+	if len(players) == 0 {
+		return nil
+	}
+	checkRange := rangeLimit > 0
+	var rangeLimitSq float64
+	if checkRange {
+		rangeLimitSq = rangeLimit * rangeLimit
+	}
 	var out []*session
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
@@ -185,7 +193,7 @@ func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLi
 		}
 		px, py, pz, _, _ := player.playerPosition()
 		dx, dy, dz := px-d.X, py-d.Y, pz-d.Z
-		if rangeLimit > 0 && dx*dx+dy*dy+dz*dz > rangeLimit*rangeLimit {
+		if checkRange && dx*dx+dy*dy+dz*dz > rangeLimitSq {
 			continue
 		}
 		out = append(out, player)
@@ -194,6 +202,9 @@ func dragonNearbyPlayers(s *Server, d *dragonEntity, players []*session, rangeLi
 }
 
 func dragonNearestPlayerTo(s *Server, d *dragonEntity, players []*session, at dragonPathPoint) *session {
+	if len(players) == 0 {
+		return nil
+	}
 	const maxRangeSq = 512.0 * 512.0
 	var best *session
 	bestAway := math.Inf(1)

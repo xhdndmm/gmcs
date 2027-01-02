@@ -53,6 +53,15 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 	if s == nil || w == nil || m == nil || m.Kind != mobIronGolem || m.Dead {
 		return false, false
 	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return false, false
+	}
+	if m.IronGolemPatrolSet && (!isFiniteFloat64(m.IronGolemPatrolX) || !isFiniteFloat64(m.IronGolemPatrolZ)) {
+		m.IronGolemPatrolX, m.IronGolemPatrolZ = m.X, m.Z
+		m.WanderTicks = 0
+		m.clearPath()
+		m.PathStep = 0
+	}
 	if !m.IronGolemPatrolSet {
 		m.IronGolemPatrolSet = true
 		m.IronGolemPatrolX, m.IronGolemPatrolZ = m.X, m.Z
@@ -90,8 +99,9 @@ func (s *Server) tickIronGolemPatrol(w *world.World, m *mob, stats mobStats) (ha
 	angle := float64(s.nextRandom()%6283185) / 1000000
 	const span = int(ironGolemPatrolRadius - ironGolemPatrolMinDistance)
 	radius := ironGolemPatrolMinDistance + float64(s.nextInt(span+1))
-	targetX := m.IronGolemPatrolX + math.Cos(angle)*radius
-	targetZ := m.IronGolemPatrolZ + math.Sin(angle)*radius
+	sinA, cosA := math.Sincos(angle)
+	targetX := m.IronGolemPatrolX + cosA*radius
+	targetZ := m.IronGolemPatrolZ + sinA*radius
 	if !s.insideBorder(targetX, targetZ) {
 		// 世界边界外：直接下一次重试，避免把铁傀儡引到边界外。
 		m.IronGolemPatrolWait = ironGolemPatrolWaitMinTicks

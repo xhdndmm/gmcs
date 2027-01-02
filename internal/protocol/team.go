@@ -38,44 +38,48 @@ type TeamParameters struct {
 // add/join/leave 时写出。
 func EncodeSetPlayerTeam(name string, method byte, parameters TeamParameters, players []string) []byte {
 	size := 1 + varIntLen(int32(len(name))) + len(name) + 1
-	if method == TeamMethodAdd || method == TeamMethodChange {
-		displayLen := len(parameters.DisplayName)
-		if displayLen > 0xFFFF {
-			displayLen = 0xFFFF
+	includeParams := method == TeamMethodAdd || method == TeamMethodChange
+	includePlayers := method == TeamMethodAdd || method == TeamMethodJoin || method == TeamMethodLeave
+	displayName := parameters.DisplayName
+	prefix := parameters.Prefix
+	suffix := parameters.Suffix
+	if includeParams {
+		if len(displayName) > 0xFFFF {
+			displayName = truncateUTF8(displayName, 0xFFFF)
 		}
-		prefixLen := len(parameters.Prefix)
-		if prefixLen > 0xFFFF {
-			prefixLen = 0xFFFF
+		if len(prefix) > 0xFFFF {
+			prefix = truncateUTF8(prefix, 0xFFFF)
 		}
-		suffixLen := len(parameters.Suffix)
-		if suffixLen > 0xFFFF {
-			suffixLen = 0xFFFF
+		if len(suffix) > 0xFFFF {
+			suffix = truncateUTF8(suffix, 0xFFFF)
 		}
-		size += (3 + displayLen) + 3 + varIntLen(parameters.Color) + (3 + prefixLen) + (3 + suffixLen)
+		size += (3 + len(displayName)) + 3 + varIntLen(parameters.Color) + (3 + len(prefix)) + (3 + len(suffix))
 	}
-	if method == TeamMethodAdd || method == TeamMethodJoin || method == TeamMethodLeave {
+	if includePlayers {
 		size += varIntLen(int32(len(players)))
 		for _, player := range players {
 			size += varIntLen(int32(len(player))) + len(player)
 		}
 	}
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDSetPlayerTeam)
-	packet = AppendString(packet, name)
-	packet = append(packet, method)
-	if method == TeamMethodAdd || method == TeamMethodChange {
-		packet = AppendNBTString(packet, parameters.DisplayName)
-		packet = append(packet, parameters.Options)
-		packet = append(packet, parameters.NametagVisibility)
-		packet = append(packet, parameters.CollisionRule)
-		packet = AppendVarInt(packet, parameters.Color)
-		packet = AppendNBTString(packet, parameters.Prefix)
-		packet = AppendNBTString(packet, parameters.Suffix)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetPlayerTeam
+	off := r1501PutString(packet, 1, name)
+	packet[off] = method
+	off++
+	if includeParams {
+		off = r1501PutNBTString(packet, off, displayName)
+		packet[off] = parameters.Options
+		packet[off+1] = parameters.NametagVisibility
+		packet[off+2] = parameters.CollisionRule
+		off += 3
+		off = r1501PutVarInt(packet, off, parameters.Color)
+		off = r1501PutNBTString(packet, off, prefix)
+		off = r1501PutNBTString(packet, off, suffix)
 	}
-	if method == TeamMethodAdd || method == TeamMethodJoin || method == TeamMethodLeave {
-		packet = AppendVarInt(packet, int32(len(players)))
+	if includePlayers {
+		off = r1501PutVarInt(packet, off, int32(len(players)))
 		for _, player := range players {
-			packet = AppendString(packet, player)
+			off = r1501PutString(packet, off, player)
 		}
 	}
 	return packet

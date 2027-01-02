@@ -5,12 +5,13 @@
 package server
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 )
 
@@ -81,61 +82,76 @@ func (s *Server) commandStatePath() string {
 func (s *Server) saveCommandState() error {
 	commandStateSaveMu.Lock()
 	defer commandStateSaveMu.Unlock()
-	disk := diskCommandState{
-		Scores:  make(map[string]map[string]int32),
-		Tags:    make(map[string][]string),
-		Display: make(map[string]string),
-	}
+	var disk diskCommandState
 	s.scoreboardMu.Lock()
-	for _, objective := range s.objectives {
-		if objective == nil {
-			continue
-		}
-		disk.Objectives = append(disk.Objectives, diskCommandObjective{
-			Name: objective.name, Criteria: objective.criteria,
-			Display: objective.display, RenderType: objective.renderType,
-		})
-	}
-	for objective, scores := range s.scores {
-		if len(scores) == 0 {
-			continue
-		}
-		copyScores := make(map[string]int32, len(scores))
-		for owner, score := range scores {
-			copyScores[owner] = score
-		}
-		disk.Scores[objective] = copyScores
-	}
-	for slot, objective := range s.scoreboardDisplay {
-		if objective != "" {
-			disk.Display[slot] = objective
+	if len(s.objectives) > 0 {
+		disk.Objectives = make([]diskCommandObjective, 0, len(s.objectives))
+		for _, objective := range s.objectives {
+			if objective == nil {
+				continue
+			}
+			disk.Objectives = append(disk.Objectives, diskCommandObjective{
+				Name: objective.name, Criteria: objective.criteria,
+				Display: objective.display, RenderType: objective.renderType,
+			})
 		}
 	}
-	for _, team := range s.teams {
-		if team == nil {
-			continue
+	if len(s.scores) > 0 {
+		disk.Scores = make(map[string]map[string]int32, len(s.scores))
+		for objective, scores := range s.scores {
+			if len(scores) == 0 {
+				continue
+			}
+			copyScores := make(map[string]int32, len(scores))
+			for owner, score := range scores {
+				copyScores[owner] = score
+			}
+			disk.Scores[objective] = copyScores
 		}
-		disk.Teams = append(disk.Teams, diskCommandTeam{
-			Name:                   team.name,
-			Display:                team.display,
-			Prefix:                 team.prefix,
-			Suffix:                 team.suffix,
-			Color:                  team.color,
-			Options:                team.options,
-			NametagVisibility:      team.nametagVisibility,
-			DeathMessageVisibility: team.deathMessageVisibility,
-			CollisionRule:          team.collisionRule,
-			Members:                team.memberNames(),
-		})
+	}
+	if len(s.scoreboardDisplay) > 0 {
+		disk.Display = make(map[string]string, len(s.scoreboardDisplay))
+		for slot, objective := range s.scoreboardDisplay {
+			if objective != "" {
+				disk.Display[slot] = objective
+			}
+		}
+	}
+	if len(s.teams) > 0 {
+		disk.Teams = make([]diskCommandTeam, 0, len(s.teams))
+		for _, team := range s.teams {
+			if team == nil {
+				continue
+			}
+			disk.Teams = append(disk.Teams, diskCommandTeam{
+				Name:                   team.name,
+				Display:                team.display,
+				Prefix:                 team.prefix,
+				Suffix:                 team.suffix,
+				Color:                  team.color,
+				Options:                team.options,
+				NametagVisibility:      team.nametagVisibility,
+				DeathMessageVisibility: team.deathMessageVisibility,
+				CollisionRule:          team.collisionRule,
+				Members:                team.memberNames(),
+			})
+		}
 	}
 	s.scoreboardMu.Unlock()
-	sort.Slice(disk.Teams, func(i, j int) bool { return disk.Teams[i].Name < disk.Teams[j].Name })
+	if len(disk.Teams) > 1 {
+		slices.SortFunc(disk.Teams, func(a, b diskCommandTeam) int {
+			return cmp.Compare(a.Name, b.Name)
+		})
+	}
 	s.tagMu.Lock()
-	for uuid, tags := range s.entityTags {
-		if len(tags) == 0 {
-			continue
+	if len(s.entityTags) > 0 {
+		disk.Tags = make(map[string][]string, len(s.entityTags))
+		for uuid, tags := range s.entityTags {
+			if len(tags) == 0 {
+				continue
+			}
+			disk.Tags[r1810Hex16(uuid)] = append([]string(nil), tags...)
 		}
-		disk.Tags[hex.EncodeToString(uuid[:])] = append([]string(nil), tags...)
 	}
 	s.tagMu.Unlock()
 	s.entityDataMu.Lock()
@@ -154,41 +170,53 @@ func (s *Server) saveCommandState() error {
 	}
 	s.entityDataMu.Unlock()
 	s.customBossMu.Lock()
-	for _, bar := range s.customBossBars {
-		if bar == nil {
-			continue
+	if len(s.customBossBars) > 0 {
+		disk.BossBars = make([]diskCommandBossBar, 0, len(s.customBossBars))
+		for _, bar := range s.customBossBars {
+			if bar == nil {
+				continue
+			}
+			players := make(map[string]string, len(bar.players))
+			for uuid, name := range bar.players {
+				players[r1810Hex16(uuid)] = name
+			}
+			disk.BossBars = append(disk.BossBars, diskCommandBossBar{
+				ID: bar.id, UUID: r1810Hex16(bar.uuid),
+				Title: base64.StdEncoding.EncodeToString(bar.titleNBT),
+				Value: bar.value, Max: bar.max, Color: bar.color, Overlay: bar.overlay,
+				Visible: bar.visible, Players: players,
+			})
 		}
-		players := make(map[string]string, len(bar.players))
-		for uuid, name := range bar.players {
-			players[hex.EncodeToString(uuid[:])] = name
-		}
-		disk.BossBars = append(disk.BossBars, diskCommandBossBar{
-			ID: bar.id, UUID: hex.EncodeToString(bar.uuid[:]),
-			Title: base64.StdEncoding.EncodeToString(bar.titleNBT),
-			Value: bar.value, Max: bar.max, Color: bar.color, Overlay: bar.overlay,
-			Visible: bar.visible, Players: players,
-		})
 	}
 	s.customBossMu.Unlock()
-	sort.Slice(disk.BossBars, func(i, j int) bool { return disk.BossBars[i].ID < disk.BossBars[j].ID })
-	s.scheduledMu.Lock()
-	for _, item := range s.scheduledFunctions {
-		if item.target == "" {
-			continue
-		}
-		disk.ScheduledFunctions = append(disk.ScheduledFunctions, diskScheduledFunction{
-			DueTick:  item.dueTick,
-			Target:   item.target,
-			Executor: item.executor,
+	if len(disk.BossBars) > 1 {
+		slices.SortFunc(disk.BossBars, func(a, b diskCommandBossBar) int {
+			return cmp.Compare(a.ID, b.ID)
 		})
 	}
-	s.scheduledMu.Unlock()
-	sort.Slice(disk.ScheduledFunctions, func(i, j int) bool {
-		if disk.ScheduledFunctions[i].DueTick != disk.ScheduledFunctions[j].DueTick {
-			return disk.ScheduledFunctions[i].DueTick < disk.ScheduledFunctions[j].DueTick
+	s.scheduledMu.Lock()
+	if len(s.scheduledFunctions) > 0 {
+		disk.ScheduledFunctions = make([]diskScheduledFunction, 0, len(s.scheduledFunctions))
+		for _, item := range s.scheduledFunctions {
+			if item.target == "" {
+				continue
+			}
+			disk.ScheduledFunctions = append(disk.ScheduledFunctions, diskScheduledFunction{
+				DueTick:  item.dueTick,
+				Target:   item.target,
+				Executor: item.executor,
+			})
 		}
-		return disk.ScheduledFunctions[i].Target < disk.ScheduledFunctions[j].Target
-	})
+	}
+	s.scheduledMu.Unlock()
+	if len(disk.ScheduledFunctions) > 1 {
+		slices.SortFunc(disk.ScheduledFunctions, func(a, b diskScheduledFunction) int {
+			if c := cmp.Compare(a.DueTick, b.DueTick); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Target, b.Target)
+		})
+	}
 	empty := len(disk.Objectives) == 0 && len(disk.Scores) == 0 && len(disk.Tags) == 0 &&
 		len(disk.Teams) == 0 && len(disk.BossBars) == 0 && len(disk.EntityData) == 0 &&
 		len(disk.ScheduledFunctions) == 0

@@ -149,6 +149,9 @@ func NewRouter(data *Data, settingName string, seed int64) (*Router, error) {
 // NewRouterWithPerformance 与 NewRouter 相同，但允许选择高性能生成 profile。
 // profile 只调整缓存和内部并行度，blocks 输出仍由同一套算法决定。
 func NewRouterWithPerformance(data *Data, settingName string, seed int64, profile PerformanceProfile) (*Router, error) {
+	if data == nil {
+		return nil, fmt.Errorf("世界生成数据包未初始化")
+	}
 	profile = profile.normalize()
 	setting, err := data.NoiseSetting(settingName)
 	if err != nil {
@@ -284,6 +287,12 @@ func (r *Router) assignEvaluatorSlots() {
 		seen[node] = struct{}{}
 		if node.Kind == nodeUnknown {
 			node.Kind = nodeKindOf(node.Type)
+		}
+		if node.Kind == nodeCoordinate && node.r1602CoordAxis == 0 {
+			node.r1602CoordAxis = r1602CoordAxisOf(node.RefName)
+		}
+		if node.Kind == nodeWeirdScaledSampler && node.r1602RarityKind == 0 {
+			node.r1602RarityKind = r1602RarityKindOf(node.RarityMapper)
 		}
 		for _, child := range node.Children {
 			walk(child)
@@ -516,11 +525,17 @@ func (r *Router) SetStructuresEnabled(enabled bool) {
 // SetStructureCacheDir 配置结构 start 的磁盘缓存目录（空字符串关闭）。
 // 目录只保存 gmcs 自己的结构展开结果，不是 Anvil 区块格式。
 func (r *Router) SetStructureCacheDir(dir string) {
+	if r == nil {
+		return
+	}
 	r.structureCacheDir = dir
 }
 
 // SetRegionFeaturesEnabled 控制是否合并 3×3 邻域地物写入（诊断/性能用）。
 func (r *Router) SetRegionFeaturesEnabled(enabled bool) {
+	if r == nil {
+		return
+	}
 	r.regionsEnabled = enabled
 }
 
@@ -528,9 +543,12 @@ func (r *Router) SetRegionFeaturesEnabled(enabled bool) {
 // 结构内 feature_pool_element 属于结构本身，即使关闭群系地物也必须继续执行；
 // 因此这里保留已解析的 feature registry，只切换群系地物执行开关。
 func (r *Router) SetFeaturesEnabled(enabled bool) {
+	if r == nil {
+		return
+	}
 	r.biomeFeaturesEnabled = enabled
 	if enabled {
-		if r.features == nil {
+		if r.features == nil && r.data != nil {
 			features, err := parseFeatureRegistry(r.data)
 			if err == nil {
 				r.features = features
@@ -544,10 +562,16 @@ func (r *Router) SetFeaturesEnabled(enabled bool) {
 // 顺序/index。诊断工具过滤地物时必须保留原始 index，否则地物随机种子
 // 会整体偏移。
 func (r *Router) SetFeatureAllowFilter(allow func(string) bool) {
+	if r == nil {
+		return
+	}
 	r.featureAllow = allow
 }
 
 func (r *Router) SetFeatureIndexOffset(offset int) {
+	if r == nil {
+		return
+	}
 	r.featureIndexOffset = offset
 }
 

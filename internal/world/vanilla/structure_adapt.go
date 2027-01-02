@@ -10,7 +10,7 @@ package vanilla
 var adaptStoneState = SurfaceBlock{Name: "minecraft:stone"}
 
 func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
-	if piece.template == nil {
+	if chunk == nil || piece.template == nil {
 		return
 	}
 	adaptation := piece.terrainAdaptation
@@ -21,6 +21,16 @@ func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
 	}
 	palette := piece.template.Palette
 	paletteLen := len(palette)
+	var paletteAirBuf [64]bool
+	var paletteAir []bool
+	if paletteLen <= len(paletteAirBuf) {
+		paletteAir = paletteAirBuf[:paletteLen]
+	} else {
+		paletteAir = make([]bool, paletteLen)
+	}
+	for i := 0; i < paletteLen; i++ {
+		paletteAir[i] = palette[i].IsAir()
+	}
 	size := piece.template.Size
 	ox, oy, oz := piece.origin[0], piece.origin[1], piece.origin[2]
 	cMinX, cMinZ := chunk.MinX, chunk.MinZ
@@ -32,10 +42,7 @@ func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
 	var tops [256]int
 	anySeen := false
 	for _, block := range piece.template.Blocks {
-		if block.State < 0 || block.State >= paletteLen {
-			continue
-		}
-		if palette[block.State].IsAir() {
+		if block.State < 0 || block.State >= paletteLen || paletteAir[block.State] {
 			continue
 		}
 		pos := transformTemplatePos(block.Pos, size, piece.rotation, piece.mirror)
@@ -62,6 +69,9 @@ func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
 	if !anySeen {
 		return
 	}
+	snap := blockInternSnap.Load()
+	stoneID := blockIDStone
+	noCapture := chunk.capture == nil && chunk.captureCompact == nil
 	for lz := 0; lz < 16; lz++ {
 		z := cMinZ + lz
 		row := lz * 16
@@ -71,7 +81,7 @@ func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
 				continue
 			}
 			x := cMinX + lx
-			ground := chunk.HeightAt(x, z)
+			ground := chunk.heights[idx]
 			if isBeard {
 				floor := floors[idx]
 				if ground >= floor-1 {
@@ -85,10 +95,29 @@ func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
 				if endY > cMaxY {
 					endY = cMaxY
 				}
-				for y := startY; y <= endY; y++ {
-					current := chunk.BlockAt(x, y, z)
-					if current.IsAir() || current.Name == "minecraft:water" {
-						chunk.SetBlock(x, y, z, adaptStoneState)
+				if startY > endY {
+					continue
+				}
+				if noCapture {
+					pos := (startY-cMinY)*256 + idx
+					wrote := -1
+					for y := startY; y <= endY; y++ {
+						entry := snap.entries[chunk.blocks[pos]]
+						if entry.isAir || entry.isWater {
+							chunk.blocks[pos] = stoneID
+							wrote = y
+						}
+						pos += 256
+					}
+					if wrote > chunk.heights[idx] {
+						chunk.heights[idx] = wrote
+					}
+				} else {
+					for y := startY; y <= endY; y++ {
+						entry := snap.entries[chunk.BlockIDAt(x, y, z)]
+						if entry.isAir || entry.isWater {
+							chunk.SetBlockID(x, y, z, stoneID)
+						}
 					}
 				}
 			} else {
@@ -104,9 +133,22 @@ func adaptStructureTerrain(chunk *GeneratedChunk, piece structurePiece) {
 				if endY > cMaxY {
 					endY = cMaxY
 				}
-				for y := startY; y <= endY; y++ {
-					if chunk.BlockAt(x, y, z).IsAir() {
-						chunk.SetBlock(x, y, z, adaptStoneState)
+				if startY > endY {
+					continue
+				}
+				if noCapture {
+					pos := (startY-cMinY)*256 + idx
+					for y := startY; y <= endY; y++ {
+						if snap.entries[chunk.blocks[pos]].isAir {
+							chunk.blocks[pos] = stoneID
+						}
+						pos += 256
+					}
+				} else {
+					for y := startY; y <= endY; y++ {
+						if snap.entries[chunk.BlockIDAt(x, y, z)].isAir {
+							chunk.SetBlockID(x, y, z, stoneID)
+						}
 					}
 				}
 			}

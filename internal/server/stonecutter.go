@@ -296,12 +296,22 @@ func (s *Server) sendStonecutterContent(player *session) {
 		return
 	}
 	backing := stonecutterSlotBacking{player: player, state: state}
-	slots := make([][]byte, stonecutterSlots)
+	var slotsBuf [stonecutterSlots][]byte
+	var offsets [stonecutterSlots][2]int
+	var encBuf [512]byte
+	buf := encBuf[:0]
 	for i := 0; i < stonecutterSlots; i++ {
-		slots[i] = backing.Get(i).AppendSlot(nil)
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		offsets[i] = [2]int{start, len(buf)}
 	}
+	for i := 0; i < stonecutterSlots; i++ {
+		slotsBuf[i] = buf[offsets[i][0]:offsets[i][1]]
+	}
+	var cursorBuf [64]byte
+	cursorBytes := player.getCursor().AppendSlot(cursorBuf[:0])
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slotsBuf[:], cursorBytes))
 }
 
 // closeStonecutter 关闭切石机窗口：输入槽归还背包（放不下则掉落）。

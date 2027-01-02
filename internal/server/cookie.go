@@ -104,10 +104,15 @@ func (s *session) handleCookieResponse(packet []byte) {
 	if s.cookies == nil {
 		s.cookies = make(map[string][]byte)
 	}
-	if _, exists := s.cookies[response.Key]; !exists && len(s.cookies) >= maxStoredCookies {
+	if existing, exists := s.cookies[response.Key]; !exists && len(s.cookies) >= maxStoredCookies {
 		return
+	} else if len(response.Payload) == 0 {
+		s.cookies[response.Key] = nil
+	} else if cap(existing) >= len(response.Payload) {
+		s.cookies[response.Key] = append(existing[:0], response.Payload...)
+	} else {
+		s.cookies[response.Key] = append([]byte(nil), response.Payload...)
 	}
-	s.cookies[response.Key] = append([]byte(nil), response.Payload...)
 }
 
 // cookie 返回会话保存的 cookie 负载。
@@ -120,6 +125,9 @@ func (s *session) cookie(key string) ([]byte, bool) {
 	payload, ok := s.cookies[key]
 	if !ok {
 		return nil, false
+	}
+	if len(payload) == 0 {
+		return nil, true
 	}
 	return append([]byte(nil), payload...), true
 }

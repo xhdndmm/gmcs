@@ -13,6 +13,16 @@ import (
 
 var dragonEggMu sync.Mutex
 
+type r2007DragonEggStateEntry struct {
+	id uint16
+	ok bool
+}
+
+var r2007DragonEggState = sync.OnceValue(func() r2007DragonEggStateEntry {
+	id, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
+	return r2007DragonEggStateEntry{id: id, ok: ok}
+})
+
 // teleportDragonEgg 复刻 DragonEggBlock 被玩家击打时的随机瞬移：
 // 在 15×7×15 范围内寻找空气方块，把龙蛋移动过去并广播两端方块更新。
 // 找不到合法位置时保持原方块不变。
@@ -23,10 +33,11 @@ func (s *Server) teleportDragonEgg(w *world.World, dim world.Dimension, x, y, z 
 	if _, valid := world.SectionIndex(y); !valid {
 		return false
 	}
-	egg, ok := registry.BlockStateIDs["minecraft:dragon_egg"]
-	if !ok {
+	eggEntry := r2007DragonEggState()
+	if !eggEntry.ok {
 		return false
 	}
+	egg := eggEntry.id
 	dragonEggMu.Lock()
 	defer dragonEggMu.Unlock()
 	if w.BlockAtNoLoad(x, y, z) != egg {

@@ -35,7 +35,10 @@ func skeletonBowKind(kind mobKind) bool {
 // speed*skeletonStrafeSpeedMultiplier。目标重合、超出射击距离或非弓骷髅
 // 时返回零位移。调用方必须持有 entityMu。
 func skeletonStrafeStep(m *mob, px, pz, speed float64) (dx, dz float64) {
-	if m == nil || m.Dead || !skeletonBowKind(m.Kind) || speed <= 0 {
+	if m == nil || m.Dead || !skeletonBowKind(m.Kind) || !isFiniteFloat64(speed) || speed <= 0 {
+		return 0, 0
+	}
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Z) || !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
 		return 0, 0
 	}
 	vx, vz := px-m.X, pz-m.Z
@@ -43,13 +46,22 @@ func skeletonStrafeStep(m *mob, px, pz, speed float64) (dx, dz float64) {
 	if ax > skeletonMaxRange || az > skeletonMaxRange || ax+az < skeletonMinRange {
 		return 0, 0
 	}
+	// 平方距离预检快速剔除明显越界情况，命中射程时保留 math.Hypot 以确保黄金轨迹逐比特一致。
+	distSq := vx*vx + vz*vz
+	const (
+		r2005SkelMinSqMargin = (skeletonMinRange - 1e-4) * (skeletonMinRange - 1e-4)
+		r2005SkelMaxSqMargin = (skeletonMaxRange + 1e-4) * (skeletonMaxRange + 1e-4)
+	)
+	if distSq < r2005SkelMinSqMargin || distSq > r2005SkelMaxSqMargin || distSq < 1e-12 {
+		return 0, 0
+	}
 	distance := math.Hypot(vx, vz)
-	if distance < skeletonMinRange || distance > skeletonMaxRange || distance < 1e-6 {
+	if !isFiniteFloat64(distance) || distance < skeletonMinRange || distance > skeletonMaxRange || distance < 1e-6 {
 		return 0, 0
 	}
 	// 目标方向的单位垂直向量；ID 奇偶决定绕行方向。
 	sideX, sideZ := -vz/distance, vx/distance
-	if m.ID%2 == 0 {
+	if m.ID&1 == 0 {
 		sideX, sideZ = -sideX, -sideZ
 	}
 	step := speed * skeletonStrafeSpeedMultiplier

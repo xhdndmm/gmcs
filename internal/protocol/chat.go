@@ -158,6 +158,11 @@ func ParseSignedChatMessage(packet []byte) (SignedChatMessage, error) {
 	if len(text) > MaxChatMessageLength {
 		return message, fmt.Errorf("chat message too long: %d", len(text))
 	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < 0x20 || text[i] == 0x7f {
+			return message, fmt.Errorf("chat message contains control character")
+		}
+	}
 	message.Message = text
 	if message.Timestamp, offset, err = DecodeInt64(packet, offset); err != nil {
 		return message, err
@@ -177,7 +182,9 @@ func ParseSignedChatMessage(packet []byte) (SignedChatMessage, error) {
 		if len(packet)-offset < MaxChatSignatureLength {
 			return message, fmt.Errorf("chat message signature truncated")
 		}
-		message.Signature = append([]byte(nil), packet[offset:offset+MaxChatSignatureLength]...)
+		sig := make([]byte, MaxChatSignatureLength)
+		copy(sig, packet[offset:offset+MaxChatSignatureLength])
+		message.Signature = sig
 		offset += MaxChatSignatureLength
 	}
 	// decodeVarIntAt 返回新的偏移。
@@ -237,7 +244,11 @@ func (m SignedChatMessage) AcknowledgedLength() int {
 //
 // lastSeen 是服务器按消息确认窗口重新构造的列表（与客户端签名时一致）。
 func ChatSignaturePayload(senderUUID, sessionUUID [16]byte, index int32, salt, timestampMillis int64, content string, lastSeen [][]byte) []byte {
-	payload := make([]byte, 0, 4+16+16+4+8+8+4+len(content)+4+len(lastSeen)*MaxChatSignatureLength)
+	lastSeenBytes := 0
+	for _, signature := range lastSeen {
+		lastSeenBytes += len(signature)
+	}
+	payload := make([]byte, 0, 4+16+16+4+8+8+4+len(content)+4+lastSeenBytes)
 	payload = AppendInt32(payload, chatSignatureVersion)
 	payload = append(payload, senderUUID[:]...)
 	payload = append(payload, sessionUUID[:]...)

@@ -28,12 +28,13 @@ type scoreboardObjective struct {
 // 记分板随 command_state.json 持久化；sidebar/belowname 显示、operation 与
 // criteria 自动计分已接入，统计/进度等原版元系统仍见 docs/TODO.md。
 func (s *Server) handleScoreboardCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1610SplitFields(argument, fieldBuf[:])
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives|players ..."))
 		return
 	}
-	switch strings.ToLower(fields[0]) {
+	switch r1610LowerASCII(fields[0]) {
 	case "objectives":
 		s.handleScoreboardObjectives(player, argument, fields[1:])
 	case "players":
@@ -55,7 +56,7 @@ func (s *Server) handleScoreboardObjectives(player *session, argument string, fi
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives add|remove|list"))
 		return
 	}
-	switch strings.ToLower(fields[0]) {
+	switch r1610LowerASCII(fields[0]) {
 	case "add":
 		if len(fields) < 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives add <名称> <准则> [显示名]"))
@@ -183,7 +184,7 @@ func (s *Server) handleScoreboardObjectiveModify(player *session, fields []strin
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard objectives modify <记分项> displayname|rendertype <值>"))
 		return
 	}
-	name, option := fields[0], strings.ToLower(fields[1])
+	name, option := fields[0], r1610LowerASCII(fields[1])
 	value := normalizeScoreboardDisplayName(strings.Join(fields[2:], " "))
 	s.scoreboardMu.Lock()
 	objective := s.objectives[name]
@@ -206,7 +207,7 @@ func (s *Server) handleScoreboardObjectiveModify(player *session, fields []strin
 		}
 		objective.display = value
 	case "rendertype":
-		switch strings.ToLower(value) {
+		switch r1610LowerASCII(value) {
 		case "integer":
 			objective.renderType = 0
 		case "hearts":
@@ -233,7 +234,7 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 		player.tryWrite(protocol.EncodeSystemChat("用法：/scoreboard players set|add|remove|operation|get|reset|list ..."))
 		return
 	}
-	action := strings.ToLower(fields[0])
+	action := r1610LowerASCII(fields[0])
 	switch action {
 	case "operation":
 		if len(fields) != 6 {
@@ -290,19 +291,24 @@ func (s *Server) handleScoreboardPlayers(player *session, source commandSource, 
 			objective = fields[2]
 		}
 		s.scoreboardMu.Lock()
-		reset := make([]struct{ owner, objective string }, 0)
-		for _, entity := range entities {
-			if objective != "" {
-				if _, ok := s.scores[objective][entity.name]; ok {
-					reset = append(reset, struct{ owner, objective string }{entity.name, objective})
-				}
-				delete(s.scores[objective], entity.name)
-			} else {
-				for name := range s.scores {
-					if _, ok := s.scores[name][entity.name]; ok {
-						reset = append(reset, struct{ owner, objective string }{entity.name, name})
+		var reset []struct{ owner, objective string }
+		if objective != "" {
+			objScores := s.scores[objective]
+			if objScores != nil {
+				for _, entity := range entities {
+					if _, ok := objScores[entity.name]; ok {
+						reset = append(reset, struct{ owner, objective string }{entity.name, objective})
+						delete(objScores, entity.name)
 					}
-					delete(s.scores[name], entity.name)
+				}
+			}
+		} else {
+			for _, entity := range entities {
+				for name, objScores := range s.scores {
+					if _, ok := objScores[entity.name]; ok {
+						reset = append(reset, struct{ owner, objective string }{entity.name, name})
+						delete(objScores, entity.name)
+					}
 				}
 			}
 		}
@@ -363,16 +369,25 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
-	if s.scores[objective] == nil {
-		s.scores[objective] = make(map[string]int32)
+	objScores := s.scores[objective]
+	if objScores == nil {
+		objScores = make(map[string]int32)
+		s.scores[objective] = objScores
 	}
-	updates := make([]struct {
+	type scoreUpdate struct {
 		name  string
 		score int32
-	}, 0, len(entities))
+	}
+	var updateBuf [1]scoreUpdate
+	var updates []scoreUpdate
+	if len(entities) <= len(updateBuf) {
+		updates = updateBuf[:0]
+	} else {
+		updates = make([]scoreUpdate, 0, len(entities))
+	}
 	for _, entity := range entities {
-		current, exists := s.scores[objective][entity.name]
-		if !exists && len(s.scores[objective]) >= maxScoreboardEntriesPerObjective {
+		current, exists := objScores[entity.name]
+		if !exists && len(objScores) >= maxScoreboardEntriesPerObjective {
 			continue
 		}
 		switch action {
@@ -383,11 +398,8 @@ func (s *Server) applyScoreboardScore(player *session, source commandSource, tar
 		case "remove":
 			current -= score
 		}
-		s.scores[objective][entity.name] = current
-		updates = append(updates, struct {
-			name  string
-			score int32
-		}{name: entity.name, score: current})
+		objScores[entity.name] = current
+		updates = append(updates, scoreUpdate{name: entity.name, score: current})
 	}
 	s.scoreboardMu.Unlock()
 	for _, update := range updates {
@@ -417,7 +429,7 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 		}
 		return
 	}
-	op = strings.ToLower(strings.TrimSpace(op))
+	op = r1610LowerASCII(r1610TrimSpace(op))
 	switch op {
 	case "=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><":
 	default:
@@ -445,14 +457,18 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
-	if s.scores[targetObjective] == nil {
-		s.scores[targetObjective] = make(map[string]int32)
+	targetScores := s.scores[targetObjective]
+	if targetScores == nil {
+		targetScores = make(map[string]int32)
+		s.scores[targetObjective] = targetScores
 	}
-	if s.scores[sourceObjective] == nil {
-		s.scores[sourceObjective] = make(map[string]int32)
+	sourceScores := s.scores[sourceObjective]
+	if sourceScores == nil {
+		sourceScores = make(map[string]int32)
+		s.scores[sourceObjective] = sourceScores
 	}
 	sourceName := sources[0].name
-	sourceScore := s.scores[sourceObjective][sourceName]
+	sourceScore := sourceScores[sourceName]
 	if (op == "/=" || op == "%=") && sourceScore == 0 {
 		s.scoreboardMu.Unlock()
 		player.tryWrite(protocol.EncodeSystemChat("不能除以零。"))
@@ -463,10 +479,16 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 		score  int32
 		source bool
 	}
-	updates := make([]update, 0, len(targets))
+	var updateBuf [2]update
+	var updates []update
+	if len(targets) == 1 {
+		updates = updateBuf[:0]
+	} else {
+		updates = make([]update, 0, len(targets))
+	}
 	for _, targetEntity := range targets {
-		current, exists := s.scores[targetObjective][targetEntity.name]
-		if !exists && len(s.scores[targetObjective]) >= maxScoreboardEntriesPerObjective {
+		current, exists := targetScores[targetEntity.name]
+		if !exists && len(targetScores) >= maxScoreboardEntriesPerObjective {
 			continue
 		}
 		var next int32
@@ -489,19 +511,19 @@ func (s *Server) applyScoreboardOperation(player *session, source commandSource,
 			next = max(current, sourceScore)
 		case "><":
 			// 原版按 ScoreAccess 逐个目标交换；来源分数可能在不同目标间变化。
-			currentSource, sourceExists := s.scores[sourceObjective][sourceName]
-			if !sourceExists && len(s.scores[sourceObjective]) >= maxScoreboardEntriesPerObjective {
+			currentSource, sourceExists := sourceScores[sourceName]
+			if !sourceExists && len(sourceScores) >= maxScoreboardEntriesPerObjective {
 				continue
 			}
-			s.scores[targetObjective][targetEntity.name] = currentSource
-			s.scores[sourceObjective][sourceName] = current
+			targetScores[targetEntity.name] = currentSource
+			sourceScores[sourceName] = current
 			updates = append(updates, update{owner: targetEntity.name, score: currentSource})
 			if sourceName != targetEntity.name {
 				updates = append(updates, update{owner: sourceName, score: current, source: true})
 			}
 			continue
 		}
-		s.scores[targetObjective][targetEntity.name] = next
+		targetScores[targetEntity.name] = next
 		updates = append(updates, update{owner: targetEntity.name, score: next})
 	}
 	s.scoreboardMu.Unlock()
@@ -561,14 +583,16 @@ func (s *Server) setExecuteStoreScore(holder, objective string, score int32) {
 	if s.scores == nil {
 		s.scores = make(map[string]map[string]int32)
 	}
-	if s.scores[objective] == nil {
-		s.scores[objective] = make(map[string]int32)
+	objScores := s.scores[objective]
+	if objScores == nil {
+		objScores = make(map[string]int32)
+		s.scores[objective] = objScores
 	}
-	if _, exists := s.scores[objective][holder]; !exists && len(s.scores[objective]) >= maxScoreboardEntriesPerObjective {
+	if _, exists := objScores[holder]; !exists && len(objScores) >= maxScoreboardEntriesPerObjective {
 		s.scoreboardMu.Unlock()
 		return
 	}
-	s.scores[objective][holder] = score
+	objScores[holder] = score
 	s.scoreboardMu.Unlock()
 	s.broadcastScoreboard(protocol.EncodeSetScore(holder, objective, score))
 }
@@ -586,16 +610,16 @@ func commandArgumentRemainder(argument string, n int) string {
 			i++
 		}
 	}
-	return strings.TrimSpace(argument[i:])
+	return r1610TrimSpace(argument[i:])
 }
 
 // normalizeScoreboardDisplayName 去掉显示名外层成对的引号（原版接受
 // "带空格的字符串" 形式）；JSON 文本组件原样保留。
 func normalizeScoreboardDisplayName(expr string) string {
-	expr = strings.TrimSpace(expr)
+	expr = r1610TrimSpace(expr)
 	if len(expr) >= 2 && (expr[0] == '"' && expr[len(expr)-1] == '"' ||
 		expr[0] == '\'' && expr[len(expr)-1] == '\'') {
-		return strings.TrimSpace(expr[1 : len(expr)-1])
+		return r1610TrimSpace(expr[1 : len(expr)-1])
 	}
 	return expr
 }

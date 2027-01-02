@@ -509,8 +509,9 @@ type session struct {
 	// 剩余 tick（原版 FrostedIceBlock 的方块计划刻，见 player_physics.go）。
 	// 生成在读循环的移动包路径（写），老化由 Tick 线程推进（读-改-写），
 	// 因此由 frostWalkerMu 保护；没有方块计划刻分派点时这是唯一的驱动途径。
-	frostWalkerMu  sync.Mutex
-	frostWalkerIce map[containerKey]int32
+	frostWalkerMu          sync.Mutex
+	frostWalkerIce         map[containerKey]int32
+	r2009HasFrostWalkerIce atomic.Bool
 
 	// 挖掘状态（原版 ServerPlayerGameMode，受 stateMu 保护：读循环处理
 	// START/STOP/ABORT，服务器 Tick 线程推进进度）：
@@ -850,11 +851,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 	// 旁观者可以穿过方块（原版 Player.isSpectator 时 noPhysics，服务端不做
 	// 穿墙校验）：否则切换旁观者后无法下潜观察地下。
 	spectator := s.gameModeID() == uint8(config.GameModeSpectator)
-	height := 1.8
+	clearTarget := true
 	if !spectator {
-		height = s.movementCollisionHeight(w, x, y, z)
+		_, clearTarget = s.r2009MovementClearHeight(w, x, y, z)
 	}
-	if !spectator && !positionClearHeight(w, x, y, z, height) {
+	if !spectator && !clearTarget {
 		// 目标位置嵌在方块里：正常情况下是穿墙作弊；但如果服务器记录的
 		// 当前位置本身已经嵌在方块内（活塞推入、门/活板门关闭、方块生长、
 		// 恢复存档等），继续拒绝会让玩家永远无法移动。此时把玩家推出到
@@ -915,9 +916,11 @@ func (s *session) handleMove(x, y, z float64, yaw, pitch float32, rotate bool, n
 		// 本次移动包落地：落在黏液块上时记下反弹允许的上升量。
 		s.noteSlimeBlockLanding(w, x, y, z)
 	}
-	s.addMovementExhaustion(math.Hypot(x-prevX, z-prevZ), y > prevY+0.5)
+	moveDX := x - prevX
+	moveDZ := z - prevZ
+	s.addMovementExhaustion(math.Sqrt(moveDX*moveDX+moveDZ*moveDZ), y > prevY+0.5)
 	// 灵魂疾行：在灵魂沙/灵魂土上移动时按位移消耗靴子耐久。
-	s.applySoulSpeedWear(w, x-prevX, z-prevZ, x, y, z)
+	s.applySoulSpeedWear(w, moveDX, moveDZ, x, y, z)
 	s.server.broadcastPlayerMove(s)
 	s.server.refreshPlayerPose(s)
 	s.updateChunks(x, z)
@@ -1258,7 +1261,8 @@ func (s *session) acceptMoveAtChecked(w *world.World, px, py, pz, x, y, z float6
 			water := playerHorizontalSpeedPerTick(true, level, waterSpeed, s.sprinting)
 			factor := water / landHorizontalSpeedPerTick(waterSpeed, s.sprinting)
 			inWater = true
-			if math.Hypot(dx, dz) > allowed*factor || math.Abs(dy) > allowed {
+			hAllowed := allowed * factor
+			if dx*dx+dz*dz > hAllowed*hAllowed || math.Abs(dy) > allowed {
 				return moveCheckResult{
 					accepted:        false,
 					targetInWater:   targetInWater,
@@ -1314,7 +1318,7 @@ func (s *session) acceptMoveAccelerationWith(dx, dz, elapsedTicks float64, inWat
 		s.moveSpeedStreak, s.moveExcessBudget = 0, 0
 		return true
 	}
-	distance := math.Hypot(dx, dz)
+	distance := math.Sqrt(dx*dx + dz*dz)
 	horizontal := distance / elapsedTicks
 	// 单包大幅位移（命令传送、延迟补偿、时间折算后的合法跨多 tick 移动）
 	// 不纳入连续超额累计；按单包距离判断，避免高延迟/慢机器上 elapsedTicks
@@ -1447,17 +1451,22 @@ func positionClearHeight(w *world.World, x, y, z, height float64) bool {
 // 盒子可通过”就把站立玩家的校验高度降级为 0.6：否则普通站立玩家（或
 // 作弊客户端）可以直接穿过 1 格/1.5 格高的通道。
 func (s *session) movementCollisionHeight(w *world.World, x, y, z float64) float64 {
+	height, _ := s.r2009MovementClearHeight(w, x, y, z)
+	return height
+}
+
+func (s *session) r2009MovementClearHeight(w *world.World, x, y, z float64) (float64, bool) {
 	pose := s.poseState.Load()
 	if pose == uint32(playerPoseCrawling+1) || pose == uint32(playerPoseSwimming+1) || pose == uint32(playerPoseFallFlying+1) {
-		return 0.6
+		return 0.6, positionClearHeight(w, x, y, z, 0.6)
 	}
 	if s.sneaking {
 		// 潜行姿态高度 1.5；1.5 格净空不足以站立但可潜行通过。
 		if positionClearHeight(w, x, y, z, 1.5) {
-			return 1.5
+			return 1.5, true
 		}
 	}
-	return 1.8
+	return 1.8, positionClearHeight(w, x, y, z, 1.8)
 }
 
 // supportedAt 报告玩家脚下是否有可站立的碰撞面（服务器端重力模拟）。
@@ -1475,11 +1484,26 @@ func feetInWater(w *world.World, x, y, z float64) bool {
 	return boxInWater(w, playerBox(x, y, z))
 }
 
+var r2009BubbleColumnRange = sync.OnceValues(func() (registry.BlockStateRange, bool) {
+	id, ok := registry.BlockStateIDs["minecraft:bubble_column"]
+	if !ok {
+		return registry.BlockStateRange{}, false
+	}
+	if r, ok := registry.BlockStateRangeOf(id); ok {
+		return r, true
+	}
+	return registry.BlockStateRange{Start: id, End: id}, true
+})
+
 // feetInBubbleColumn 报告脚部是否位于气泡柱中；气泡柱可让玩家持续上升，
 // 不能按普通跳跃高度判飞行。
 func feetInBubbleColumn(w *world.World, x, y, z float64) bool {
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z))))
-	return ok && name == "minecraft:bubble_column"
+	r, ok := r2009BubbleColumnRange()
+	if !ok {
+		return false
+	}
+	state := w.BlockAtNoLoad(int(math.Floor(x)), int(math.Floor(y+0.1)), int(math.Floor(z)))
+	return state >= r.Start && state <= r.End
 }
 
 // noteTeleport 记录一个已发送、等待客户端确认的传送 ID。
@@ -1996,7 +2020,8 @@ func (s *session) applyDamage(server *Server, amount float32, damageTypeID int32
 	consumedTotemSlot := -1
 	if wouldDie && !bypassInvulnerability {
 		// 在临界区内原子校验并消耗不死图腾（避免锁外预扫描与解锁后 Take 之间的 TOCTOU）。
-		for _, slot := range []int{item.SlotOffhand, s.selectedHotbarSlot()} {
+		totemSlots := [2]int{item.SlotOffhand, s.selectedHotbarSlot()}
+		for _, slot := range totemSlots {
 			if !isItem(s.inventory.Get(slot), "minecraft:totem_of_undying") {
 				continue
 			}

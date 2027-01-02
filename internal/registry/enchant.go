@@ -9,9 +9,14 @@ package registry
 // 附魔注册表 ID 等于数据包文件路径的字典序下标（与客户端内置注册表一致）。
 
 var (
-	enchantmentIndexMap    map[string]int32
-	enchantmentCurseTable  []bool
-	inEnchantingTableTable []bool
+	enchantmentIndexMap             map[string]int32
+	enchantmentCurseTable           []bool
+	inEnchantingTableTable          []bool
+	r1505EnchantSupportedSets       []tagIDSet
+	r1505EnchantPrimarySets         []tagIDSet
+	r1505EnchantExclusiveMasks      []uint64
+	r1505EnchantPowerProviderSet    tagIDSet
+	r1505EnchantPowerTransmitterSet tagIDSet
 )
 
 func init() {
@@ -37,13 +42,36 @@ func init() {
 			inEnchantingTableTable[id] = true
 		}
 	}
+	r1505EnchantSupportedSets = make([]tagIDSet, len(EnchantmentSupportedItems))
+	for i, items := range EnchantmentSupportedItems {
+		r1505EnchantSupportedSets[i] = newTagIDSet(items)
+	}
+	r1505EnchantPrimarySets = make([]tagIDSet, len(EnchantmentPrimaryItems))
+	for i, items := range EnchantmentPrimaryItems {
+		r1505EnchantPrimarySets[i] = newTagIDSet(items)
+	}
+	if n <= 64 {
+		masks := make([]uint64, len(EnchantmentExclusive))
+		for i, excl := range EnchantmentExclusive {
+			var m uint64
+			for _, other := range excl {
+				if other >= 0 && other < 64 {
+					m |= 1 << uint(other)
+				}
+			}
+			masks[i] = m
+		}
+		r1505EnchantExclusiveMasks = masks
+	}
+	r1505EnchantPowerProviderSet = newTagIDSet(EnchantmentPowerProviders)
+	r1505EnchantPowerTransmitterSet = newTagIDSet(EnchantmentPowerTransmitters)
 }
 
 // sortedContains 在升序 int32 列表中二分查找。
 func sortedContains(list []int32, value int32) bool {
 	low, high := 0, len(list)-1
 	for low <= high {
-		mid := int(uint(low+high) >> 1)
+		mid := low + (high-low)/2
 		if list[mid] == value {
 			return true
 		}
@@ -72,10 +100,10 @@ func EnchantmentID(name string) (int32, bool) {
 
 // EnchantmentSupported 报告附魔是否可作用于物品（supported_items 已展开为物品 ID）。
 func EnchantmentSupported(enchantID, itemID int32) bool {
-	if enchantID < 0 || int(enchantID) >= len(EnchantmentSupportedItems) {
+	if enchantID < 0 || int(enchantID) >= len(r1505EnchantSupportedSets) {
 		return false
 	}
-	return sortedContains(EnchantmentSupportedItems[enchantID], itemID)
+	return r1505EnchantSupportedSets[enchantID].contains(itemID)
 }
 
 // EnchantmentTableApplicable 报告附魔台是否可向物品提供该附魔
@@ -86,14 +114,14 @@ func EnchantmentTableApplicable(enchantID, itemID int32) bool {
 	if !EnchantmentSupported(enchantID, itemID) {
 		return false
 	}
-	if enchantID < 0 || int(enchantID) >= len(EnchantmentPrimaryItems) {
+	if enchantID < 0 || int(enchantID) >= len(r1505EnchantPrimarySets) {
 		return true
 	}
-	primary := EnchantmentPrimaryItems[enchantID]
-	if len(primary) == 0 {
+	primary := r1505EnchantPrimarySets[enchantID]
+	if primary.maxID < 0 {
 		return true
 	}
-	return sortedContains(primary, itemID)
+	return primary.contains(itemID)
 }
 
 // EnchantmentCompatible 报告两个附魔是否可以共存（原版 Enchantment.areCompatible：
@@ -101,6 +129,15 @@ func EnchantmentTableApplicable(enchantID, itemID int32) bool {
 func EnchantmentCompatible(a, b int32) bool {
 	if a == b {
 		return false
+	}
+	if r1505EnchantExclusiveMasks != nil {
+		if a >= 0 && int(a) < len(r1505EnchantExclusiveMasks) && b >= 0 && b < 64 && r1505EnchantExclusiveMasks[a]&(1<<uint(b)) != 0 {
+			return false
+		}
+		if b >= 0 && int(b) < len(r1505EnchantExclusiveMasks) && a >= 0 && a < 64 && r1505EnchantExclusiveMasks[b]&(1<<uint(a)) != 0 {
+			return false
+		}
+		return true
 	}
 	if a >= 0 && int(a) < len(EnchantmentExclusive) && sortedContains(EnchantmentExclusive[a], b) {
 		return false
@@ -154,10 +191,10 @@ func EnchantmentAnvilCost(id int32) (int32, bool) {
 // EnchantmentCostRange 返回附魔在指定等级（1 起）的成本区间
 // （min_cost / max_cost 的 linear 展开）。
 func EnchantmentCostRange(id, level int32) (minCost, maxCost int32, ok bool) {
-	if id < 0 || int(id) >= len(EnchantmentMinCosts) {
+	if id < 0 || int(id) >= len(EnchantmentMinCosts) || int(id) >= len(EnchantmentMaxCosts) {
 		return 0, 0, false
 	}
-	if level < 1 || int(level) > len(EnchantmentMinCosts[id]) {
+	if level < 1 || int(level) > len(EnchantmentMinCosts[id]) || int(level) > len(EnchantmentMaxCosts[id]) {
 		return 0, 0, false
 	}
 	return EnchantmentMinCosts[id][level-1], EnchantmentMaxCosts[id][level-1], true
@@ -175,10 +212,10 @@ func EnchantableValue(itemID int32) (int32, bool) {
 
 // EnchantmentPowerProvider 报告方块是否提供附魔能量（书架）。
 func EnchantmentPowerProvider(blockID int32) bool {
-	return sortedContains(EnchantmentPowerProviders, blockID)
+	return r1505EnchantPowerProviderSet.contains(blockID)
 }
 
 // EnchantmentPowerTransmitter 报告方块是否传播附魔能量（#replaceable 等）。
 func EnchantmentPowerTransmitter(blockID int32) bool {
-	return sortedContains(EnchantmentPowerTransmitters, blockID)
+	return r1505EnchantPowerTransmitterSet.contains(blockID)
 }

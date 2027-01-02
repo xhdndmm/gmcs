@@ -6,6 +6,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -53,28 +54,67 @@ const (
 	pathTypeDangerTrapdoor
 )
 
-// pathTypeDefaultMalus 返回原版 PathType.getMalus() 的默认代价值（< 0 表示不可通行）。
-func pathTypeDefaultMalus(pt pathType) float64 {
-	switch pt {
-	case pathTypeBlocked, pathTypeFence, pathTypeLava, pathTypeUnpassableRail,
-		pathTypeDoorWoodClosed, pathTypeDoorIronClosed, pathTypeLeaves,
-		pathTypePowderSnow, pathTypeDamageOther:
-		return -1
-	case pathTypeWater, pathTypeWaterBorder, pathTypeDangerFire,
-		pathTypeDangerOther, pathTypeStickyHoney:
-		return 8
-	case pathTypeDamageFire:
-		return 16
-	case pathTypeBreach:
-		return 4
-	default:
-		return 0
-	}
-}
+const (
+	r1706PathTypeMask     uint8 = 0x1F
+	r1706PathMalusShift   uint8 = 5
+	r1706PathMalusMask    uint8 = 0x03
+	r1706PathFlagCollides uint8 = 1 << 7
+)
 
-// walkPathTypeFromState 对应原版 WalkNodeEvaluator.getPathTypeFromState：
-// 将单个方块状态映射为 PathType。
-func walkPathTypeFromState(state uint16) pathType {
+var (
+	r1706PathStateOnce sync.Once
+	// r1706PathStateTable packs per-block-state metadata into one byte:
+	// bits 0..4: pathType (0..25)
+	// bits 5..6: malusCode (0=0, 1=0.5, 2=8, 3=16)
+	// bit 7: collides (registry.BlockStateCollides)
+	r1706PathStateTable [registry.BlockLightStateCount]uint8
+
+	r1706PathMalusValues = [4]float64{0, 0.5, 8, 16}
+
+	r1706PathTypeDefaultMalus = [pathTypeDangerTrapdoor + 1]float64{
+		pathTypeBlocked:          -1,
+		pathTypeFence:            -1,
+		pathTypeLava:             -1,
+		pathTypeUnpassableRail:   -1,
+		pathTypeDoorWoodClosed:   -1,
+		pathTypeDoorIronClosed:   -1,
+		pathTypeLeaves:           -1,
+		pathTypePowderSnow:       -1,
+		pathTypeDamageOther:      -1,
+		pathTypeWater:            8,
+		pathTypeWaterBorder:      8,
+		pathTypeDangerFire:       8,
+		pathTypeDangerOther:      8,
+		pathTypeStickyHoney:      8,
+		pathTypeDamageFire:       16,
+		pathTypeBreach:           4,
+		pathTypeOpen:             0,
+		pathTypeWalkable:         0,
+		pathTypeWalkableDoor:     0,
+		pathTypeTrapdoor:         0,
+		pathTypeDangerPowderSnow: 0,
+		pathTypeRail:             0,
+		pathTypeDoorOpen:         0,
+		pathTypeCocoa:            0,
+		pathTypeDamageCautious:   0,
+		pathTypeDangerTrapdoor:   0,
+	}
+
+	r1706FlyPathTypeMap = [pathTypeDangerTrapdoor + 1]uint8{
+		pathTypeLeaves:      uint8(pathTypeOpen) + 1,
+		pathTypeOpen:        uint8(pathTypeOpen) + 1,
+		pathTypeRail:        uint8(pathTypeOpen) + 1,
+		pathTypeCocoa:       uint8(pathTypeOpen) + 1,
+		pathTypeLava:        uint8(pathTypeDamageFire) + 1,
+		pathTypeDamageFire:  uint8(pathTypeDamageFire) + 1,
+		pathTypeWater:       uint8(pathTypeWater) + 1,
+		pathTypeDamageOther: uint8(pathTypeDamageOther) + 1,
+		pathTypePowderSnow:  uint8(pathTypePowderSnow) + 1,
+		pathTypeStickyHoney: uint8(pathTypeStickyHoney) + 1,
+	}
+)
+
+func r1706ComputeWalkPathTypeSlow(state uint16) pathType {
 	if state == world.AirBlock {
 		return pathTypeOpen
 	}
@@ -131,67 +171,97 @@ func walkPathTypeFromState(state uint16) pathType {
 		}
 		return pathTypeDoorWoodClosed
 	}
-	if len(registry.BlockStateShape(state)) == 0 {
+	if !registry.BlockStateCollides(state) {
 		return pathTypeOpen
 	}
 	return pathTypeBlocked
 }
 
-// walkPathTypeIsDangerFire 判断邻居方块是否触发 DANGER_FIRE（火/灵魂火/营火/岩浆/岩浆块）。
-func walkPathTypeIsDangerFire(state uint16) bool {
+func r1706ComputeMalusCodeSlow(state uint16) uint8 {
 	if state == world.AirBlock {
-		return false
+		return 0
+	}
+	if registry.IsWaterState(state) {
+		return 2 // 8
 	}
 	if registry.IsLavaState(state) {
-		return true
+		return 3 // 16
 	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok {
-		return false
+		return 0
 	}
 	switch name {
-	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire",
-		"minecraft:soul_campfire", "minecraft:magma_block":
-		return true
+	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire", "minecraft:soul_campfire":
+		return 3 // 16
+	case "minecraft:cactus", "minecraft:wither_rose", "minecraft:pointed_dripstone":
+		return 3 // 16
+	case "minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:cobweb", "minecraft:honey_block":
+		return 2 // 8
+	case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
+		return 1 // 0.5
 	}
-	return false
+	return 0
+}
+
+func r1706InitPathStateTable() {
+	r1706PathStateOnce.Do(func() {
+		for i := 0; i < len(r1706PathStateTable); i++ {
+			st := uint16(i)
+			pt := uint8(r1706ComputeWalkPathTypeSlow(st)) & r1706PathTypeMask
+			mc := r1706ComputeMalusCodeSlow(st) & r1706PathMalusMask
+			entry := pt | (mc << r1706PathMalusShift)
+			if st != world.AirBlock && registry.BlockStateCollides(st) {
+				entry |= r1706PathFlagCollides
+			}
+			r1706PathStateTable[i] = entry
+		}
+	})
+}
+
+func r1706PathStateEntry(state uint16) uint8 {
+	if state == world.AirBlock {
+		return uint8(pathTypeOpen)
+	}
+	r1706InitPathStateTable()
+	if int(state) >= len(r1706PathStateTable) {
+		return uint8(pathTypeOpen)
+	}
+	return r1706PathStateTable[state]
+}
+
+// pathTypeDefaultMalus 返回原版 PathType.getMalus() 的默认代价值（< 0 表示不可通行）。
+func pathTypeDefaultMalus(pt pathType) float64 {
+	if int(pt) >= len(r1706PathTypeDefaultMalus) {
+		return 0
+	}
+	return r1706PathTypeDefaultMalus[pt]
+}
+
+// walkPathTypeFromState 对应原版 WalkNodeEvaluator.getPathTypeFromState：
+// 将单个方块状态映射为 PathType。
+func walkPathTypeFromState(state uint16) pathType {
+	return pathType(r1706PathStateEntry(state) & r1706PathTypeMask)
+}
+
+// walkPathTypeIsDangerFire 判断邻居方块是否触发 DANGER_FIRE（火/灵魂火/营火/岩浆/岩浆块）。
+func walkPathTypeIsDangerFire(state uint16) bool {
+	pt := pathType(r1706PathStateEntry(state) & r1706PathTypeMask)
+	return pt == pathTypeLava || pt == pathTypeDamageFire
 }
 
 // walkPathTypeIsDangerOther 判断邻居方块是否触发 DANGER_OTHER（仙人掌/甜浆果丛/凋零玫瑰/滴水石锥）。
 func walkPathTypeIsDangerOther(state uint16) bool {
-	if state == world.AirBlock {
-		return false
-	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return false
-	}
-	switch name {
-	case "minecraft:cactus", "minecraft:sweet_berry_bush",
-		"minecraft:wither_rose", "minecraft:pointed_dripstone":
-		return true
-	}
-	return false
+	return pathType(r1706PathStateEntry(state)&r1706PathTypeMask) == pathTypeDamageOther
 }
 
 // walkPathTypeDanger 在一次注册表查询中同时判定邻居方块是否触发 DANGER_FIRE 或 DANGER_OTHER。
 func walkPathTypeDanger(state uint16) pathType {
-	if state == world.AirBlock {
-		return pathTypeOpen
-	}
-	if registry.IsLavaState(state) {
+	pt := pathType(r1706PathStateEntry(state) & r1706PathTypeMask)
+	if pt == pathTypeLava || pt == pathTypeDamageFire {
 		return pathTypeDangerFire
 	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return pathTypeOpen
-	}
-	switch name {
-	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire",
-		"minecraft:soul_campfire", "minecraft:magma_block":
-		return pathTypeDangerFire
-	case "minecraft:cactus", "minecraft:sweet_berry_bush",
-		"minecraft:wither_rose", "minecraft:pointed_dripstone":
+	if pt == pathTypeDamageOther {
 		return pathTypeDangerOther
 	}
 	return pathTypeOpen
@@ -204,6 +274,7 @@ func walkNeighborDangerMalus(w *world.World, x, y, z int, selfIsWater bool) floa
 	if w == nil {
 		return 0
 	}
+	r1706InitPathStateTable()
 	var malus float64
 	for dz := -1; dz <= 1; dz++ {
 		for dx := -1; dx <= 1; dx++ {
@@ -211,13 +282,14 @@ func walkNeighborDangerMalus(w *world.World, x, y, z int, selfIsWater bool) floa
 				continue
 			}
 			st := w.BlockAtNoLoad(x+dx, y, z+dz)
-			if st == world.AirBlock {
+			if st == world.AirBlock || int(st) >= len(r1706PathStateTable) {
 				continue
 			}
-			if danger := walkPathTypeDanger(st); danger == pathTypeDangerFire || danger == pathTypeDangerOther {
+			pt := pathType(r1706PathStateTable[st] & r1706PathTypeMask)
+			if pt == pathTypeLava || pt == pathTypeDamageFire || pt == pathTypeDamageOther {
 				return 8
 			}
-			if !selfIsWater && registry.IsWaterState(st) {
+			if !selfIsWater && pt == pathTypeWater {
 				malus = 8
 			}
 		}
@@ -263,30 +335,7 @@ func (s *Server) withPathCheck(w *world.World, kind mobKind, mode mobPathMode) w
 //   - 仙人掌/凋零玫瑰/滴水石锥: DAMAGE_OTHER (+16)
 //   - 灵魂沙/灵魂土/岩浆块支撑格: +0.5（原版行走减速/伤害地形代价）
 func mobPathStateMalus(state uint16) float64 {
-	if state == world.AirBlock {
-		return 0
-	}
-	if registry.IsWaterState(state) {
-		return 8
-	}
-	if registry.IsLavaState(state) {
-		return 16
-	}
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return 0
-	}
-	switch name {
-	case "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire", "minecraft:soul_campfire":
-		return 16
-	case "minecraft:cactus", "minecraft:wither_rose", "minecraft:pointed_dripstone":
-		return 16
-	case "minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:cobweb", "minecraft:honey_block":
-		return 8
-	case "minecraft:soul_sand", "minecraft:soul_soil", "minecraft:magma_block":
-		return 0.5
-	}
-	return 0
+	return r1706PathMalusValues[(r1706PathStateEntry(state)>>r1706PathMalusShift)&r1706PathMalusMask]
 }
 
 // mobPathTerrainCost 返回进入 (x,z) 列的额外地形代价，对应原版
@@ -296,6 +345,7 @@ func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
 		return nil
 	}
 	base := world.SurfacePathGrid(w)
+	r1706InitPathStateTable()
 	return func(x, z int) float64 {
 		feet, ok := base(x, z)
 		if !ok {
@@ -306,11 +356,19 @@ func (s *Server) mobPathTerrainCost(w *world.World) world.PathCostFunc {
 			return mobPathStateMalus(column.TopState)
 		}
 		feetState := w.BlockAtNoLoad(x, feet, z)
-		malus := mobPathStateMalus(feetState)
-		if support := mobPathStateMalus(w.BlockAtNoLoad(x, feet-1, z)); support > malus {
-			malus = support
+		var feetEntry uint8
+		if feetState != world.AirBlock && int(feetState) < len(r1706PathStateTable) {
+			feetEntry = r1706PathStateTable[feetState]
 		}
-		if danger := walkNeighborDangerMalus(w, x, feet, z, registry.IsWaterState(feetState)); danger > malus {
+		malus := r1706PathMalusValues[(feetEntry>>r1706PathMalusShift)&r1706PathMalusMask]
+		supportState := w.BlockAtNoLoad(x, feet-1, z)
+		if supportState != world.AirBlock && int(supportState) < len(r1706PathStateTable) {
+			if support := r1706PathMalusValues[(r1706PathStateTable[supportState]>>r1706PathMalusShift)&r1706PathMalusMask]; support > malus {
+				malus = support
+			}
+		}
+		selfIsWater := pathType(feetEntry&r1706PathTypeMask) == pathTypeWater
+		if danger := walkNeighborDangerMalus(w, x, feet, z, selfIsWater); danger > malus {
 			malus = danger
 		}
 		return malus
@@ -323,13 +381,22 @@ func (s *Server) mobPathTerrainCost3D(w *world.World) func(x, y, z int) float64 
 	if w == nil {
 		return nil
 	}
+	r1706InitPathStateTable()
 	return func(x, y, z int) float64 {
 		feetState := w.BlockAtNoLoad(x, y, z)
-		malus := mobPathStateMalus(feetState)
-		if support := mobPathStateMalus(w.BlockAtNoLoad(x, y-1, z)); support > malus {
-			malus = support
+		var feetEntry uint8
+		if feetState != world.AirBlock && int(feetState) < len(r1706PathStateTable) {
+			feetEntry = r1706PathStateTable[feetState]
 		}
-		if danger := walkNeighborDangerMalus(w, x, y, z, registry.IsWaterState(feetState)); danger > malus {
+		malus := r1706PathMalusValues[(feetEntry>>r1706PathMalusShift)&r1706PathMalusMask]
+		supportState := w.BlockAtNoLoad(x, y-1, z)
+		if supportState != world.AirBlock && int(supportState) < len(r1706PathStateTable) {
+			if support := r1706PathMalusValues[(r1706PathStateTable[supportState]>>r1706PathMalusShift)&r1706PathMalusMask]; support > malus {
+				malus = support
+			}
+		}
+		selfIsWater := pathType(feetEntry&r1706PathTypeMask) == pathTypeWater
+		if danger := walkNeighborDangerMalus(w, x, y, z, selfIsWater); danger > malus {
 			malus = danger
 		}
 		return malus
@@ -375,27 +442,25 @@ func flyPathTypeAt(w *world.World, x, y, z int) pathType {
 	if w == nil {
 		return pathTypeOpen
 	}
+	r1706InitPathStateTable()
 	st := w.BlockAtNoLoad(x, y, z)
-	if st != world.AirBlock {
-		pt := walkPathTypeFromState(st)
-		switch pt {
-		case pathTypeLeaves, pathTypeOpen, pathTypeRail, pathTypeCocoa:
-			return pathTypeOpen
-		case pathTypeLava, pathTypeDamageFire:
-			return pathTypeDamageFire
-		case pathTypeWater:
-			return pathTypeWater
-		case pathTypeDamageOther, pathTypePowderSnow, pathTypeStickyHoney:
-			return pt
+	if st != world.AirBlock && int(st) < len(r1706PathStateTable) {
+		pt := pathType(r1706PathStateTable[st] & r1706PathTypeMask)
+		if mapped := r1706FlyPathTypeMap[pt]; mapped != 0 {
+			return pathType(mapped - 1)
 		}
 	}
 	for _, off := range neighborOffsets6 {
 		nst := w.BlockAtNoLoad(x+off[0], y+off[1], z+off[2])
-		if nst == world.AirBlock {
+		if nst == world.AirBlock || int(nst) >= len(r1706PathStateTable) {
 			continue
 		}
-		if danger := walkPathTypeDanger(nst); danger != pathTypeOpen {
-			return danger
+		npt := pathType(r1706PathStateTable[nst] & r1706PathTypeMask)
+		if npt == pathTypeLava || npt == pathTypeDamageFire {
+			return pathTypeDangerFire
+		}
+		if npt == pathTypeDamageOther {
+			return pathTypeDangerOther
 		}
 	}
 	return pathTypeOpen
@@ -419,8 +484,8 @@ func flyNodeMalusAt(w *world.World, x, y, z int, isAllay bool) float64 {
 	if isAllay && malus == 0 {
 		below := w.BlockAtNoLoad(x, y-1, z)
 		above := w.BlockAtNoLoad(x, y+1, z)
-		if (below != world.AirBlock && len(registry.BlockStateShape(below)) > 0) ||
-			(above != world.AirBlock && len(registry.BlockStateShape(above)) > 0) {
+		if (below != world.AirBlock && int(below) < len(r1706PathStateTable) && r1706PathStateTable[below]&r1706PathFlagCollides != 0) ||
+			(above != world.AirBlock && int(above) < len(r1706PathStateTable) && r1706PathStateTable[above]&r1706PathFlagCollides != 0) {
 			malus = 0.25
 		}
 	}

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strconv"
+	"sync"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/registry"
@@ -20,22 +21,157 @@ const (
 	noteBlockTicks = 1
 )
 
+type r1807NoteBlockStateEntry struct {
+	nextNoteState    uint16
+	togglePowerState uint16
+	instrumentID     uint8
+	note             uint8
+	powered          bool
+	hasNextNote      bool
+	hasTogglePower   bool
+	valid            bool
+}
+
+type r1807NoteBlockTableData struct {
+	minState          uint16
+	maxState          uint16
+	states            []r1807NoteBlockStateEntry
+	ok                bool
+	blockInstrumentID []uint8
+	instrumentNames   [23]string
+	instrumentSoundID [23]int32
+	instrumentSoundOK [23]bool
+	placementState    [23]uint16
+	placementOK       [23]bool
+	pitches           [25]float32
+	nonTunable        [23]bool
+}
+
+var r1807NoteBlockTable = sync.OnceValue(func() *r1807NoteBlockTableData {
+	data := &r1807NoteBlockTableData{}
+	for name, id := range noteBlockInstrumentIDs {
+		if int(id) < len(data.instrumentNames) {
+			data.instrumentNames[id] = name
+			data.nonTunable[id] = nonTunableInstrument(name)
+		}
+	}
+	harpSound, harpOK := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.note_block.harp")
+	for id, name := range data.instrumentNames {
+		if name == "" {
+			continue
+		}
+		if sid, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.note_block."+name); ok {
+			data.instrumentSoundID[id] = sid
+			data.instrumentSoundOK[id] = true
+		} else if harpOK {
+			data.instrumentSoundID[id] = harpSound
+			data.instrumentSoundOK[id] = true
+		}
+		if st, ok := registry.BlockStateWithProps(noteBlockName, map[string]string{
+			"instrument": name, "note": "0", "powered": "false",
+		}); ok {
+			data.placementState[id] = st
+			data.placementOK[id] = true
+		}
+	}
+	for n := 0; n <= 24; n++ {
+		data.pitches[n] = float32(math.Pow(2, float64(n-12)/12.0))
+	}
+
+	maxState := uint16(0)
+	for _, base := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	blockInst := make([]uint8, int(maxState)+1)
+	for name, base := range registry.BlockStateIDs {
+		instName, ok := noteBlockInstruments[name]
+		if !ok {
+			continue
+		}
+		instID, ok := noteBlockInstrumentIDs[instName]
+		if !ok || instID == 0 {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(base); ok {
+			for st := int(r.Start); st <= int(r.End) && st < len(blockInst); st++ {
+				blockInst[st] = instID
+			}
+		}
+	}
+	data.blockInstrumentID = blockInst
+
+	if def, ok := registry.BlockStateIDs[noteBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.Name == noteBlockName {
+			data.minState = r.Start
+			data.maxState = r.End
+			entries := make([]r1807NoteBlockStateEntry, int(r.End-r.Start)+1)
+			for st := r.Start; st <= r.End; st++ {
+				_, props, ok := registry.StateProps(st)
+				if !ok {
+					continue
+				}
+				instName := props["instrument"]
+				instID := noteBlockInstrumentIDs[instName]
+				note, err := strconv.Atoi(props["note"])
+				if err != nil || note < 0 || note > 24 {
+					note = 0
+				}
+				powered := props["powered"] == "true"
+				entry := r1807NoteBlockStateEntry{
+					instrumentID: instID,
+					note:         uint8(note),
+					powered:      powered,
+					valid:        true,
+				}
+				nextNote := (note + 1) % 25
+				if nextSt, ok := registry.BlockStateWithProps(noteBlockName, map[string]string{
+					"instrument": instName, "note": strconv.Itoa(nextNote), "powered": boolString(powered),
+				}); ok {
+					entry.nextNoteState = nextSt
+					entry.hasNextNote = true
+				}
+				if togSt, ok := registry.BlockStateWithProps(noteBlockName, map[string]string{
+					"instrument": instName, "note": strconv.Itoa(note), "powered": boolString(!powered),
+				}); ok {
+					entry.togglePowerState = togSt
+					entry.hasTogglePower = true
+				}
+				entries[st-r.Start] = entry
+			}
+			data.states = entries
+			data.ok = true
+		}
+	}
+	return data
+})
+
+func r1807LookupNoteBlock(t *r1807NoteBlockTableData, state uint16) (r1807NoteBlockStateEntry, bool) {
+	if !t.ok || state < t.minState || state > t.maxState {
+		return r1807NoteBlockStateEntry{}, false
+	}
+	entry := t.states[state-t.minState]
+	return entry, entry.valid
+}
+
 func isNoteBlockState(state uint16) bool {
-	name, _, ok := registry.StateProps(state)
-	return ok && name == noteBlockName
+	if state == world.AirBlock {
+		return false
+	}
+	t := r1807NoteBlockTable()
+	return t.ok && state >= t.minState && state <= t.maxState && t.states[state-t.minState].valid
 }
 
 // noteBlockInstrument 返回方块状态对应的 NoteBlockInstrument；未知方块回退
 // harp。表由 1.21.11 官方 BlockState.instrument() 导出。
 func (s *Server) noteBlockInstrument(state uint16) string {
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	id := noteBlockInstrumentID(state)
+	name := r1807NoteBlockTable().instrumentNames[id]
+	if name == "" {
 		return "harp"
 	}
-	if instrument, ok := noteBlockInstruments[name]; ok {
-		return instrument
-	}
-	return "harp"
+	return name
 }
 
 var noteBlockInstrumentIDs = map[string]uint8{
@@ -47,18 +183,14 @@ var noteBlockInstrumentIDs = map[string]uint8{
 }
 
 func noteBlockInstrumentID(state uint16) uint8 {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
+	if state == world.AirBlock {
 		return 0
 	}
-	instrument, ok := noteBlockInstruments[name]
-	if !ok {
+	inst := r1807NoteBlockTable().blockInstrumentID
+	if int(state) >= len(inst) {
 		return 0
 	}
-	if id, ok := noteBlockInstrumentIDs[instrument]; ok {
-		return id
-	}
-	return 0
+	return inst[state]
 }
 
 func nonTunableInstrument(instrument string) bool {
@@ -78,25 +210,26 @@ func (s *Server) noteBlockPlacementState(w *world.World, x, y, z int) (uint16, b
 	if _, ok := world.SectionIndex(y); !ok {
 		return 0, false
 	}
+	t := r1807NoteBlockTable()
 	if _, ok := world.SectionIndex(y - 1); ok {
-		below := s.noteBlockInstrument(w.BlockAtNoLoad(x, y-1, z))
-		if below != "harp" {
-			return registry.BlockStateWithProps(noteBlockName, map[string]string{
-				"instrument": below, "note": "0", "powered": "false",
-			})
+		below := w.BlockAtNoLoad(x, y-1, z)
+		if below != world.AirBlock && int(below) < len(t.blockInstrumentID) {
+			id := t.blockInstrumentID[below]
+			if id != 0 {
+				return t.placementState[id], t.placementOK[id]
+			}
 		}
 	}
 	if _, ok := world.SectionIndex(y + 1); ok {
-		above := s.noteBlockInstrument(w.BlockAtNoLoad(x, y+1, z))
-		if above != "harp" && !nonTunableInstrument(above) {
-			return registry.BlockStateWithProps(noteBlockName, map[string]string{
-				"instrument": above, "note": "0", "powered": "false",
-			})
+		above := w.BlockAtNoLoad(x, y+1, z)
+		if above != world.AirBlock && int(above) < len(t.blockInstrumentID) {
+			id := t.blockInstrumentID[above]
+			if id != 0 && !t.nonTunable[id] {
+				return t.placementState[id], t.placementOK[id]
+			}
 		}
 	}
-	return registry.BlockStateWithProps(noteBlockName, map[string]string{
-		"instrument": "harp", "note": "0", "powered": "false",
-	})
+	return t.placementState[0], t.placementOK[0]
 }
 
 // tryUseNoteBlock 处理音符盒右键：note 0..24 循环，使用方块当前
@@ -108,34 +241,21 @@ func (s *Server) tryUseNoteBlock(w *world.World, dim world.Dimension, use protoc
 	if _, ok := world.SectionIndex(use.Y); !ok {
 		return false
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != noteBlockName {
+	t := r1807NoteBlockTable()
+	entry, ok := r1807LookupNoteBlock(t, state)
+	if !ok || !entry.hasNextNote {
 		return false
 	}
-	note, err := strconv.Atoi(props["note"])
-	if err != nil || note < 0 || note > 24 {
-		note = 0
-	}
-	note = (note + 1) % 25
-	nextProps := make(map[string]string, len(props))
-	for key, value := range props {
-		nextProps[key] = value
-	}
-	nextProps["note"] = strconv.Itoa(note)
-	next, ok := registry.BlockStateWithProps(noteBlockName, nextProps)
-	if !ok {
+	if !w.SetBlock(use.X, use.Y, use.Z, entry.nextNoteState) {
 		return false
 	}
-	if !w.SetBlock(use.X, use.Y, use.Z, next) {
-		return false
-	}
-	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(next))
-	s.playNoteBlockSound(dim, use.X, use.Y, use.Z, props, note)
+	nextNote := (int(entry.note) + 1) % 25
+	s.broadcastBlockUpdate(dim, use.X, use.Y, use.Z, int32(entry.nextNoteState))
+	s.r1807PlayNoteBlockSound(t, dim, use.X, use.Y, use.Z, entry.instrumentID, nextNote)
 	return true
 }
 
-// playNoteBlockSound 播放音符盒音色；note 为 0–24。
-func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[string]string, note int) {
+func (s *Server) r1807PlayNoteBlockSound(t *r1807NoteBlockTableData, dim world.Dimension, x, y, z int, instrumentID uint8, note int) {
 	if s == nil {
 		return
 	}
@@ -147,21 +267,32 @@ func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[
 	} else if note > 24 {
 		note = 24
 	}
-	instrument := props["instrument"]
-	if instrument == "" || len(instrument) > 32 {
-		instrument = "harp"
+	if int(instrumentID) >= len(t.instrumentSoundOK) || !t.instrumentSoundOK[instrumentID] {
+		instrumentID = 0
+		if !t.instrumentSoundOK[0] {
+			return
+		}
 	}
-	sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.note_block."+instrument)
-	if !ok {
-		sound, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.note_block.harp")
-	}
-	if !ok {
+	packet := protocol.EncodeSoundEffect(t.instrumentSoundID[instrumentID], protocol.SoundCategoryBlock,
+		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, t.pitches[note], 0)
+	s.writeToNearbyPlayers(packet, dim, float64(x)+0.5, float64(z)+0.5, nil)
+}
+
+// playNoteBlockSound 播放音符盒音色；note 为 0–24。
+func (s *Server) playNoteBlockSound(dim world.Dimension, x, y, z int, props map[string]string, note int) {
+	if s == nil {
 		return
 	}
-	pitch := float32(math.Pow(2, float64(note-12)/12.0))
-	packet := protocol.EncodeSoundEffect(sound, protocol.SoundCategoryBlock,
-		float64(x)+0.5, float64(y)+0.5, float64(z)+0.5, 1, pitch, 0)
-	s.writeToNearbyPlayers(packet, dim, float64(x)+0.5, float64(z)+0.5, nil)
+	if _, ok := world.SectionIndex(y); !ok {
+		return
+	}
+	t := r1807NoteBlockTable()
+	instrument := props["instrument"]
+	instID := noteBlockInstrumentIDs[instrument]
+	if instrument == "" || len(instrument) > 32 {
+		instID = 0
+	}
+	s.r1807PlayNoteBlockSound(t, dim, x, y, z, instID, note)
 }
 
 // refreshNoteBlock 实现 NoteBlock.neighborChanged：powered 跟随邻里信号，
@@ -176,22 +307,19 @@ func (s *Server) refreshNoteBlock(w *world.World, pos [3]int, state uint16) {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != noteBlockName {
+	t := r1807NoteBlockTable()
+	entry, ok := r1807LookupNoteBlock(t, state)
+	if !ok {
 		return
 	}
-	powered := props["powered"] == "true"
 	signal := s.bestNeighborSignal(w, pos) > 0
-	if signal == powered {
+	if signal == entry.powered {
 		return
 	}
-	next := cloneProps(props)
-	next["powered"] = boolString(signal)
-	nextState, ok := registry.BlockStateWithProps(noteBlockName, next)
-	if !ok || !w.SetBlock(pos[0], pos[1], pos[2], nextState) {
+	if !entry.hasTogglePower || !w.SetBlock(pos[0], pos[1], pos[2], entry.togglePowerState) {
 		return
 	}
-	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(nextState))
+	s.broadcastBlockUpdate(w.Dimension(), pos[0], pos[1], pos[2], int32(entry.togglePowerState))
 	if signal {
 		s.scheduleRedstoneTick(w.Dimension(), pos, noteBlockTicks)
 	}
@@ -206,13 +334,10 @@ func (s *Server) tickNoteBlock(w *world.World, dim world.Dimension, pos [3]int, 
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return
 	}
-	name, props, ok := registry.StateProps(state)
-	if !ok || name != noteBlockName || props["powered"] != "true" {
+	t := r1807NoteBlockTable()
+	entry, ok := r1807LookupNoteBlock(t, state)
+	if !ok || !entry.powered {
 		return
 	}
-	note, err := strconv.Atoi(props["note"])
-	if err != nil || note < 0 || note > 24 {
-		note = 0
-	}
-	s.playNoteBlockSound(dim, pos[0], pos[1], pos[2], props, note)
+	s.r1807PlayNoteBlockSound(t, dim, pos[0], pos[1], pos[2], entry.instrumentID, int(entry.note))
 }

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -60,6 +61,38 @@ const (
 	// dispenserTriggerDelay 是触发后到发射的计划刻延迟（原版 TRIGGER_DURATION）。
 	dispenserTriggerDelay = 4
 )
+
+type r2107DispenserCacheData struct {
+	sheepShearSoundID      int32
+	hasSheepShearSound     bool
+	mooshroomShearSoundID  int32
+	hasMooshroomShearSound bool
+	spectralArrowItemID    int32
+	hasSpectralArrowItem   bool
+	dandelionStateID       uint16
+	hasDandelion           bool
+	poppyStateID           uint16
+	hasPoppy               bool
+	cornflowerStateID      uint16
+	hasCornflower          bool
+	shortGrassStateID      uint16
+	hasShortGrass          bool
+}
+
+var r2107DispenserCache = sync.OnceValue(func() r2107DispenserCacheData {
+	var c r2107DispenserCacheData
+	c.sheepShearSoundID, c.hasSheepShearSound = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.sheep.shear")
+	c.mooshroomShearSoundID, c.hasMooshroomShearSound = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.mooshroom.shear")
+	if id, err := registry.ItemID("minecraft:spectral_arrow"); err == nil {
+		c.spectralArrowItemID = id
+		c.hasSpectralArrowItem = true
+	}
+	c.dandelionStateID, c.hasDandelion = registry.BlockStateIDs["minecraft:dandelion"]
+	c.poppyStateID, c.hasPoppy = registry.BlockStateIDs["minecraft:poppy"]
+	c.cornflowerStateID, c.hasCornflower = registry.BlockStateIDs["minecraft:cornflower"]
+	c.shortGrassStateID, c.hasShortGrass = registry.BlockStateIDs["minecraft:short_grass"]
+	return c
+})
 
 // dispenserFacingOffset 返回 facing 属性对应的方块偏移（协议朝向序号顺序）。
 func dispenserFacingOffset(facing string) [3]int {
@@ -331,18 +364,12 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 	if !ok {
 		return stack, item.Empty()
 	}
-	succeedWithEvent := func(eventID int32) (item.Stack, item.Stack) {
-		s.broadcastWorldEvent(dim, pos, eventID, 0)
-		s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
-		return consumeOne(stack), item.Empty()
-	}
-	succeed := func() (item.Stack, item.Stack) {
-		return succeedWithEvent(1000)
-	}
 	if kind, ok := vehicleSpec(name); ok {
 		invalid, placed := s.dispenserPlaceVehicle(w, dim, pos, facing, name, kind)
 		if placed {
-			return succeed()
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 		if !invalid {
 			// 目标位置有效但实体生成失败（如已有载具占位）：不消耗物品。
@@ -353,15 +380,21 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 	switch name {
 	case "minecraft:arrow", "minecraft:spectral_arrow":
 		if s.shootDispenserArrow(dim, pos, facing, name == "minecraft:spectral_arrow") {
-			return succeed()
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 	case "minecraft:flint_and_steel":
 		if s.dispenserIgnite(dim, pos, facing) {
-			return succeed()
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 	case "minecraft:tnt":
 		if s.primeTnt(dim, pos, facing) {
-			return succeed()
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 	case "minecraft:water_bucket", "minecraft:lava_bucket", "minecraft:powder_snow_bucket":
 		if remaining, ok := s.dispenserEmptyBucket(w, dim, pos, facing, stack, name); ok {
@@ -375,12 +408,16 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 		return s.dispenseEject(dim, pos, facing, stack), item.Empty()
 	case "minecraft:bone_meal":
 		if s.dispenserBoneMeal(w, dim, pos, facing) {
-			return succeed()
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 	case "minecraft:splash_potion", "minecraft:lingering_potion":
 		// 原版 ProjectileDispenseBehavior 的 playSound 覆盖为世界事件 1002。
 		if s.dispensePotion(dim, pos, facing, stack, name == "minecraft:lingering_potion") {
-			return succeedWithEvent(1002)
+			s.broadcastWorldEvent(dim, pos, 1002, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 		return s.dispenseEject(dim, pos, facing, stack), item.Empty()
 	case "minecraft:shears":
@@ -403,16 +440,22 @@ func (s *Server) dispenserBehavior(w *world.World, dim world.Dimension, pos [3]i
 	default:
 		if isShulkerBoxBlockName(name) {
 			if s.dispenserPlaceBlock(w, dim, pos, facing, name, stack) {
-				return succeed()
+				s.broadcastWorldEvent(dim, pos, 1000, 0)
+				s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+				return consumeOne(stack), item.Empty()
 			}
 		}
 		if kind, ok := spawnEggMobKind(name); ok {
 			if s.dispenserSpawnEgg(w, dim, pos, facing, kind) {
-				return succeed()
+				s.broadcastWorldEvent(dim, pos, 1000, 0)
+				s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+				return consumeOne(stack), item.Empty()
 			}
 		}
 		if s.dispenseArmor(dim, pos, facing, stack) {
-			return succeed()
+			s.broadcastWorldEvent(dim, pos, 1000, 0)
+			s.broadcastWorldEvent(dim, pos, 2000, dispenserFacingOrdinal(facing))
+			return consumeOne(stack), item.Empty()
 		}
 	}
 	return s.dispenseEject(dim, pos, facing, stack), item.Empty()
@@ -510,12 +553,9 @@ func (s *Server) dispensePotion(dim world.Dimension, pos [3]int, facing string, 
 	x := float64(pos[0]) + 0.5 + float64(offset[0])*0.7
 	y := float64(pos[1]) + 0.5 + float64(offset[1])*0.7 + 0.1
 	z := float64(pos[2]) + 0.5 + float64(offset[2])*0.7
-	jitter := func() float64 {
-		return s.dispenseTriangle(0, 0.0172275*uncertainty) * power
-	}
-	vx := float64(offset[0])*power + jitter()
-	vy := float64(offset[1])*power + jitter()
-	vz := float64(offset[2])*power + jitter()
+	vx := float64(offset[0])*power + s.dispenseTriangle(0, 0.0172275*uncertainty)*power
+	vy := float64(offset[1])*power + s.dispenseTriangle(0, 0.0172275*uncertainty)*power
+	vz := float64(offset[2])*power + s.dispenseTriangle(0, 0.0172275*uncertainty)*power
 	return s.spawnPotionProjectile(dim, x, y, z, vx, vy, vz, stack.PotionID, stack.ItemID, 0, lingering)
 }
 
@@ -562,10 +602,10 @@ func (s *Server) damageDispenserItem(stack item.Stack) item.Stack {
 	if !ok {
 		return stack
 	}
-	stack.Damage++
-	if stack.Damage >= limit {
+	if stack.Damage >= math.MaxInt32 || int64(stack.Damage)+1 >= int64(limit) {
 		return item.Empty()
 	}
+	stack.Damage++
 	return stack
 }
 
@@ -630,12 +670,20 @@ func (s *Server) dispenserShear(dim world.Dimension, pos [3]int, facing string) 
 	s.entityMu.Unlock()
 
 	if kind == mobSheep {
-		s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.sheep.shear")
+		if c := r2107DispenserCache(); c.hasSheepShearSound {
+			s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+				c.sheepShearSoundID, protocol.SoundCategoryBlock, id, 1, 1, 0), x, z, s.playerSnapshot())
+		}
 		s.spawnMobLootItem(dim, x, y, z, "minecraft:white_wool", woolDrop)
 		return true
 	}
-	s.broadcastDispenserMobSound(dim, id, x, z, "minecraft:entity.mooshroom.shear")
-	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities([]int32{id}), x, z, s.playerSnapshot())
+	players := s.playerSnapshot()
+	if c := r2107DispenserCache(); c.hasMooshroomShearSound {
+		s.broadcastToNearby(dim, protocol.EncodeEntitySoundEffect(
+			c.mooshroomShearSoundID, protocol.SoundCategoryBlock, id, 1, 1, 0), x, z, players)
+	}
+	removeID := [1]int32{id}
+	s.broadcastToNearby(dim, protocol.EncodeRemoveEntities(removeID[:]), x, z, players)
 	s.addMobSpawnConfigured(dim, mobCow, x, y, z, 0, false, func(m *mob) {
 		m.Baby = false
 		m.AgeTicks = 0
@@ -790,6 +838,10 @@ func (s *Server) dispenserLaunchFirework(dim world.Dimension, pos [3]int, facing
 		FireworkExplosions: explosions,
 	}
 	s.entityMu.Lock()
+	if len(s.arrows) >= maxActiveThrownProjectiles {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.arrows[projectile.ID] = projectile
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, projectile.ID)
 	add := s.arrowAddEntityPacket(projectile)
@@ -815,8 +867,8 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 	itemID := int32(0)
 	if spectral {
 		typeID = s.spectralArrowTypeID
-		if id, err := registry.ItemID("minecraft:spectral_arrow"); err == nil {
-			itemID = id
+		if c := r2107DispenserCache(); c.hasSpectralArrowItem {
+			itemID = c.spectralArrowItemID
 		}
 	}
 	offset := dispenserFacingOffset(facing)
@@ -828,10 +880,9 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 	vy := float64(offset[1]) * power
 	vz := float64(offset[2]) * power
 	// Projectile.shoot 的散布：每轴加 6° 的随机扰动（velocity 归一化前）。
-	spread := func(v float64) float64 {
-		return v + s.dispenseTriangle(0, 0.0172275*6)*2
-	}
-	vx, vy, vz = spread(vx), spread(vy), spread(vz)
+	vx += s.dispenseTriangle(0, 0.0172275*6) * 2
+	vy += s.dispenseTriangle(0, 0.0172275*6) * 2
+	vz += s.dispenseTriangle(0, 0.0172275*6) * 2
 	arrow := &arrowEntity{
 		ID:       s.entityIDs.Add(1),
 		UUID:     newEntityUUID(),
@@ -849,6 +900,10 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 	}
 	arrow.Yaw, arrow.Pitch = projectileRotFromVelocity(vx, vy, vz)
 	s.entityMu.Lock()
+	if len(s.arrows) >= maxActiveThrownProjectiles {
+		s.entityMu.Unlock()
+		return false
+	}
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, x, z, nil, arrow.ID)
 	add := protocol.EncodeAddEntity(arrow.ID, arrow.UUID, s.arrowTypeIDFor(arrow),
@@ -862,6 +917,27 @@ func (s *Server) shootDispenserArrow(dim world.Dimension, pos [3]int, facing str
 		}
 	}
 	return true
+}
+
+var (
+	r1506DispenserTNTRange   = computeBlockStateRange("minecraft:tnt")
+	r1506DispenserGrassRange = computeBlockStateRange("minecraft:grass_block")
+)
+
+func r1506DispenserIsGrassBlock(state uint16) bool {
+	if r1506DispenserGrassRange.valid {
+		return r1506DispenserGrassRange.contains(state)
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == "minecraft:grass_block"
+}
+
+func r1506DispenserIsTNT(state uint16) bool {
+	if r1506DispenserTNTRange.valid {
+		return r1506DispenserTNTRange.contains(state)
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && name == "minecraft:tnt"
 }
 
 // dispenserIgnite 处理打火石发射行为：在发射位置放置火（可放置时），
@@ -884,7 +960,7 @@ func (s *Server) dispenserIgnite(dim world.Dimension, pos [3]int, facing string)
 		return false
 	}
 	state := w.BlockAtNoLoad(target[0], target[1], target[2])
-	if name, ok := s.blockNameOf(state); ok && name == "minecraft:tnt" {
+	if r1506DispenserIsTNT(state) {
 		if s.primeTntBlock(dim, w, target[0], target[1], target[2]) {
 			return true
 		}
@@ -915,7 +991,7 @@ func (s *Server) dispenserPlaceBlock(w *world.World, dim world.Dimension, pos [3
 	if existing != world.AirBlock && !isWaterState(existing) && !isLavaState(existing) {
 		return false
 	}
-	if !w.SetBlock(x, y, z, state) {
+	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
 	}
 	if isShulkerBoxBlockName(blockName) {
@@ -945,45 +1021,46 @@ func (s *Server) dispenserBoneMeal(w *world.World, dim world.Dimension, pos [3]i
 		return false
 	}
 	state := w.BlockAtNoLoad(tx, ty, tz)
-	if name, ok := s.blockNameOf(state); !ok || name != "minecraft:grass_block" {
+	if !r1506DispenserIsGrassBlock(state) {
 		return false
 	}
 	if _, ok := world.SectionIndex(ty + 1); !ok {
 		return false
 	}
 	changed := false
+	plantCache := r2107DispenserCache()
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
 			x, z := tx+dx, tz+dz
 			ground := w.BlockAtNoLoad(x, ty, z)
-			if name, ok := s.blockNameOf(ground); !ok || name != "minecraft:grass_block" {
+			if !r1506DispenserIsGrassBlock(ground) {
 				continue
 			}
 			if w.BlockAtNoLoad(x, ty+1, z) != world.AirBlock {
 				continue
 			}
 			roll := s.nextRandom() % 100
-			var plantName string
+			var plantState uint16
+			var ok bool
 			switch {
 			case roll < 20:
 				switch s.nextRandom() % 3 {
 				case 0:
-					plantName = "minecraft:dandelion"
+					plantState, ok = plantCache.dandelionStateID, plantCache.hasDandelion
 				case 1:
-					plantName = "minecraft:poppy"
+					plantState, ok = plantCache.poppyStateID, plantCache.hasPoppy
 				default:
-					plantName = "minecraft:cornflower"
+					plantState, ok = plantCache.cornflowerStateID, plantCache.hasCornflower
 				}
 			case roll < 70:
-				plantName = "minecraft:short_grass"
+				plantState, ok = plantCache.shortGrassStateID, plantCache.hasShortGrass
 			default:
 				continue
 			}
-			plantState, ok := registry.BlockStateIDs[plantName]
 			if !ok {
 				continue
 			}
-			if !w.SetBlock(x, ty+1, z, plantState) {
+			if !w.SetBlockLoaded(x, ty+1, z, plantState) {
 				continue
 			}
 			s.broadcastBlockUpdate(dim, x, ty+1, z, int32(plantState))

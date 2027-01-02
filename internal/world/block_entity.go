@@ -207,11 +207,16 @@ func (c *Chunk) BlockEntityAt(x, y, z int) (BlockEntity, bool) {
 	if _, ok := SectionIndex(y); !ok {
 		return BlockEntity{}, false
 	}
+	if c.blockEntityCount.Load() == 0 {
+		return BlockEntity{}, false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	entity, ok := c.blockEntities[blockEntityIndex(x, y, z)]
 	if ok && len(entity.Items) > 0 {
-		entity.Items = append([]ContainerItem(nil), entity.Items...)
+		items := make([]ContainerItem, len(entity.Items))
+		copy(items, entity.Items)
+		entity.Items = items
 	}
 	return entity, ok
 }
@@ -223,6 +228,9 @@ func (c *Chunk) ReadBlockEntityItems(x, y, z int, dst []ContainerItem) (int, boo
 		return 0, false
 	}
 	if _, ok := SectionIndex(y); !ok {
+		return 0, false
+	}
+	if c.blockEntityCount.Load() == 0 {
 		return 0, false
 	}
 	c.mu.RLock()
@@ -330,6 +338,9 @@ func (c *Chunk) RemoveBlockEntity(x, y, z int) {
 	if _, ok := SectionIndex(y); !ok {
 		return
 	}
+	if c.blockEntityCount.Load() == 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.blockEntities, blockEntityIndex(x, y, z))
@@ -347,6 +358,9 @@ func (c *Chunk) SetTransferCooldown(x, y, z int, cooldown int32) bool {
 		return false
 	}
 	if _, ok := SectionIndex(y); !ok {
+		return false
+	}
+	if c.blockEntityCount.Load() == 0 {
 		return false
 	}
 	c.mu.Lock()

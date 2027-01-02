@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathbits "math/bits"
 	"os"
 	"path/filepath"
 	"sort"
@@ -596,6 +597,9 @@ func saveRegionSlots(path string, slots []regionSlotPayload) error {
 			return fmt.Errorf("区域文件 %s 槽位 %d 的区块负载过大（压缩后 %d 字节）", path, slot, len(slots[i].payload))
 		}
 		totalWriteBytes += sectorCount * sectorSize
+		if int64(totalWriteBytes) > maxRegionJournalSize {
+			return fmt.Errorf("区域文件 %s 待写入数据过大（超过日志上限 %d 字节）", path, maxRegionJournalSize)
+		}
 	}
 	sortRegionSlots(slots)
 
@@ -1024,7 +1028,7 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		// v11：刷怪笼与告示牌数据。
 		offset += binary.PutUvarint(dst[offset:], uint64(len(entity.SpawnerEntity)))
 		offset += copy(dst[offset:], entity.SpawnerEntity)
-		for _, value := range []int32{entity.SpawnerDelay, entity.SpawnerMinDelay, entity.SpawnerMaxDelay} {
+		for _, value := range [3]int32{entity.SpawnerDelay, entity.SpawnerMinDelay, entity.SpawnerMaxDelay} {
 			offset += binary.PutUvarint(dst[offset:], uint64(uint32(value)))
 		}
 		for _, line := range entity.FrontText {
@@ -1073,7 +1077,7 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 			trialFlags |= 8
 		}
 		offset += binary.PutUvarint(dst[offset:], trialFlags)
-		for _, value := range []int32{entity.TrialSpawnerCooldown, entity.TrialSpawnerRewardTicks, entity.TrialSpawnerEjectTicks} {
+		for _, value := range [3]int32{entity.TrialSpawnerCooldown, entity.TrialSpawnerRewardTicks, entity.TrialSpawnerEjectTicks} {
 			offset += binary.PutUvarint(dst[offset:], uint64(uint32(value)))
 		}
 		if len(entity.TrialSpawnerMobIDs) <= 1 {
@@ -1082,8 +1086,18 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 				offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
 			}
 		} else {
-			mobIDs := append([]int32(nil), entity.TrialSpawnerMobIDs...)
-			sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
+			sorted := true
+			for i := 1; i < len(entity.TrialSpawnerMobIDs); i++ {
+				if entity.TrialSpawnerMobIDs[i] < entity.TrialSpawnerMobIDs[i-1] {
+					sorted = false
+					break
+				}
+			}
+			mobIDs := entity.TrialSpawnerMobIDs
+			if !sorted {
+				mobIDs = append([]int32(nil), entity.TrialSpawnerMobIDs...)
+				sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
+			}
 			offset += binary.PutUvarint(dst[offset:], uint64(len(mobIDs)))
 			for _, id := range mobIDs {
 				offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
@@ -1103,15 +1117,26 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 				offset += copy(dst[offset:], id[:])
 			}
 		} else {
-			rewarded := append([][16]byte(nil), entity.VaultRewarded...)
-			sort.Slice(rewarded, func(i, j int) bool {
-				for k := 0; k < len(rewarded[i]); k++ {
-					if rewarded[i][k] != rewarded[j][k] {
-						return rewarded[i][k] < rewarded[j][k]
+			lessUUID := func(a, b [16]byte) bool {
+				for k := 0; k < len(a); k++ {
+					if a[k] != b[k] {
+						return a[k] < b[k]
 					}
 				}
 				return false
-			})
+			}
+			sorted := true
+			for i := 1; i < len(entity.VaultRewarded); i++ {
+				if lessUUID(entity.VaultRewarded[i], entity.VaultRewarded[i-1]) {
+					sorted = false
+					break
+				}
+			}
+			rewarded := entity.VaultRewarded
+			if !sorted {
+				rewarded = append([][16]byte(nil), entity.VaultRewarded...)
+				sort.Slice(rewarded, func(i, j int) bool { return lessUUID(rewarded[i], rewarded[j]) })
+			}
 			offset += binary.PutUvarint(dst[offset:], uint64(len(rewarded)))
 			for _, id := range rewarded {
 				offset += copy(dst[offset:], id[:])
@@ -1139,7 +1164,7 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 			offset += copy(dst[offset:], entity.ProfileUUID[:])
 			offset += binary.PutUvarint(dst[offset:], uint64(len(entity.ProfileProperties)))
 			for _, property := range entity.ProfileProperties {
-				for _, text := range []string{property.Name, property.Value, property.Signature} {
+				for _, text := range [3]string{property.Name, property.Value, property.Signature} {
 					offset += binary.PutUvarint(dst[offset:], uint64(len(text)))
 					offset += copy(dst[offset:], text)
 				}
@@ -1167,7 +1192,7 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 		}
 		// 告示牌 filtered_messages（v25）：前后各 4 行。
 		if chunkVersion >= 25 {
-			for _, lines := range [][4]string{entity.SignFrontFiltered, entity.SignBackFiltered} {
+			for _, lines := range [2][4]string{entity.SignFrontFiltered, entity.SignBackFiltered} {
 				for _, line := range lines {
 					offset += binary.PutUvarint(dst[offset:], uint64(len(line)))
 					offset += copy(dst[offset:], line)
@@ -1448,10 +1473,41 @@ func decodeCompactSection(payload []byte, offset int, chunk *Chunk, index int) (
 				}
 			}
 		} else {
-			for _, w := range st.data {
-				for j := 0; j < perWord; j++ {
-					nonAir += nonAirLut[w&mask]
-					w >>= bits
+			switch bits {
+			case 1:
+				if nonAirLut[0] == 0 && nonAirLut[1] == 0 {
+					nonAir = 0
+				} else if nonAirLut[0] == 1 && nonAirLut[1] == 1 {
+					nonAir = SectionVolume
+				} else if nonAirLut[0] == 0 {
+					for _, w := range st.data {
+						nonAir += uint16(mathbits.OnesCount64(w))
+					}
+				} else {
+					for _, w := range st.data {
+						nonAir += uint16(mathbits.OnesCount64(^w))
+					}
+				}
+			case 2:
+				for _, w := range st.data {
+					for j := 0; j < 32; j++ {
+						nonAir += nonAirLut[w&3]
+						w >>= 2
+					}
+				}
+			case 4:
+				for _, w := range st.data {
+					for j := 0; j < 16; j++ {
+						nonAir += nonAirLut[w&0xF]
+						w >>= 4
+					}
+				}
+			case 8:
+				for _, w := range st.data {
+					for j := 0; j < 8; j++ {
+						nonAir += nonAirLut[w&0xFF]
+						w >>= 8
+					}
 				}
 			}
 		}

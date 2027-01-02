@@ -418,10 +418,18 @@ func (r *structureRuntime) preferredBiomesCoverAll(entries []string, biomes *Bio
 
 // preferredBiomeMatchesName 是 preferredBiomeMatches 的名字版本（不查群系源）。
 func (r *structureRuntime) preferredBiomeMatchesName(name string, entries []string) bool {
+	var (
+		resolvedID   bool
+		biomeEntryID int32
+		biomeOK      bool
+	)
 	for _, entry := range entries {
 		if strings.HasPrefix(entry, "#") {
-			id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
-			if ok && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), id) {
+			if !resolvedID {
+				biomeEntryID, biomeOK = registry.SyncEntryID("minecraft:worldgen/biome", name)
+				resolvedID = true
+			}
+			if biomeOK && registry.WorldgenBiomeInTag(strings.TrimPrefix(entry, "#"), biomeEntryID) {
 				return true
 			}
 			continue
@@ -515,11 +523,36 @@ func (b *specialBlockBuilder) fill(x0, y0, z0, x1, y1, z1 int, state SurfaceBloc
 			b.blocks = make(map[[3]int]structureBlockPlacement)
 		}
 	}
+	if len(b.blocks) == 0 {
+		b.min = [3]int{x0, y0, z0}
+		b.max = [3]int{x1, y1, z1}
+	} else {
+		if x0 < b.min[0] {
+			b.min[0] = x0
+		}
+		if x1 > b.max[0] {
+			b.max[0] = x1
+		}
+		if y0 < b.min[1] {
+			b.min[1] = y0
+		}
+		if y1 > b.max[1] {
+			b.max[1] = y1
+		}
+		if z0 < b.min[2] {
+			b.min[2] = z0
+		}
+		if z1 > b.max[2] {
+			b.max[2] = z1
+		}
+	}
 	b.boxes = append(b.boxes, beardBox{MinX: x0, MinY: y0, MinZ: z0, MaxX: x1, MaxY: y1, MaxZ: z1})
+	blocks := b.blocks
 	for y := y0; y <= y1; y++ {
 		for z := z0; z <= z1; z++ {
 			for x := x0; x <= x1; x++ {
-				b.set(x, y, z, state)
+				pos := [3]int{x, y, z}
+				blocks[pos] = structureBlockPlacement{pos: pos, state: state}
 			}
 		}
 	}

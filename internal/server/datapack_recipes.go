@@ -33,6 +33,8 @@ const (
 	maxRecipeCookTime     = 72000
 )
 
+var r1610RecipeDirKinds = [...]string{"recipe", "recipes"}
+
 type diskDatapackState struct {
 	Disabled []string `json:"disabled,omitempty"`
 }
@@ -42,9 +44,9 @@ func (s *Server) datapackStatePath() string {
 }
 
 func normalizeDatapackName(raw string) string {
-	name := strings.TrimSpace(raw)
+	name := r1610TrimSpace(raw)
 	if len(name) >= 2 && ((name[0] == '"' && name[len(name)-1] == '"') || (name[0] == '\'' && name[len(name)-1] == '\'')) {
-		name = strings.TrimSpace(name[1 : len(name)-1])
+		name = r1610TrimSpace(name[1 : len(name)-1])
 	}
 	if strings.EqualFold(name, "vanilla") {
 		return "vanilla"
@@ -277,7 +279,7 @@ func (s *Server) reloadCustomRecipes() error {
 				if !ok || (kind != "recipe" && kind != "recipes") || !strings.HasSuffix(rest, ".json") {
 					return nil
 				}
-				id := strings.ToLower(ns + ":" + strings.TrimSuffix(rest, ".json"))
+				id := r1610LowerASCII(ns + ":" + strings.TrimSuffix(rest, ".json"))
 				return consumeRecipe(id, data)
 			})
 			if err != nil {
@@ -295,7 +297,7 @@ func (s *Server) reloadCustomRecipes() error {
 				continue
 			}
 			ns := nsEntry.Name()
-			for _, dirKind := range []string{"recipe", "recipes"} {
+			for _, dirKind := range r1610RecipeDirKinds {
 				recipeDir := filepath.Join(dataRoot, ns, dirKind)
 				if _, err := os.Stat(recipeDir); err != nil {
 					continue
@@ -307,7 +309,7 @@ func (s *Server) reloadCustomRecipes() error {
 					if d.Type()&fs.ModeSymlink != 0 {
 						return nil // 拒绝跟随符号链接，防止读取世界目录外文件
 					}
-					if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
+					if d.IsDir() || !r1610HasSuffixFold(d.Name(), ".json") {
 						return nil
 					}
 					rel, err := filepath.Rel(recipeDir, path)
@@ -318,7 +320,7 @@ func (s *Server) reloadCustomRecipes() error {
 					if err != nil {
 						return err
 					}
-					id := strings.ToLower(ns + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json"))
+					id := r1610LowerASCII(ns + ":" + strings.TrimSuffix(filepath.ToSlash(rel), ".json"))
 					return consumeRecipe(id, raw)
 				})
 				if err != nil {
@@ -398,8 +400,8 @@ func parseDatapackRecipeJSON(
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return fmt.Errorf("解析配方 %s：%w", id, err)
 	}
-	recipeType := strings.ToLower(strings.TrimSpace(doc.Type))
-	if !strings.Contains(recipeType, ":") {
+	recipeType := r1610LowerASCII(r1610TrimSpace(doc.Type))
+	if strings.IndexByte(recipeType, ':') < 0 {
 		recipeType = "minecraft:" + recipeType
 	}
 	resultID, resultCount, ok := parseRecipeResult(doc.Result)
@@ -423,8 +425,8 @@ func parseDatapackRecipeJSON(
 		}
 		height := len(doc.Pattern)
 		cells := make([]int32, width*height)
-		var ingredients []registry.Ingredient
-		keyToIdx := make(map[byte]int32, len(doc.Key))
+		ingredients := make([]registry.Ingredient, 0, len(doc.Key))
+		var keyToIdx [256]int32 // 0 = unset, otherwise idx+1
 		for rIdx, row := range doc.Pattern {
 			for cIdx := 0; cIdx < width; cIdx++ {
 				cellIdx := rIdx*width + cIdx
@@ -433,8 +435,8 @@ func parseDatapackRecipeJSON(
 					continue
 				}
 				ch := row[cIdx]
-				idx, exists := keyToIdx[ch]
-				if !exists {
+				idxPlus1 := keyToIdx[ch]
+				if idxPlus1 == 0 {
 					rawIng, found := doc.Key[string(ch)]
 					if !found {
 						return nil
@@ -443,11 +445,11 @@ func parseDatapackRecipeJSON(
 					if len(ing) == 0 {
 						return nil
 					}
-					idx = int32(len(ingredients))
+					idxPlus1 = int32(len(ingredients)) + 1
 					ingredients = append(ingredients, ing)
-					keyToIdx[ch] = idx
+					keyToIdx[ch] = idxPlus1
 				}
-				cells[cellIdx] = idx
+				cells[cellIdx] = idxPlus1 - 1
 			}
 		}
 		delete(shapelessOut, id)
@@ -568,11 +570,11 @@ const (
 )
 
 func resolveRecipeItemID(name string) (int32, bool) {
-	name = strings.ToLower(strings.TrimSpace(name))
+	name = r1610LowerASCII(r1610TrimSpace(name))
 	if name == "" {
 		return 0, false
 	}
-	if !strings.Contains(name, ":") {
+	if strings.IndexByte(name, ':') < 0 {
 		name = "minecraft:" + name
 	}
 	id, err := registry.ItemID(name)
@@ -580,9 +582,26 @@ func resolveRecipeItemID(name string) (int32, bool) {
 }
 
 func parseRecipeIngredient(raw json.RawMessage) registry.Ingredient {
+	if len(raw) > 0 && raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			s = r1610LowerASCII(r1610TrimSpace(s))
+			if s == "" {
+				return nil
+			}
+			if s[0] != '#' {
+				if id, ok := resolveRecipeItemID(s); ok && id != 0 {
+					return registry.Ingredient{id}
+				}
+				return nil
+			}
+		}
+	}
 	seen := make(map[int32]struct{})
 	ids := parseRecipeIngredientDepth(raw, 0, seen)
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	if len(ids) > 1 {
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	}
 	return ids
 }
 
@@ -602,13 +621,13 @@ func parseRecipeIngredientDepth(raw json.RawMessage, depth int, seen map[int32]s
 		ids = append(ids, id)
 	}
 	addString := func(s string) {
-		s = strings.ToLower(strings.TrimSpace(s))
+		s = r1610LowerASCII(r1610TrimSpace(s))
 		if s == "" {
 			return
 		}
 		if strings.HasPrefix(s, "#") {
-			tag := strings.TrimPrefix(s, "#")
-			if !strings.Contains(tag, ":") {
+			tag := s[1:]
+			if strings.IndexByte(tag, ':') < 0 {
 				tag = "minecraft:" + tag
 			}
 			for _, id := range registry.SyncTagEntries("minecraft:item", tag) {

@@ -5,16 +5,25 @@
 package server
 
 import (
-	"encoding/hex"
+	"cmp"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
 
+var (
+	r1810ErrCustomFieldEmpty   = errors.New("自定义字段名不能为空")
+	r1810ErrCustomKeyTooLong   = errors.New("自定义字段名过长（最多 " + strconv.Itoa(maxCustomEntityFieldKeyLen) + " 字节）")
+	r1810ErrCustomValueTooLong = errors.New("自定义字段值过长（最多 " + strconv.Itoa(maxCustomEntityFieldBytes) + " 字节）")
+	r1810ErrCustomEntLimit     = errors.New("自定义实体 NBT 存储已达上限（" + strconv.Itoa(maxCustomEntityDataEntities) + "）")
+	r1810ErrCustomFieldLimit   = errors.New("实体自定义字段数已达上限（" + strconv.Itoa(maxCustomEntityFieldsPerEntity) + "）")
+)
+
 // parseSNBTQuotedString 解析 SNBT 字符串字面量；非引号文本返回 false。
 func parseSNBTQuotedString(raw string) (string, bool) {
-	text := strings.TrimSpace(raw)
+	text := r1810TrimSpaceASCII(raw)
 	if len(text) < 2 || text[0] != '"' || text[len(text)-1] != '"' {
 		return "", false
 	}
@@ -30,7 +39,7 @@ func parseSNBTQuotedString(raw string) (string, bool) {
 // 在 Server.entityCustomData 中，随 command_state.json 持久化。
 
 func entityCustomDataKey(uuid [16]byte) string {
-	return hex.EncodeToString(uuid[:])
+	return r1810Hex16(uuid)
 }
 
 func (s *Server) customEntityDataFields(uuid [16]byte) []commandDataField {
@@ -44,9 +53,11 @@ func (s *Server) customEntityDataFields(uuid [16]byte) []commandDataField {
 	for key, value := range fields {
 		out = append(out, commandDataField{key: key, value: value})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].key < out[j].key
-	})
+	if len(out) > 1 {
+		slices.SortFunc(out, func(a, b commandDataField) int {
+			return cmp.Compare(a.key, b.key)
+		})
+	}
 	return out
 }
 
@@ -91,16 +102,16 @@ const (
 )
 
 func (s *Server) setCustomEntityField(entity commandEntity, key, value string) error {
-	key = strings.TrimSpace(key)
+	key = r1810TrimSpaceASCII(key)
 	if key == "" {
-		return fmt.Errorf("自定义字段名不能为空")
+		return r1810ErrCustomFieldEmpty
 	}
 	if len(key) > maxCustomEntityFieldKeyLen {
-		return fmt.Errorf("自定义字段名过长（最多 %d 字节）", maxCustomEntityFieldKeyLen)
+		return r1810ErrCustomKeyTooLong
 	}
-	value = strings.TrimSpace(value)
+	value = r1810TrimSpaceASCII(value)
 	if len(value) > maxCustomEntityFieldBytes {
-		return fmt.Errorf("自定义字段值过长（最多 %d 字节）", maxCustomEntityFieldBytes)
+		return r1810ErrCustomValueTooLong
 	}
 	s.entityDataMu.Lock()
 	defer s.entityDataMu.Unlock()
@@ -111,13 +122,13 @@ func (s *Server) setCustomEntityField(entity commandEntity, key, value string) e
 	fields := s.entityCustomData[id]
 	if fields == nil {
 		if len(s.entityCustomData) >= maxCustomEntityDataEntities {
-			return fmt.Errorf("自定义实体 NBT 存储已达上限（%d）", maxCustomEntityDataEntities)
+			return r1810ErrCustomEntLimit
 		}
 		fields = make(map[string]string)
 		s.entityCustomData[id] = fields
 	}
 	if _, exists := fields[key]; !exists && len(fields) >= maxCustomEntityFieldsPerEntity {
-		return fmt.Errorf("实体自定义字段数已达上限（%d）", maxCustomEntityFieldsPerEntity)
+		return r1810ErrCustomFieldLimit
 	}
 	fields[key] = value
 	return nil
@@ -166,9 +177,9 @@ func (s *Server) setCommandEntityNestedPathCustom(entity commandEntity, path, va
 		}
 	}
 	var updated string
-	if index < 0 && strings.TrimSpace(rest) == "" {
+	if index < 0 && r1810TrimSpaceASCII(rest) == "" {
 		if !exists && action == "set" {
-			updated = strings.TrimSpace(value)
+			updated = r1810TrimSpaceASCII(value)
 		} else {
 			updated, err = applySNBTLeafAction(current, value, action, insertIndex)
 		}
@@ -194,7 +205,7 @@ func removeSNBTValueDepth(raw string, index int, rest string, depth int) (string
 	if depth > maxCommandDataLookupDepth {
 		return "", false, fmt.Errorf("路径嵌套过深（最大 %d 层）", maxCommandDataLookupDepth)
 	}
-	rest = strings.TrimSpace(rest)
+	rest = r1810TrimSpaceASCII(rest)
 	if index >= 0 {
 		prefix, elements, ok := parseSNBTList(raw)
 		if !ok {
@@ -256,7 +267,7 @@ func (s *Server) removeCustomEntityPath(entity commandEntity, path string) (bool
 	if !exists {
 		return false, nil
 	}
-	if index < 0 && strings.TrimSpace(rest) == "" {
+	if index < 0 && r1810TrimSpaceASCII(rest) == "" {
 		return true, nil // 由调用方删除整个顶层字段
 	}
 	updated, removed, err := removeSNBTValue(current, index, rest)

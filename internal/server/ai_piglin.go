@@ -84,10 +84,12 @@ func (s *Server) nearestPiglinHuntPreyLocked(source *mob) *mob {
 			}
 		}
 	}
+	var fallbackBuf [16]*mob
 	var candidates []*mob
 	if idx != nil && int(mobHoglin) < len(idx.kindBuckets) {
 		candidates = idx.kindBuckets[mobHoglin]
 	} else {
+		candidates = fallbackBuf[:0]
 		for _, candidate := range s.mobs {
 			if candidate != nil && candidate.Kind == mobHoglin {
 				candidates = append(candidates, candidate)
@@ -178,10 +180,12 @@ func (s *Server) tickPiglinBabyRide(w *world.World, m *mob) (handled, moved bool
 		return false, false
 	}
 	idx := s.ensureMobQueryIndexLocked()
+	var fallbackBuf [16]*mob
 	var candidates []*mob
 	if idx != nil && int(mobHoglin) < len(idx.kindBuckets) {
 		candidates = idx.kindBuckets[mobHoglin]
 	} else {
+		candidates = fallbackBuf[:0]
 		for _, candidate := range s.mobs {
 			if candidate != nil && candidate.Kind == mobHoglin {
 				candidates = append(candidates, candidate)
@@ -243,7 +247,11 @@ func (s *Server) tickPiglinHunt(w *world.World, m *mob, stats mobStats,
 			mobIgnoresPlayer(m, target.player) {
 			continue
 		}
-		if math.Hypot(target.x-m.X, target.z-m.Z) < preyDistance {
+		dx, dz := target.x-m.X, target.z-m.Z
+		if math.Abs(dx) >= preyDistance || math.Abs(dz) >= preyDistance {
+			continue
+		}
+		if math.Hypot(dx, dz) < preyDistance {
 			return false, false
 		}
 	}
@@ -286,26 +294,33 @@ func (s *Server) nearestPiglinRepellent(w *world.World, m *mob) (float64, float6
 	flags := getAIStateFlags()
 	flagsLen := len(flags)
 	cx, cy, cz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
-	bestSq := 8.0*8.0 + 1
+	bestSq := 65
 	bestX, bestZ := 0.0, 0.0
 	found := false
+	var column [5]uint16
 	for dx := -8; dx <= 8; dx++ {
+		dxSq := dx * dx
+		if dxSq >= bestSq {
+			continue
+		}
+		bx := cx + dx
 		for dz := -8; dz <= 8; dz++ {
-			if dx*dx+dz*dz > 64 {
+			dSq := dxSq + dz*dz
+			if dSq > 64 || dSq >= bestSq {
 				continue
 			}
-			for dy := -2; dy <= 2; dy++ {
-				state := w.BlockAtNoLoad(cx+dx, cy+dy, cz+dz)
+			bz := cz + dz
+			n := w.LoadedColumn(bx, cy-2, cy+2, bz, column[:])
+			for i := 0; i < n; i++ {
+				state := column[i]
 				if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagPiglinRepellent == 0 {
 					continue
 				}
-				dSq := float64(dx*dx + dz*dz)
-				if dSq < bestSq {
-					bestSq = dSq
-					bestX = float64(cx+dx) + 0.5
-					bestZ = float64(cz+dz) + 0.5
-					found = true
-				}
+				bestSq = dSq
+				bestX = float64(bx) + 0.5
+				bestZ = float64(bz) + 0.5
+				found = true
+				break
 			}
 		}
 	}

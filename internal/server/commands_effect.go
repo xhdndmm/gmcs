@@ -15,15 +15,15 @@ import (
 // @a/@p/@r/@s/@e 目标选择器；玩家与生物目标均可施加/清除状态效果。
 func (s *Server) handleEffectCommand(player *session, source commandSource, argument string) {
 	var fieldBuf [8]string
-	fields := r1202FieldsASCII(argument, fieldBuf[:])
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) < 2 || len(fields) > 6 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] [隐藏粒子] | /effect clear <目标> [效果]"))
 		return
 	}
 	action := fields[0]
-	isClear := r1005EqualFoldASCII(action, "clear")
-	isGive := !isClear && r1005EqualFoldASCII(action, "give")
-	targets, err := s.resolveCommandEntitiesFrom(player, source, toLowerASCIIFast(fields[1]))
+	isClear := r1810EqualFoldASCII(action, "clear")
+	isGive := !isClear && r1810EqualFoldASCII(action, "give")
+	targets, err := s.resolveCommandEntitiesFrom(player, source, r1810ToLowerASCII(fields[1]))
 	if err != nil {
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
@@ -41,7 +41,7 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 		player.tryWrite(protocol.EncodeSystemChat("用法：/effect give <目标> <效果> [秒] [等级] | /effect clear <目标> [效果]"))
 		return
 	}
-	effectArg := toLowerASCIIFast(fields[2])
+	effectArg := r1810ToLowerASCII(fields[2])
 	effectName := qualifyEntityName(effectArg)
 	effectID, ok := registry.MobEffectIDs[effectName]
 	if !ok {
@@ -53,7 +53,7 @@ func (s *Server) handleEffectCommand(player *session, source commandSource, argu
 		seconds := int64(30)
 		infinite := false
 		if len(fields) >= 4 {
-			if r1005EqualFoldASCII(fields[3], "infinite") {
+			if r1810EqualFoldASCII(fields[3], "infinite") {
 				infinite = true
 				seconds = -1
 			} else {

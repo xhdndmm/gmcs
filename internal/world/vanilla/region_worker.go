@@ -36,6 +36,17 @@ var regionBatchTaskPool = sync.Pool{
 	},
 }
 
+type r1701WaveScratch struct {
+	ints   []int
+	coords []chunkCoord
+}
+
+var r1701WaveScratchPool = sync.Pool{
+	New: func() any {
+		return &r1701WaveScratch{}
+	},
+}
+
 // regionWorkerPool 是跨区块复用的有界区块生成工作池：
 //   - 每个常驻工作协程持有一份温热的 Router 会话（复用 Evaluator/Aquifer/BiomeSource 缓冲），
 //     消除原先每个区块 3 次临时起停 goroutine 池与反复 NewSession/ReleaseSession 的开销；
@@ -324,9 +335,22 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 		minWave := 3*minFeatX + minFeatZ
 		maxWave := 3*maxFeatX + maxFeatZ
 		numWaves := maxWave - minWave + 1
-		waveBuf := make([]int, numWaves*2+1)
-		counts := waveBuf[:numWaves]
-		offsets := waveBuf[numWaves:]
+		waveBufPtr := r1701WaveScratchPool.Get().(*r1701WaveScratch)
+		needInts := numWaves*2 + 1
+		if cap(waveBufPtr.ints) < needInts {
+			waveBufPtr.ints = make([]int, needInts)
+		} else {
+			waveBufPtr.ints = waveBufPtr.ints[:needInts]
+			clear(waveBufPtr.ints)
+		}
+		if cap(waveBufPtr.coords) < totalFeat {
+			waveBufPtr.coords = make([]chunkCoord, totalFeat)
+		} else {
+			waveBufPtr.coords = waveBufPtr.coords[:totalFeat]
+		}
+		counts := waveBufPtr.ints[:numWaves]
+		offsets := waveBufPtr.ints[numWaves:]
+		ordered := waveBufPtr.coords
 		for x := minFeatX; x <= maxFeatX; x++ {
 			base := 3*x - minWave
 			for z := minFeatZ; z <= maxFeatZ; z++ {
@@ -336,7 +360,6 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 		for i, c := range counts {
 			offsets[i+1] = offsets[i] + c
 		}
-		ordered := make([]chunkCoord, totalFeat)
 		copy(counts, offsets[:numWaves])
 		for x := minFeatX; x <= maxFeatX; x++ {
 			base := 3*x - minWave
@@ -360,6 +383,7 @@ func (r *Router) GenerateRegion(minChunkX, minChunkZ, width, height int, withStr
 				_ = session.ensureCausalNetherFeatureResult(key.x, key.z, nil)
 			})
 		}
+		r1701WaveScratchPool.Put(waveBufPtr)
 	}
 
 	// 阶段 4：并行组装所有目标区块（命中缓存 + 结构 + 流体后处理）。

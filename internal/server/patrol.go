@@ -124,8 +124,9 @@ func (s *Server) tickPatrols(players []*session) {
 	gameWorld := s.worldFor(dim)
 	for i := 0; i < count; i++ {
 		angle := 2 * math.Pi * float64(i) / float64(count)
-		mx := x + math.Cos(angle)*patrolGroupRadius
-		mz := z + math.Sin(angle)*patrolGroupRadius
+		sin, cos := math.Sincos(angle)
+		mx := x + cos*patrolGroupRadius
+		mz := z + sin*patrolGroupRadius
 		my := y
 		if gameWorld != nil {
 			if ground, groundOK := gameWorld.GroundYLoaded(int(math.Floor(mx)), int(math.Floor(mz))); groundOK {
@@ -136,24 +137,25 @@ func (s *Server) tickPatrols(players []*session) {
 		// 单独加锁设置时被同一帧的玩家击杀抢先。原版队长没有专用元数据
 		// （Raider 索引 16 是 DATA_IS_CELEBRATING），由头部 ominous banner
 		// 装备标识客户端的队长渲染。
-		isCaptain := i == 0
-		configure := func(m *mob) {
-			m.PatrolMember = true
-			if isCaptain {
-				m.RaidCaptain = true
-				if banner, ok := ominousBannerStack(); ok {
-					m.Equipment[protocol.EquipmentHead] = banner
-				}
+		if i == 0 {
+			m := s.addMobSpawnConfigured(dim, mobPillager, mx, my, mz, 0, false, r2006ConfigurePatrolCaptain)
+			if m == nil {
+				continue
 			}
+			if patrol.ID == 0 {
+				patrol.ID = m.ID
+			}
+			patrol.MobIDs[m.ID] = struct{}{}
+		} else {
+			m := s.addMobSpawnConfigured(dim, mobPillager, mx, my, mz, 0, false, r2006ConfigurePatrolMember)
+			if m == nil {
+				continue
+			}
+			if patrol.ID == 0 {
+				patrol.ID = m.ID
+			}
+			patrol.MobIDs[m.ID] = struct{}{}
 		}
-		m := s.addMobSpawnConfigured(dim, mobPillager, mx, my, mz, 0, false, configure)
-		if m == nil {
-			continue
-		}
-		if patrol.ID == 0 {
-			patrol.ID = m.ID
-		}
-		patrol.MobIDs[m.ID] = struct{}{}
 	}
 	if len(patrol.MobIDs) == 0 {
 		return
@@ -192,12 +194,14 @@ func (s *Server) patrolSpawnPosition(dim world.Dimension, px, pz float64) (float
 	}
 	mushroomID := mushroomFieldsBiomeID()
 	var col [2]uint16
+	const angleStep = 2 * math.Pi / 1000000
 	for attempt := 0; attempt < patrolGroundAttempts; attempt++ {
-		angle := 2 * math.Pi * float64(s.nextRandom()%1000000) / 1000000
+		angle := float64(s.nextRandom()%1000000) * angleStep
 		distance := patrolMinDistance +
 			float64(s.nextRandom()%uint64(patrolMaxDistance-patrolMinDistance+1))
-		x := px + math.Cos(angle)*distance
-		z := pz + math.Sin(angle)*distance
+		sin, cos := math.Sincos(angle)
+		x := px + cos*distance
+		z := pz + sin*distance
 		if !s.insideBorder(x, z) {
 			continue
 		}
@@ -264,19 +268,50 @@ func (s *Server) isNearVillagePOI(dim world.Dimension, x, z, radius float64) boo
 	limitSq := radius * radius
 	s.entityMu.Lock()
 	defer s.entityMu.Unlock()
+	if idx := s.ensureMobQueryIndexLocked(); idx != nil {
+		for _, m := range idx.kindBuckets[mobVillager] {
+			if !s.mobQueryStillPresentLocked(m) || m.Dead || m.Dim != dim || !m.HasJobSite {
+				continue
+			}
+			dx := m.X - x
+			dxSq := dx * dx
+			if dxSq > limitSq {
+				continue
+			}
+			dz := m.Z - z
+			if dxSq+dz*dz <= limitSq {
+				return true
+			}
+		}
+		return false
+	}
 	for _, m := range s.mobs {
-		if m == nil || m.Dead || m.Kind != mobVillager || m.Dim != dim {
+		if m == nil || m.Dead || m.Kind != mobVillager || m.Dim != dim || !m.HasJobSite {
 			continue
 		}
-		if !m.HasJobSite {
+		dx := m.X - x
+		dxSq := dx * dx
+		if dxSq > limitSq {
 			continue
 		}
-		dx, dz := m.X-x, m.Z-z
-		if dx*dx+dz*dz <= limitSq {
+		dz := m.Z - z
+		if dxSq+dz*dz <= limitSq {
 			return true
 		}
 	}
 	return false
+}
+
+func r2006ConfigurePatrolCaptain(m *mob) {
+	m.PatrolMember = true
+	m.RaidCaptain = true
+	if banner, ok := ominousBannerStack(); ok {
+		m.Equipment[protocol.EquipmentHead] = banner
+	}
+}
+
+func r2006ConfigurePatrolMember(m *mob) {
+	m.PatrolMember = true
 }
 
 // prunePatrols 移除成员已全部死亡或从实体表移除的巡逻队。

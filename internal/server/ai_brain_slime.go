@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 	"sync"
 
@@ -75,6 +76,8 @@ func slimeIdleTick(ctx *aiContext)  { slimeCoreTick(ctx, false) }
 
 func slimeFightCanUse(ctx *aiContext) bool {
 	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator) &&
+		isFiniteFloat64(ctx.senses.nearestDistance) && isFiniteFloat64(ctx.stats.followRange) &&
 		ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
@@ -90,13 +93,27 @@ func slimeSizeOf(m *mob) int {
 
 func slimeAttackDamage(m *mob) float32 {
 	size := slimeSizeOf(m)
+	if m == nil {
+		return float32(size)
+	}
 	if m.Kind == mobMagmaCube {
 		return float32(2 + size)
 	}
 	return float32(size)
 }
 
+var r1905SlimeSpeedScale = [5]float64{
+	0,
+	0.8 + 0.2*1,
+	0.8 + 0.2*2,
+	0.8 + 0.2*3,
+	0.8 + 0.2*4,
+}
+
 func slimeCoreTick(ctx *aiContext, hasTarget bool) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if m.PandaHopVelocity != 0 {
 		wasAirborne := m.PandaHopVelocity > 0
@@ -108,13 +125,15 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		return
 	}
 	nearest := ctx.senses.nearest
+	targetActive := hasTarget && nearest != nil
 	clear := false
+	mx, my, mz := m.X, m.Y, m.Z
 	var px, py, pz float64
-	if hasTarget && nearest != nil {
+	if targetActive {
 		px, py, pz, _, _ = nearest.playerPosition()
 		inAttack := ctx.senses.nearestDistance <= mobAttackRange &&
-			math.Abs(py-m.Y) < mobAttackVerticalRange
-		clear = inAttack && attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+			math.Abs(py-my) < mobAttackVerticalRange
+		clear = inAttack && attackPathClear(ctx.w, mx, my+mobEyeHeight, mz, px, py+mobEyeHeight, pz)
 		if clear && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 			m.AttackCooldown = mobAttackWindupTicks
 		}
@@ -123,7 +142,7 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 			ctx.q.attacks = append(ctx.q.attacks, pendingAttack{
 				mobID: m.ID, dim: m.Dim, player: nearest, damage: slimeAttackDamage(m),
-				name: ctx.stats.name, kind: m.Kind, x: m.X, y: m.Y, z: m.Z, source: m,
+				name: ctx.stats.name, kind: m.Kind, x: mx, y: my, z: mz, source: m,
 			})
 		}
 	} else {
@@ -136,12 +155,12 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 		size := slimeSizeOf(m)
 		m.SlimeJumpTicks = 10 + ctx.nextInt(20*size+10)
 		angle := float64(ctx.random()%6283185) / 1000000
-		if hasTarget && nearest != nil {
-			angle = math.Atan2(px-m.X, pz-m.Z) // 注意 game yaw 轴：dx=sin, dz=cos
+		if targetActive {
+			angle = math.Atan2(px-mx, pz-mz) // 注意 game yaw 轴：dx=sin, dz=cos
 		}
 		dirX, dirZ := math.Sincos(angle)
-		speed := ctx.stats.walkSpeed * (0.8 + 0.2*float64(size))
-		moved = ctx.s.moveMobToward(ctx.w, m, m.X+dirX*2, m.Z+dirZ*2, speed)
+		speed := ctx.stats.walkSpeed * r1905SlimeSpeedScale[size]
+		moved = ctx.s.moveMobToward(ctx.w, m, mx+dirX*2, mz+dirZ*2, speed)
 		// 即使水平被挡住也起跳（原版跳跃动画仍发生）。
 		m.PandaHopGroundY = m.Y
 		m.PandaHopVelocity = mobJumpVelocity
@@ -166,6 +185,9 @@ func slimeCoreTick(ctx *aiContext, hasTarget bool) {
 }
 
 func (s *Server) queueSlimeJumpParticles(ctx *aiContext) {
+	if s == nil || ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	initSlimeAssetCache()
 	particleID, ok := slimeJumpParticleID, slimeJumpParticleOK

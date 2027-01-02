@@ -503,14 +503,18 @@ func (c Config) Validate() error {
 	if c.ConnectionRateLimit.MaxPreAuthPerIP < 0 {
 		return errors.New("max pre-auth connections per IP must not be negative")
 	}
-	for name, val := range map[string]float64{
-		"handshake_burst":   c.ConnectionRateLimit.HandshakeBurst,
-		"handshake_per_sec": c.ConnectionRateLimit.HandshakePerSec,
-		"login_burst":       c.ConnectionRateLimit.LoginBurst,
-		"login_per_sec":     c.ConnectionRateLimit.LoginPerSec,
-	} {
-		if math.IsNaN(val) || math.IsInf(val, 0) {
-			return fmt.Errorf("connection_rate_limit.%s must be finite", name)
+	rateChecks := [4]struct {
+		name string
+		val  float64
+	}{
+		{"handshake_burst", c.ConnectionRateLimit.HandshakeBurst},
+		{"handshake_per_sec", c.ConnectionRateLimit.HandshakePerSec},
+		{"login_burst", c.ConnectionRateLimit.LoginBurst},
+		{"login_per_sec", c.ConnectionRateLimit.LoginPerSec},
+	}
+	for _, rc := range rateChecks {
+		if math.IsNaN(rc.val) || math.IsInf(rc.val, 0) {
+			return fmt.Errorf("connection_rate_limit.%s must be finite", rc.name)
 		}
 	}
 	if c.WebAdminEnabled {

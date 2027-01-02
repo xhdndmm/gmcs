@@ -130,7 +130,9 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	// 注意：原版传入 setDecorationSeed 的是 SectionPos.origin() 的方块坐标
 	// （区块最小方块 x/z，即 chunkX*16/chunkZ*16），不是区块坐标。只有
 	// 区块 (0,0) 两者相同，其它区块会直接得到不同的 decoration seed。
-	present := r.collectFeatureBiomes(chunk, biomes)
+	present := r2103AcquirePresentMap()
+	defer r2103ReleasePresentMap(present)
+	r.r2103CollectFeatureBiomesInto(present, chunk, biomes)
 	random := newFeatureWorldgenRandom()
 	decorationSeed := random.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
 	world := r.newFeatureWorld(chunk)
@@ -145,7 +147,8 @@ func (r *Router) applyFeaturesWithPrior(chunk *GeneratedChunk, biomes *BiomeSour
 	if r.structuresEnabled {
 		structsByStep = r.collectChunkStructuresByStep(chunk, biomes)
 		if len(structsByStep) > 0 {
-			structureRandoms = make(map[string]*legacyRandom)
+			structureRandoms = r2103AcquireStructRandoms()
+			defer r2103ReleaseStructRandoms(structureRandoms)
 		}
 	}
 	var indicesBuf [64]int
@@ -218,8 +221,25 @@ func (f *featureRegistry) clearBiomeSetCache() {
 	f.biomeSetMu.Unlock()
 }
 
-func (r *Router) collectFeatureBiomes(chunk *GeneratedChunk, biomes *BiomeSource) map[string]struct{} {
-	present := make(map[string]struct{}, 32)
+var r2103PresentMapPool = sync.Pool{
+	New: func() any {
+		return make(map[string]struct{}, 32)
+	},
+}
+
+func r2103AcquirePresentMap() map[string]struct{} {
+	return r2103PresentMapPool.Get().(map[string]struct{})
+}
+
+func r2103ReleasePresentMap(m map[string]struct{}) {
+	if m == nil || len(m) > 256 {
+		return
+	}
+	clear(m)
+	r2103PresentMapPool.Put(m)
+}
+
+func (r *Router) r2103CollectFeatureBiomesInto(present map[string]struct{}, chunk *GeneratedChunk, biomes *BiomeSource) {
 	for chunkX := chunk.ChunkX - 1; chunkX <= chunk.ChunkX+1; chunkX++ {
 		for chunkZ := chunk.ChunkZ - 1; chunkZ <= chunk.ChunkZ+1; chunkZ++ {
 			for biome := range r.chunkBiomeSet(chunkX, chunkZ, chunk.MinY, chunk.Height, biomes) {
@@ -227,6 +247,11 @@ func (r *Router) collectFeatureBiomes(chunk *GeneratedChunk, biomes *BiomeSource
 			}
 		}
 	}
+}
+
+func (r *Router) collectFeatureBiomes(chunk *GeneratedChunk, biomes *BiomeSource) map[string]struct{} {
+	present := make(map[string]struct{}, 32)
+	r.r2103CollectFeatureBiomesInto(present, chunk, biomes)
 	return present
 }
 
@@ -254,12 +279,17 @@ func (r *Router) chunkBiomeSet(chunkX, chunkZ, minY, height int, biomes *BiomeSo
 	lastQuartY := (minY + height - 1) >> 2
 	// 外层遍历 (quartX, quartZ)、内层遍历 quartY：同一列复用 2D 气候缓存与
 	// R-树 lastLeaf 提示，避免重复求值 2D 气候噪声。
+	var lastBiome string
 	for quartX := 0; quartX < 4; quartX++ {
 		qx := chunkX*4 + quartX
 		for quartZ := 0; quartZ < 4; quartZ++ {
 			qz := chunkZ*4 + quartZ
 			for quartY := firstQuartY; quartY <= lastQuartY; quartY++ {
-				set[biomes.BiomeAt(qx, quartY, qz)] = struct{}{}
+				b := biomes.BiomeAt(qx, quartY, qz)
+				if b != lastBiome {
+					lastBiome = b
+					set[b] = struct{}{}
+				}
 			}
 		}
 	}
@@ -1451,6 +1481,9 @@ func (r *Router) placeFossilInWorld(chunk *GeneratedChunk, world *featureWorld, 
 	if err != nil {
 		return
 	}
+	if len(configuration.fossilStructures) == 0 {
+		return
+	}
 	rotation := templateRotation(random.nextIntBounded(4))
 	index := random.nextIntBounded(len(configuration.fossilStructures))
 	template, err := data.ParsedTemplate(configuration.fossilStructures[index])
@@ -1889,8 +1922,20 @@ func (r *Router) placeDiskInWorld(chunk *GeneratedChunk, world *featureWorld, ra
 		world = r.newFeatureWorld(chunk)
 	}
 	radius := configuration.radius.sample(random)
-	top := y + configuration.halfHeight
-	bottom := y - configuration.halfHeight - 1
+	if radius < 0 {
+		return
+	}
+	if radius > 32 {
+		radius = 32
+	}
+	halfHeight := configuration.halfHeight
+	if halfHeight < 0 {
+		halfHeight = 0
+	} else if halfHeight > 32 {
+		halfHeight = 32
+	}
+	top := y + halfHeight
+	bottom := y - halfHeight - 1
 	for dx := -radius; dx <= radius; dx++ {
 		for dz := -radius; dz <= radius; dz++ {
 			if dx*dx+dz*dz > radius*radius {
@@ -1959,13 +2004,23 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 	}
 	radiusX := configuration.radius.sample(random) + 1
 	radiusZ := configuration.radius.sample(random) + 1
+	if radiusX <= 0 || radiusZ <= 0 {
+		return
+	}
+	if radiusX > 32 {
+		radiusX = 32
+	}
+	if radiusZ > 32 {
+		radiusZ = 32
+	}
 	// CaveSurface 的 direction：floor=DOWN、ceiling=UP（原版 fei）。
 	direction := -1
 	if configuration.surface == "ceiling" {
 		direction = 1
 	}
 	surfaceList := make([]featurePosition, 0, (2*radiusX+1)*(2*radiusZ+1))
-	surfaceSet := make(map[[3]int]struct{}, (2*radiusX+1)*(2*radiusZ+1))
+	surfaceSet := r2103PosSetPool.Get().(map[[3]int]struct{})
+	defer r2103ReleasePosSet(surfaceSet)
 	for dx := -radiusX; dx <= radiusX; dx++ {
 		edgeX := dx == -radiusX || dx == radiusX
 		for dz := -radiusZ; dz <= radiusZ; dz++ {
@@ -2047,6 +2102,20 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 	}
 }
 
+var r2103PosSetPool = sync.Pool{
+	New: func() any {
+		return make(map[[3]int]struct{}, 128)
+	},
+}
+
+func r2103ReleasePosSet(m map[[3]int]struct{}) {
+	if m == nil || len(m) > 4096 {
+		return
+	}
+	clear(m)
+	r2103PosSetPool.Put(m)
+}
+
 // placeVegetationGround 复刻 VegetationPatchFeature.placeGround：
 //
 //	for (i = 0; i < depth; i++) {
@@ -2059,13 +2128,14 @@ func (r *Router) placeVegetationPatch(chunk *GeneratedChunk, world *featureWorld
 //	}
 //	return true;
 func (r *Router) placeVegetationGround(world *featureWorld, configuration vegetationPatchConfiguration, random *legacyRandom, cursor featurePosition, depth, direction int) bool {
+	tag := strings.TrimPrefix(configuration.replaceable, "#")
 	for i := 0; i < depth; i++ {
 		ground := configuration.ground.sample(random)
 		existing := world.BlockAt(cursor.x, cursor.y, cursor.z)
 		if ground.Name == existing.Name {
 			continue
 		}
-		if !r.vegetationReplaceable(configuration.replaceable, existing) {
+		if !r.vegetationReplaceable(tag, existing) {
 			return i != 0
 		}
 		world.SetBlock(cursor.x, cursor.y, cursor.z, ground)

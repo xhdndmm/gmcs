@@ -206,8 +206,17 @@ func (s *path3DScratch) reset(maxNodes int) {
 			s.gen = 1
 		}
 	}
-	s.nodes = s.nodes[:0]
-	s.heap = s.heap[:0]
+	if cap(s.nodes) < maxNodes {
+		s.nodes = make([]path3DNode, 0, maxNodes)
+	} else {
+		s.nodes = s.nodes[:0]
+	}
+	heapCap := maxNodes * 2
+	if cap(s.heap) < heapCap {
+		s.heap = make(path3DHeap, 0, heapCap)
+	} else {
+		s.heap = s.heap[:0]
+	}
 }
 
 func (s *path3DScratch) growBuckets() {

@@ -156,6 +156,10 @@ func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bo
 	pos := [3]int{x, y, z}
 	switch {
 	case name == leverName:
+		if next, ok := r1408LeverPowered(state); ok {
+			s.r1408SetRedstoneState(w, x, y, z, next)
+			return true
+		}
 		next := cloneProps(props)
 		if next["powered"] == "true" {
 			next["powered"] = "false"
@@ -170,6 +174,10 @@ func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bo
 		if props["locked"] == "true" {
 			return true
 		}
+		if next, ok := r1408RepeaterNextDelay(state); ok {
+			s.r1408SetRedstoneState(w, x, y, z, next)
+			return true
+		}
 		// 右键循环调整延迟（1 → 2 → 3 → 4 → 1），与原版一致。
 		delay, err := strconv.Atoi(props["delay"])
 		if err != nil || delay < 1 || delay > 4 {
@@ -181,6 +189,12 @@ func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bo
 		return true
 	case name == comparatorName:
 		// 右键切换 compare/subtract 模式并立即刷新输出（原版 refreshOutputState）。
+		if next, ok := r1408ComparatorToggleMode(state); ok {
+			if s.r1408SetRedstoneState(w, x, y, z, next) {
+				s.refreshComparatorOutput(w, pos)
+			}
+			return true
+		}
 		next := cloneProps(props)
 		if next["mode"] == "subtract" {
 			next["mode"] = "compare"
@@ -195,9 +209,15 @@ func (s *Server) handleRedstoneUse(w *world.World, x, y, z int, state uint16) bo
 		if props["powered"] == "true" {
 			return true // 已按下：忽略重复点击
 		}
-		next := cloneProps(props)
-		next["powered"] = "true"
-		if !s.setRedstoneBlock(w, x, y, z, name, next) {
+		var placed bool
+		if next, ok := r1408ButtonTogglePowered(state); ok {
+			placed = s.r1408SetRedstoneState(w, x, y, z, next)
+		} else {
+			next := cloneProps(props)
+			next["powered"] = "true"
+			placed = s.setRedstoneBlock(w, x, y, z, name, next)
+		}
+		if !placed {
 			return true
 		}
 		ticks := buttonWoodTicks
@@ -226,6 +246,10 @@ func (s *Server) setRedstoneBlock(w *world.World, x, y, z int, name string, prop
 	if !ok {
 		return false
 	}
+	return s.r1408SetRedstoneState(w, x, y, z, state)
+}
+
+func (s *Server) r1408SetRedstoneState(w *world.World, x, y, z int, state uint16) bool {
 	oldState := w.BlockAtNoLoad(x, y, z)
 	if !w.SetBlockLoaded(x, y, z, state) {
 		return false
@@ -234,6 +258,220 @@ func (s *Server) setRedstoneBlock(w *world.World, x, y, z int, name string, prop
 	s.broadcastBlockUpdate(w.Dimension(), x, y, z, int32(state))
 	s.updateRedstoneAround(w.Dimension(), x, y, z)
 	return true
+}
+
+// r1408StateTable 保存单个方块类型在连续状态 ID 区间上的 O(1) 状态转移表。
+type r1408StateTable struct {
+	base  uint16
+	valid bool
+	next  []uint16
+}
+
+func (t *r1408StateTable) lookup(state uint16) (uint16, bool) {
+	if !t.valid || state < t.base {
+		return 0, false
+	}
+	idx := int(state - t.base)
+	if idx >= len(t.next) {
+		return 0, false
+	}
+	next := t.next[idx]
+	if next == 0 {
+		return 0, false
+	}
+	return next, true
+}
+
+func r1408BuildToggleTable(name, prop, valA, valB string) r1408StateTable {
+	r := computeBlockStateRange(name)
+	if !r.valid {
+		return r1408StateTable{}
+	}
+	next := make([]uint16, int(r.max-r.min)+1)
+	for st := r.min; ; st++ {
+		stName, props, ok := registry.StateProps(st)
+		if ok && stName == name {
+			cur := props[prop]
+			var want string
+			switch cur {
+			case valA:
+				want = valB
+			case valB:
+				want = valA
+			}
+			if want != "" {
+				cloned := cloneProps(props)
+				cloned[prop] = want
+				if target, ok := registry.BlockStateWithProps(name, cloned); ok && target != 0 {
+					next[int(st-r.min)] = target
+				}
+			}
+		}
+		if st == r.max {
+			break
+		}
+	}
+	return r1408StateTable{base: r.min, valid: true, next: next}
+}
+
+func r1408BuildRepeaterDelayCycleTable() r1408StateTable {
+	r := computeBlockStateRange(repeaterName)
+	if !r.valid {
+		return r1408StateTable{}
+	}
+	next := make([]uint16, int(r.max-r.min)+1)
+	for st := r.min; ; st++ {
+		stName, props, ok := registry.StateProps(st)
+		if ok && stName == repeaterName {
+			delay, err := strconv.Atoi(props["delay"])
+			if err != nil || delay < 1 || delay > 4 {
+				delay = 1
+			}
+			cloned := cloneProps(props)
+			cloned["delay"] = strconv.Itoa(delay%4 + 1)
+			if target, ok := registry.BlockStateWithProps(repeaterName, cloned); ok && target != 0 {
+				next[int(st-r.min)] = target
+			}
+		}
+		if st == r.max {
+			break
+		}
+	}
+	return r1408StateTable{base: r.min, valid: true, next: next}
+}
+
+var (
+	r1408RedstoneTablesOnce sync.Once
+
+	r1408LampLitTab         r1408StateTable
+	r1408TorchLitTab        r1408StateTable
+	r1408WallTorchLitTab    r1408StateTable
+	r1408LeverPoweredTab    r1408StateTable
+	r1408RepeaterPoweredTab r1408StateTable
+	r1408RepeaterLockedTab  r1408StateTable
+	r1408RepeaterDelayTab   r1408StateTable
+	r1408ComparatorPowerTab r1408StateTable
+	r1408ComparatorModeTab  r1408StateTable
+	r1408ObserverPoweredTab r1408StateTable
+	r1408DetectorRailPowTab r1408StateTable
+	r1408ButtonPoweredByID  map[uint16]uint16
+)
+
+func r1408InitRedstoneTables() {
+	r1408RedstoneTablesOnce.Do(func() {
+		r1408LampLitTab = r1408BuildToggleTable(lampName, "lit", "false", "true")
+		r1408TorchLitTab = r1408BuildToggleTable(redstoneTorchName, "lit", "false", "true")
+		r1408WallTorchLitTab = r1408BuildToggleTable(redstoneWallTorchName, "lit", "false", "true")
+		r1408LeverPoweredTab = r1408BuildToggleTable("minecraft:lever", "powered", "false", "true")
+		r1408RepeaterPoweredTab = r1408BuildToggleTable(repeaterName, "powered", "false", "true")
+		r1408RepeaterLockedTab = r1408BuildToggleTable(repeaterName, "locked", "false", "true")
+		r1408RepeaterDelayTab = r1408BuildRepeaterDelayCycleTable()
+		r1408ComparatorPowerTab = r1408BuildToggleTable(comparatorName, "powered", "false", "true")
+		r1408ComparatorModeTab = r1408BuildToggleTable(comparatorName, "mode", "compare", "subtract")
+		r1408ObserverPoweredTab = r1408BuildToggleTable(observerName, "powered", "false", "true")
+		r1408DetectorRailPowTab = r1408BuildToggleTable(detectorRailName, "powered", "false", "true")
+
+		buttonNames := [...]string{
+			stoneButtonName,
+			oakButtonName,
+			"minecraft:spruce_button",
+			"minecraft:birch_button",
+			"minecraft:jungle_button",
+			"minecraft:acacia_button",
+			"minecraft:dark_oak_button",
+			"minecraft:mangrove_button",
+			"minecraft:cherry_button",
+			"minecraft:pale_oak_button",
+			"minecraft:bamboo_button",
+			"minecraft:crimson_button",
+			"minecraft:warped_button",
+			"minecraft:polished_blackstone_button",
+		}
+		m := make(map[uint16]uint16, len(buttonNames)*24)
+		for _, bn := range buttonNames {
+			r := computeBlockStateRange(bn)
+			if !r.valid {
+				continue
+			}
+			for st := r.min; ; st++ {
+				stName, props, ok := registry.StateProps(st)
+				if ok && stName == bn {
+					cloned := cloneProps(props)
+					if props["powered"] == "true" {
+						cloned["powered"] = "false"
+					} else {
+						cloned["powered"] = "true"
+					}
+					if target, ok := registry.BlockStateWithProps(bn, cloned); ok && target != 0 {
+						m[st] = target
+					}
+				}
+				if st == r.max {
+					break
+				}
+			}
+		}
+		r1408ButtonPoweredByID = m
+	})
+}
+
+func r1408LeverPowered(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408LeverPoweredTab.lookup(state)
+}
+
+func r1408RepeaterNextDelay(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408RepeaterDelayTab.lookup(state)
+}
+
+func r1408RepeaterTogglePowered(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408RepeaterPoweredTab.lookup(state)
+}
+
+func r1408RepeaterToggleLocked(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408RepeaterLockedTab.lookup(state)
+}
+
+func r1408ComparatorToggleMode(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408ComparatorModeTab.lookup(state)
+}
+
+func r1408ComparatorTogglePowered(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408ComparatorPowerTab.lookup(state)
+}
+
+func r1408ObserverTogglePowered(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408ObserverPoweredTab.lookup(state)
+}
+
+func r1408DetectorRailTogglePowered(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408DetectorRailPowTab.lookup(state)
+}
+
+func r1408LampToggleLit(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	return r1408LampLitTab.lookup(state)
+}
+
+func r1408TorchToggleLit(name string, state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	if name == redstoneWallTorchName {
+		return r1408WallTorchLitTab.lookup(state)
+	}
+	return r1408TorchLitTab.lookup(state)
+}
+
+func r1408ButtonTogglePowered(state uint16) (uint16, bool) {
+	r1408InitRedstoneTables()
+	next, ok := r1408ButtonPoweredByID[state]
+	return next, ok && next != 0
 }
 
 // scheduleRedstoneTick 为位置安排一次计划刻；该位置已有计划刻时忽略
@@ -387,9 +625,13 @@ func (s *Server) deleteRedstoneTickLocked(key scheduledTickKey) {
 	}
 }
 
+const maxRedstoneTickDelay = 20 * 60 * 60 * 24 // 1 real day in ticks; prevents int64 due overflow
+
 func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, ticks, priority int) {
 	if ticks < 1 {
 		ticks = 1
+	} else if ticks > maxRedstoneTickDelay {
+		ticks = maxRedstoneTickDelay
 	}
 	key := scheduledTickKey{
 		containerKey: containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]},
@@ -406,6 +648,8 @@ func (s *Server) scheduleRedstoneTickPriority(dim world.Dimension, pos [3]int, t
 func (s *Server) refreshRedstoneTick(dim world.Dimension, pos [3]int, ticks int) {
 	if ticks < 1 {
 		ticks = 1
+	} else if ticks > maxRedstoneTickDelay {
+		ticks = maxRedstoneTickDelay
 	}
 	priority := s.redstoneBlockPriority(dim, pos)
 	key := scheduledTickKey{
@@ -660,6 +904,10 @@ func (s *Server) tickDetectorRail(w *world.World, dim world.Dimension, pos [3]in
 	if !ok || name != detectorRailName || props["powered"] != "true" {
 		return
 	}
+	if next, ok := r1408DetectorRailTogglePowered(state); ok {
+		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		return
+	}
 	next := cloneProps(props)
 	next["powered"] = "false"
 	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], name, next)
@@ -669,6 +917,10 @@ func (s *Server) tickDetectorRail(w *world.World, dim world.Dimension, pos [3]in
 func (s *Server) tickButton(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
 	name, props, ok := registry.StateProps(state)
 	if !ok || !isButtonName(name) || props["powered"] != "true" {
+		return
+	}
+	if next, ok := r1408ButtonTogglePowered(state); ok {
+		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
 		return
 	}
 	next := cloneProps(props)
@@ -795,8 +1047,183 @@ func (s *Server) updateRedstoneAroundOnce(w *world.World, dim world.Dimension, x
 
 // redstonePropagationOrigin 返回原版组件在状态变化时额外通知的单个方块位置
 // （见 updateRedstoneAround 的注释），避免为常见的单元素切片做堆分配。
+const (
+	r2010DirNone uint8 = iota
+	r2010DirEast
+	r2010DirWest
+	r2010DirUp
+	r2010DirDown
+	r2010DirSouth
+	r2010DirNorth
+)
+
+var (
+	r2010PropTablesOnce  sync.Once
+	r2010PropOriginDir   []uint8
+	r2010WireConnectMask []uint8
+	r2010LampLitFlags    []uint8
+	r2010FaceSturdyMask  []uint8
+	r2010DirOffsets      = [7][3]int{
+		r2010DirNone:  {0, 0, 0},
+		r2010DirEast:  {1, 0, 0},
+		r2010DirWest:  {-1, 0, 0},
+		r2010DirUp:    {0, 1, 0},
+		r2010DirDown:  {0, -1, 0},
+		r2010DirSouth: {0, 0, 1},
+		r2010DirNorth: {0, 0, -1},
+	}
+)
+
+func r2010DirCode(dir string) uint8 {
+	switch dir {
+	case "east":
+		return r2010DirEast
+	case "west":
+		return r2010DirWest
+	case "up":
+		return r2010DirUp
+	case "down":
+		return r2010DirDown
+	case "south":
+		return r2010DirSouth
+	case "north":
+		return r2010DirNorth
+	default:
+		return r2010DirNone
+	}
+}
+
+func r2010WireDirBit(dir string) uint8 {
+	switch dir {
+	case "north":
+		return 1 << 0
+	case "south":
+		return 1 << 1
+	case "west":
+		return 1 << 2
+	case "east":
+		return 1 << 3
+	default:
+		return 0
+	}
+}
+
+func r2010InitPropTables() {
+	r2010PropTablesOnce.Do(func() {
+		count := registry.BlockWaterloggedStateCount
+		if count <= 0 {
+			return
+		}
+		orig := make([]uint8, count)
+		conn := make([]uint8, count)
+		lamp := make([]uint8, count)
+		sturdy := make([]uint8, count)
+		for st := 0; st < count; st++ {
+			id := uint16(st)
+			if boxes := registry.BlockStateShape(id); len(boxes) > 0 {
+				var m uint8
+				for _, box := range boxes {
+					if box.X1 == 0 && box.X2 == 16 && box.Z1 == 0 && box.Z2 == 16 {
+						if box.Y2 == 16 {
+							m |= 1 << 0 // up
+						}
+						if box.Y1 == 0 {
+							m |= 1 << 1 // down
+						}
+					}
+					if box.Y1 == 0 && box.Y2 == 16 && box.Z1 == 0 && box.Z2 == 16 {
+						if box.X1 == 0 {
+							m |= 1 << 2 // west
+						}
+						if box.X2 == 16 {
+							m |= 1 << 3 // east
+						}
+					}
+					if box.X1 == 0 && box.X2 == 16 && box.Y1 == 0 && box.Y2 == 16 {
+						if box.Z1 == 0 {
+							m |= 1 << 4 // north
+						}
+						if box.Z2 == 16 {
+							m |= 1 << 5 // south
+						}
+					}
+				}
+				sturdy[st] = m
+			}
+			name, props, ok := registry.StateProps(id)
+			if !ok {
+				if bname, hasName := registry.BlockNameByState(id); hasName && isSignalSourceName(bname) {
+					conn[st] = 0x0f
+				}
+				continue
+			}
+			switch {
+			case name == leverName || isButtonName(name):
+				orig[st] = r2010DirCode(oppositeDir(connectedDirection(props)))
+			case name == repeaterName || name == comparatorName || name == observerName:
+				orig[st] = r2010DirCode(oppositeDir(props["facing"]))
+			case name == redstoneTorchName || name == redstoneWallTorchName:
+				orig[st] = r2010DirUp
+			case name == detectorRailName:
+				orig[st] = r2010DirDown
+			}
+			switch name {
+			case wireName:
+				conn[st] = 0x0f
+			case repeaterName:
+				f := props["facing"]
+				conn[st] = r2010WireDirBit(f) | r2010WireDirBit(oppositeDir(f))
+			case observerName:
+				conn[st] = r2010WireDirBit(props["facing"])
+			default:
+				if isSignalSourceName(name) {
+					conn[st] = 0x0f
+				}
+			}
+			if name == lampName {
+				if props["lit"] == "true" {
+					lamp[st] = 2
+				} else {
+					lamp[st] = 1
+				}
+			}
+		}
+		r2010PropOriginDir = orig
+		r2010WireConnectMask = conn
+		r2010LampLitFlags = lamp
+		r2010FaceSturdyMask = sturdy
+	})
+}
+
+func r2010LampLitState(state uint16) (lit bool, ok bool) {
+	r2010InitPropTables()
+	if int(state) >= len(r2010LampLitFlags) {
+		return false, false
+	}
+	switch r2010LampLitFlags[state] {
+	case 1:
+		return false, true
+	case 2:
+		return true, true
+	default:
+		return false, false
+	}
+}
+
 func (s *Server) redstonePropagationOrigin(w *world.World, pos [3]int) ([3]int, bool) {
 	state := s.blockIfLoaded(w, pos)
+	if state == world.AirBlock {
+		return [3]int{}, false
+	}
+	r2010InitPropTables()
+	if int(state) < len(r2010PropOriginDir) {
+		dir := r2010PropOriginDir[state]
+		if dir == r2010DirNone {
+			return [3]int{}, false
+		}
+		off := r2010DirOffsets[dir]
+		return [3]int{pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]}, true
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return [3]int{}, false
@@ -1202,8 +1629,18 @@ func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
 // shouldConnectWireTo 对应原版 RedStoneWireBlock.shouldConnectTo（带方向版本）：
 // 红石线连向线自身、中继器（两端均可）、侦测器（正面）以及所有信号源方块。
 func (s *Server) shouldConnectWireTo(state uint16, dir string) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	if isWireState(state) {
 		return true
+	}
+	r2010InitPropTables()
+	if int(state) < len(r2010WireConnectMask) {
+		bit := r2010WireDirBit(dir)
+		if bit != 0 {
+			return r2010WireConnectMask[state]&bit != 0
+		}
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
@@ -1233,6 +1670,29 @@ func (s *Server) canSurviveWireOn(state uint16) bool {
 // faceSturdy 报告方块在指定方向的表面是否完整（原版 isFaceSturdy 的形状近似）：
 // 存在覆盖该整面的碰撞形状盒。
 func (s *Server) faceSturdy(state uint16, dir string) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	r2010InitPropTables()
+	if int(state) < len(r2010FaceSturdyMask) {
+		m := r2010FaceSturdyMask[state]
+		switch dir {
+		case "up":
+			return m&(1<<0) != 0
+		case "down":
+			return m&(1<<1) != 0
+		case "west":
+			return m&(1<<2) != 0
+		case "east":
+			return m&(1<<3) != 0
+		case "north":
+			return m&(1<<4) != 0
+		case "south":
+			return m&(1<<5) != 0
+		default:
+			return false
+		}
+	}
 	boxes := registry.BlockStateShape(state)
 	for _, box := range boxes {
 		switch dir {
@@ -1346,12 +1806,12 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 // 原版 RedstoneLampBlock 语义：点亮立即生效；从亮转灭需要 4 tick
 // （计划刻到点后再检查一次），熄灭延迟期间恢复供电则取消。
 func (s *Server) refreshLamp(w *world.World, pos [3]int, state uint16) {
-	_, props, ok := registry.StateProps(state)
-	if !ok || props == nil {
+	lit, ok := r2010LampLitState(state)
+	if !ok {
 		return
 	}
 	signal := s.bestNeighborSignal(w, pos) > 0
-	if signal == (props["lit"] == "true") {
+	if signal == lit {
 		return
 	}
 	if !signal {
@@ -1359,6 +1819,14 @@ func (s *Server) refreshLamp(w *world.World, pos [3]int, state uint16) {
 		if !s.hasRedstoneTick(w.Dimension(), pos) {
 			s.scheduleRedstoneTick(w.Dimension(), pos, lampOffDelayTicks)
 		}
+		return
+	}
+	if next, ok := r1408LampToggleLit(state); ok {
+		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		return
+	}
+	_, props, ok := registry.StateProps(state)
+	if !ok || props == nil {
 		return
 	}
 	next := cloneProps(props)
@@ -1369,12 +1837,20 @@ func (s *Server) refreshLamp(w *world.World, pos [3]int, state uint16) {
 // tickLamp 处理红石灯计划刻（原版 RedstoneLampBlock.tick）：
 // 仍处于熄灭延迟中且无信号时真正熄灭。
 func (s *Server) tickLamp(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	_, props, ok := registry.StateProps(state)
-	if !ok || props["lit"] != "true" {
+	lit, ok := r2010LampLitState(state)
+	if !ok || !lit {
 		return
 	}
 	if s.bestNeighborSignal(w, pos) > 0 {
 		return // 延迟期间恢复供电：保持点亮
+	}
+	if next, ok := r1408LampToggleLit(state); ok {
+		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		return
+	}
+	_, props, ok := registry.StateProps(state)
+	if !ok || props == nil {
+		return
 	}
 	next := cloneProps(props)
 	next["lit"] = "false"

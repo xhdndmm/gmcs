@@ -212,6 +212,12 @@ func transformJigsawPos(pos [3]int, rotation templateRotation) [3]int {
 }
 
 func jigsawRectFromTemplate(position [3]int, template *structureTemplate, rotation templateRotation) jigsawRect {
+	if template == nil {
+		return jigsawRect{
+			minX: position[0], minY: position[1], minZ: position[2],
+			maxX: position[0], maxY: position[1], maxZ: position[2],
+		}
+	}
 	first := transformJigsawPos([3]int{0, 0, 0}, rotation)
 	last := transformJigsawPos([3]int{template.Size[0] - 1, template.Size[1] - 1, template.Size[2] - 1}, rotation)
 	minX, maxX := min(first[0], last[0]), max(first[0], last[0])
@@ -282,7 +288,7 @@ func isRigidPoolElementDef(element templatePoolElementDef) bool {
 }
 
 func (r *structureRuntime) jigsawElementTemplate(element templatePoolElementDef) (*structureTemplate, bool) {
-	if !isSinglePoolElement(element) || element.Location == "" {
+	if r == nil || r.data == nil || !isSinglePoolElement(element) || element.Location == "" {
 		return nil, false
 	}
 	template, err := r.data.ParsedTemplate(element.Location)
@@ -412,7 +418,12 @@ func jigsawPieceBox(piece structurePiece) jigsawRect {
 	}
 }
 
+const maxShuffledPoolElements = 4096
+
 func (r *structureRuntime) shuffledPoolElements(name string, random *legacyRandom) []templatePoolElementDef {
+	if r == nil {
+		return nil
+	}
 	pool, err := r.pool(name)
 	if err != nil || pool == nil || len(pool.Elements) == 0 {
 		return nil
@@ -431,8 +442,11 @@ func (r *structureRuntime) shuffledPoolElements(name string, random *legacyRando
 		if entry.Weight <= 0 {
 			continue
 		}
-		for count := 0; count < entry.Weight; count++ {
+		for count := 0; count < entry.Weight && len(result) < maxShuffledPoolElements; count++ {
 			result = append(result, entry.Element)
+		}
+		if len(result) >= maxShuffledPoolElements {
+			break
 		}
 	}
 	shuffleList(result, random)
@@ -522,7 +536,7 @@ func (r *structureRuntime) requiredJigsawClearance(jigsaws []jigsawBlock, rotati
 }
 
 func (r *structureRuntime) maxPoolHeight(name string) int {
-	if name == "" || name == "minecraft:empty" {
+	if r == nil || name == "" || name == "minecraft:empty" {
 		return 0
 	}
 	pool, err := r.pool(name)
@@ -574,16 +588,21 @@ func (r *structureRuntime) maxElementHeightDepth(element templatePoolElementDef,
 	}
 }
 
+const maxMaterializedListChildren = 4096
+
 // materializeListChildren 按官方 ListPoolElement.place 的顺序展开子元素：
 // 每个子元素继承列表的 projection（ListPoolElement.setProjection 会覆盖
 // 子元素自身的 projection），子模板独立应用各自的 processor_list 与
 // placeAir 语义。嵌套 list_pool_element 递归展开。
 func (r *structureRuntime) materializeListChildren(element templatePoolElementDef, parent structurePiece, random *legacyRandom) []structurePiece {
+	if r == nil {
+		return nil
+	}
 	projection := poolElementProjection(element)
 	var result []structurePiece
 	var appendElement func(templatePoolElementDef, int)
 	appendElement = func(child templatePoolElementDef, depth int) {
-		if depth >= maxJigsawElementDepth {
+		if depth >= maxJigsawElementDepth || len(result) >= maxMaterializedListChildren {
 			return
 		}
 		child.Projection = projection
@@ -592,6 +611,9 @@ func (r *structureRuntime) materializeListChildren(element templatePoolElementDe
 			return
 		case isListPoolElement(child):
 			for _, nested := range child.Elements {
+				if len(result) >= maxMaterializedListChildren {
+					return
+				}
 				next := nested.Element
 				next.Projection = projection
 				appendElement(next, depth+1)

@@ -382,10 +382,10 @@ func (s *session) tickEffects() effectTickResult {
 	result := effectTickResult{}
 	s.stateMu.Lock()
 	for id := range s.effects {
-		effect := &s.effects[id]
-		if !effect.active {
+		if !s.effects[id].active {
 			continue
 		}
+		effect := &s.effects[id]
 		if effect.duration > 0 {
 			effect.duration--
 		}
@@ -528,31 +528,45 @@ func buildEffectParticleColors(effects []effectSnapshot) (colors []int32, allAmb
 	return colors, allAmbient
 }
 
+// r1606EffectColors caches ARGB base RGB values from registry.MobEffectColors
+// (with the 0x385DC6 fallback) to avoid map lookups when rebuilding particles.
+var r1606EffectColors = func() [mobEffectCount]uint32 {
+	var table [mobEffectCount]uint32
+	for id := range table {
+		if rgb, ok := registry.MobEffectColors[int32(id)]; ok {
+			table[id] = uint32(rgb) & 0x00FFFFFF
+		} else {
+			table[id] = 0x385DC6 // 兜底水蓝色
+		}
+	}
+	return table
+}()
+
 // buildEffectParticleColorsFromArray 直接从固定效果数组汇总可见粒子颜色，
 // 避免经 activeEffects / effectSnapshot 中间切片产生的额外分配。
 func buildEffectParticleColorsFromArray(effects *[mobEffectCount]mobEffectInstance) (colors []int32, allAmbient bool) {
+	var stack [mobEffectCount]int32
+	count := 0
 	allAmbient = true
 	for id := range effects {
-		eff := effects[id]
-		if !eff.active || !eff.visible {
+		if !effects[id].active || !effects[id].visible {
 			continue
 		}
-		rgb, ok := registry.MobEffectColors[int32(id)]
-		if !ok {
-			rgb = 0x385DC6 // 兜底水蓝色
-		}
+		rgb := r1606EffectColors[id]
 		alpha := uint32(0xFF)
-		if eff.ambient {
+		if effects[id].ambient {
 			alpha = 0x26
 		} else {
 			allAmbient = false
 		}
-		argb := int32((alpha << 24) | (uint32(rgb) & 0x00FFFFFF))
-		colors = append(colors, argb)
+		stack[count] = int32((alpha << 24) | rgb)
+		count++
 	}
-	if len(colors) == 0 {
+	if count == 0 {
 		return nil, false
 	}
+	colors = make([]int32, count)
+	copy(colors, stack[:count])
 	return colors, allAmbient
 }
 

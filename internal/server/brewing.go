@@ -147,6 +147,13 @@ func (s *Server) registerBrewing(dim world.Dimension, x, y, z int) *brewingState
 	return state
 }
 
+var r1409BrewingStateSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]*brewingState, 0, 8)
+		return &s
+	},
+}
+
 // tickBrewingStands 每 tick 推进全部已注册酿造台的酿造进度。
 // 每 20 tick 重新扫描加载区块，注册未跟踪的酿造台（含从磁盘恢复的）。
 func (s *Server) tickBrewingStands() {
@@ -160,7 +167,8 @@ func (s *Server) tickBrewingStands() {
 		s.brewingMu.Unlock()
 		return
 	}
-	states := make([]*brewingState, 0, len(s.brewings))
+	statesPtr := r1409BrewingStateSlicePool.Get().(*[]*brewingState)
+	states := (*statesPtr)[:0]
 	for _, state := range s.brewings {
 		states = append(states, state)
 	}
@@ -186,6 +194,9 @@ func (s *Server) tickBrewingStands() {
 		// has_bottle 方块状态可能因窗口点击或漏斗搬运而变化。
 		s.updateBrewingBottles(state)
 	}
+	clear(states)
+	*statesPtr = states[:0]
+	r1409BrewingStateSlicePool.Put(statesPtr)
 }
 
 var cachedBrewingStandTypeIDs = sync.OnceValue(func() map[int32]bool {
@@ -456,6 +467,36 @@ func (s *Server) updateBrewingBottles(state *brewingState) {
 	s.setBrewingBottleState(dim, pos, bottles)
 }
 
+type r1409BrewingBottleTable struct {
+	stateRange stateRange
+	states     [8]uint16
+	valid      [8]bool
+}
+
+var r1409BrewingBottleStates = sync.OnceValue(func() r1409BrewingBottleTable {
+	t := r1409BrewingBottleTable{
+		stateRange: computeBlockStateRange(brewingStandBlockName),
+	}
+	boolText := func(v bool) string {
+		if v {
+			return "true"
+		}
+		return "false"
+	}
+	for mask := 0; mask < 8; mask++ {
+		st, ok := registry.BlockStateWithProps(brewingStandBlockName, map[string]string{
+			"has_bottle_0": boolText(mask&1 != 0),
+			"has_bottle_1": boolText(mask&2 != 0),
+			"has_bottle_2": boolText(mask&4 != 0),
+		})
+		if ok {
+			t.states[mask] = st
+			t.valid[mask] = true
+		}
+	}
+	return t
+})
+
 // setBrewingBottleState 把 has_bottle 属性写入方块状态并广播（原版
 // level.setBlock(pos, state, 2)：不触发邻居更新）。
 func (s *Server) setBrewingBottleState(dim world.Dimension, pos [3]int, bottles [3]bool) {
@@ -464,20 +505,25 @@ func (s *Server) setBrewingBottleState(dim world.Dimension, pos [3]int, bottles 
 		return
 	}
 	current := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	if !registry.IsPropertyBlockState(brewingStandBlockName, current) {
+	table := r1409BrewingBottleStates()
+	if table.stateRange.valid {
+		if !table.stateRange.contains(current) {
+			return // 方块已被替换或破坏
+		}
+	} else if !registry.IsPropertyBlockState(brewingStandBlockName, current) {
 		return // 方块已被替换或破坏
 	}
-	boolText := func(v bool) string {
-		if v {
-			return "true"
-		}
-		return "false"
+	mask := 0
+	if bottles[0] {
+		mask |= 1
 	}
-	next, ok := registry.BlockStateWithProps(brewingStandBlockName, map[string]string{
-		"has_bottle_0": boolText(bottles[0]),
-		"has_bottle_1": boolText(bottles[1]),
-		"has_bottle_2": boolText(bottles[2]),
-	})
+	if bottles[1] {
+		mask |= 2
+	}
+	if bottles[2] {
+		mask |= 4
+	}
+	next, ok := table.states[mask], table.valid[mask]
 	if !ok || next == current {
 		return
 	}

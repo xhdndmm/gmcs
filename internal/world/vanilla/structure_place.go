@@ -212,7 +212,11 @@ func (c *GeneratedChunk) HeightmapY(x, z int, heightmap string) (int, bool) {
 	minY := c.MinY
 	blocks := c.blocks
 	for y := top; y >= minY; y-- {
-		id := blocks[(y-minY)*256+col]
+		idx := (y-minY)*256 + col
+		if idx < 0 || idx >= len(blocks) {
+			continue
+		}
+		id := blocks[idx]
 		if id == blockIDAir {
 			continue
 		}
@@ -254,6 +258,9 @@ func templateGravityHeight(world templateWorld, x, z int, heightmap string) (int
 func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld, template *structureTemplate,
 	originX, originY, originZ int, rotation templateRotation, mirror, mirrorZ bool, random, structureRandom *legacyRandom,
 	projection string, anchor [3]int, placeAir bool, piece *structurePiece) {
+	if chunk == nil || template == nil {
+		return
+	}
 	if world == nil {
 		world = chunk
 	}
@@ -274,9 +281,21 @@ func placeTemplateWithSettingsMirror(chunk *GeneratedChunk, world templateWorld,
 	hasRules := len(template.rules) > 0
 	var limits map[int]int
 	if hasRules {
-		limits = make(map[int]int)
+		for i := range template.rules {
+			if template.rules[i].Limit > 0 {
+				limits = make(map[int]int)
+				break
+			}
+		}
 	}
 	var written, pendingWater [][3]int
+	if piece != nil && len(template.Blocks) > 0 {
+		capHint := len(template.Blocks)
+		if capHint > 64 {
+			capHint = 64
+		}
+		written = make([][3]int, 0, capHint)
+	}
 	var placedSources map[[3]int]bool
 	needWorldCheck := len(template.protectedBlocks) > 0 || template.lavaSubmerged
 	transform := func(pos [3]int) [3]int {
@@ -485,6 +504,9 @@ func templateEntityPos(value any) ([3]float64, bool) {
 		default:
 			return [3]float64{}, false
 		}
+		if math.IsNaN(result[i]) || math.IsInf(result[i], 0) {
+			return [3]float64{}, false
+		}
 	}
 	return result, true
 }
@@ -494,14 +516,21 @@ func parseSimpleBlockState(value string) (SurfaceBlock, error) {
 	if value == "" {
 		return SurfaceBlock{}, fmt.Errorf("空方块状态")
 	}
-	properties := map[string]string{}
+	var properties map[string]string
 	if index := strings.IndexByte(value, '['); index >= 0 && strings.HasSuffix(value, "]") {
 		propertiesText := value[index+1 : len(value)-1]
 		value = value[:index]
-		for _, entry := range strings.Split(propertiesText, ",") {
-			keyValue := strings.SplitN(entry, "=", 2)
-			if len(keyValue) == 2 {
-				properties[strings.TrimSpace(keyValue[0])] = strings.TrimSpace(keyValue[1])
+		for propertiesText != "" {
+			entry, rest, hasMore := strings.Cut(propertiesText, ",")
+			propertiesText = rest
+			if k, v, ok := strings.Cut(entry, "="); ok {
+				if properties == nil {
+					properties = make(map[string]string, 4)
+				}
+				properties[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+			if !hasMore {
+				break
 			}
 		}
 	}
@@ -531,10 +560,49 @@ func placeStructureMarker(chunk *GeneratedChunk, data nbtCompound, x, y, z int, 
 	_ = random
 }
 
+// r1404NeedsRotateSurfaceBlock reports whether any property in state.Properties
+// would actually be transformed by rotation or mirror, allowing rotateSurfaceBlock
+// to return state directly without cloning its property map.
+func r1404NeedsRotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bool) bool {
+	props := state.Properties
+	if _, ok := props["facing"]; ok {
+		return true
+	}
+	if _, ok := props["north"]; ok {
+		return true
+	}
+	if _, ok := props["east"]; ok {
+		return true
+	}
+	if _, ok := props["south"]; ok {
+		return true
+	}
+	if _, ok := props["west"]; ok {
+		return true
+	}
+	if rotation == rotateClockwise90 || rotation == rotateCounterClockwise90 {
+		if axis, ok := props["axis"]; ok && (axis == "x" || axis == "z") {
+			return true
+		}
+	}
+	if _, ok := props["orientation"]; ok {
+		return true
+	}
+	if mirror {
+		if hinge, ok := props["hinge"]; ok && (hinge == "left" || hinge == "right") {
+			return true
+		}
+	}
+	return false
+}
+
 // rotateSurfaceBlock 旋转/镜像方块状态的朝向属性。结构模板只有 palette
 // 的方块名和属性；不旋转 stairs/fence/chest 等朝向会让建筑内部方向错乱。
 func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bool) SurfaceBlock {
 	if len(state.Properties) == 0 || (rotation == rotateNone && !mirror) {
+		return state
+	}
+	if !r1404NeedsRotateSurfaceBlock(state, rotation, mirror) {
 		return state
 	}
 	properties := maps.Clone(state.Properties)
@@ -557,12 +625,11 @@ func rotateSurfaceBlock(state SurfaceBlock, rotation templateRotation, mirror bo
 		}
 	}
 	if orientation, ok := properties["orientation"]; ok {
-		parts := strings.SplitN(orientation, "_", 2)
-		parts[0] = rotateDirection(parts[0], rotation, mirror)
-		if len(parts) == 2 {
-			parts[1] = rotateDirection(parts[1], rotation, mirror)
+		if first, second, hasSep := strings.Cut(orientation, "_"); hasSep {
+			properties["orientation"] = rotateDirection(first, rotation, mirror) + "_" + rotateDirection(second, rotation, mirror)
+		} else {
+			properties["orientation"] = rotateDirection(first, rotation, mirror)
 		}
-		properties["orientation"] = strings.Join(parts, "_")
 	}
 	if hinge, ok := properties["hinge"]; ok && mirror {
 		if hinge == "left" {

@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -675,6 +676,11 @@ func (r *Router) placeUpwardsTreeLog(chunk *GeneratedChunk, world *featureWorld,
 	return true
 }
 
+var (
+	r1404WaterloggedTrueProps  = map[string]string{"waterlogged": "true"}
+	r1404WaterloggedFalseProps = map[string]string{"waterlogged": "false"}
+)
+
 func withWaterloggedIfWater(existing, state SurfaceBlock) SurfaceBlock {
 	if _, hasProp := state.Properties["waterlogged"]; !hasProp {
 		return state
@@ -684,6 +690,14 @@ func withWaterloggedIfWater(existing, state SurfaceBlock) SurfaceBlock {
 		waterlogged = "true"
 	}
 	if state.Properties["waterlogged"] == waterlogged {
+		return state
+	}
+	if len(state.Properties) == 1 {
+		if waterlogged == "true" {
+			state.Properties = r1404WaterloggedTrueProps
+		} else {
+			state.Properties = r1404WaterloggedFalseProps
+		}
 		return state
 	}
 	props := make(map[string]string, len(state.Properties))
@@ -975,7 +989,8 @@ func (r *Router) cherryBranch(chunk *GeneratedChunk, world *featureWorld, random
 		bz += direction[1]
 		r.placeTreeLogAxis(chunk, world, configuration, random, bx, by, bz, axis)
 	}
-	for {
+	maxSteps := absInt(endX-bx) + absInt(endY-by) + absInt(endZ-bz)
+	for step := 0; step < maxSteps; step++ {
 		distance := absInt(endX-bx) + absInt(endY-by) + absInt(endZ-bz)
 		if distance == 0 {
 			break
@@ -1037,9 +1052,15 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 	// FoliagePlacer.createFoliage 无条件为每个 attachment 采样一次 offset；
 	// RandomSpreadFoliagePlacer 不使用 offset 值，但仍消耗随机数。
 	_ = configuration.foliageOffset.sample(random)
+	if radius <= 0 || foliageHeight <= 0 {
+		return
+	}
 	attempts := configuration.leafPlacementAttempts
 	if attempts <= 0 {
 		attempts = 1
+	}
+	if attempts > 512 {
+		attempts = 512
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
 		dx1, dx2 := random.nextIntBounded(radius), random.nextIntBounded(radius)
@@ -1058,6 +1079,12 @@ func (r *Router) placeRandomSpreadFoliage(chunk *GeneratedChunk, world *featureW
 	}
 }
 
+var r2103TreeLeafSetPool = sync.Pool{
+	New: func() any {
+		return make(map[[3]int]struct{}, 256)
+	},
+}
+
 func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, random *legacyRandom, configuration treeConfiguration, attachment treeAttachment, foliageHeight, radius int, leaves *[]featurePosition) {
 	// CherryFoliagePlacer.createFoliage（fbl）：
 	// public FoliagePlacer.createFoliage 先采样 offset（在树干之后、每个
@@ -1068,7 +1095,13 @@ func (r *Router) placeCherryFoliage(chunk *GeneratedChunk, world *featureWorld, 
 	offset := configuration.foliageOffset.sample(random)
 	baseX, baseY, baseZ := attachment.x, attachment.y+offset, attachment.z
 	rowBaseRadius := radius + attachment.radiusOffset - 1
-	leafSet := make(map[[3]int]struct{}, len(*leaves)+96)
+	leafSet := r2103TreeLeafSetPool.Get().(map[[3]int]struct{})
+	defer func() {
+		if len(leafSet) <= 4096 {
+			clear(leafSet)
+			r2103TreeLeafSetPool.Put(leafSet)
+		}
+	}()
 	for _, p := range *leaves {
 		leafSet[[3]int{p.x, p.y, p.z}] = struct{}{}
 	}

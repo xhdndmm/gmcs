@@ -55,24 +55,30 @@ func buildVillagerOfferWithServer(trade villagerTrade, random func(int) int, ser
 	if trade.dynamic == "" {
 		return buildVillagerOffer(trade)
 	}
-	trade = trade.normalized()
-	base, ok := buildVillagerOffer(villagerTrade{
-		buy: trade.buy, buyCount: trade.buyCount, sell: trade.sell, sellCount: trade.sellCount,
-		buyB: trade.buyB, buyBCount: trade.buyBCount, maxUses: trade.maxUses, xp: trade.xp,
-		priceMultiplier: trade.priceMultiplier,
-	})
+	dynamic := trade.dynamic
+	base, ok := buildVillagerOffer(trade)
 	if !ok {
 		return merchantOffer{}, false
 	}
-	switch trade.dynamic {
+	pick := func(n int) int {
+		if n <= 0 || random == nil {
+			return 0
+		}
+		v := random(n) % n
+		if v < 0 {
+			v += n
+		}
+		return v
+	}
+	switch dynamic {
 	case "enchanted_book":
 		enchants := r1305EnchantingTableEntries()
 		entry := enchants[0]
 		level := int32(1)
 		if random != nil {
-			entry = enchants[random(len(enchants))%len(enchants)]
+			entry = enchants[pick(len(enchants))]
 			if entry.maxLevel > 1 {
-				level = 1 + int32(random(int(entry.maxLevel))%int(entry.maxLevel))
+				level = 1 + int32(pick(int(entry.maxLevel)))
 			}
 		} else if entry.maxLevel > 1 {
 			level = entry.maxLevel
@@ -94,7 +100,7 @@ func buildVillagerOfferWithServer(trade villagerTrade, random func(int) int, ser
 	case "potion":
 		potion := villagerDynamicPotions[0]
 		if random != nil {
-			potion = villagerDynamicPotions[random(len(villagerDynamicPotions))%len(villagerDynamicPotions)]
+			potion = villagerDynamicPotions[pick(len(villagerDynamicPotions))]
 		}
 		// item.Stack.PotionID 保存 1 基索引（0 表示无组件）。
 		base.Sell.PotionID = potion + 1

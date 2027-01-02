@@ -5,8 +5,6 @@
 package server
 
 import (
-	"strings"
-
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 )
@@ -17,7 +15,8 @@ func (s *Server) handleDifficultyCommand(player *session, argument string) {
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [2]string
+	fields := r2007FieldsASCII(argument, fieldBuf[:])
 	if len(fields) > 1 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/difficulty [peaceful|easy|normal|hard]"))
 		return
@@ -34,7 +33,7 @@ func (s *Server) handleDifficultyCommand(player *session, argument string) {
 		player.tryWrite(protocol.EncodeSystemChat("未知难度"))
 		return
 	}
-	name := strings.ToLower(fields[0])
+	name := r2007LowerASCII(fields[0])
 	difficulty, ok := config.DifficultyID(name)
 	if !ok || difficulty < config.DifficultyPeaceful || difficulty > config.DifficultyHard {
 		player.tryWrite(protocol.EncodeSystemChat("未知难度：" + fields[0]))

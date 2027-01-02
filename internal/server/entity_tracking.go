@@ -419,7 +419,8 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 	if len(targets) == 0 {
 		return
 	}
-	packets := [][]byte{s.playerSpawnPacket(player)}
+	packets := make([][]byte, 0, 8)
+	packets = append(packets, s.playerSpawnPacket(player))
 	packets = append(packets, s.playerEntityMetadataPackets(player)...)
 	// 装备包可能为 nil（无装备），放在最后避免提前截断后续元数据。
 	packets = append(packets, s.playerEquipmentPacket(player))
@@ -733,27 +734,34 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			continue
 		}
-		forEachTrackedCandidate(tracked, playerBuckets, m.Dim, m.X, m.Z, func(tp *trackedPlayer) {
-			if tp.tr.ids.has(m.ID) {
-				return
+		cx := int(math.Floor(m.X)) >> 6
+		cz := int(math.Floor(m.Z)) >> 6
+		for dx := -1; dx <= 1; dx++ {
+			for dz := -1; dz <= 1; dz++ {
+				for _, idx := range playerBuckets[trackBucketKey(m.Dim, cx+dx, cz+dz)] {
+					tp := &tracked[idx]
+					if tp.tr.ids.has(m.ID) || !inTrackingRangeSq(tp.x, tp.z, m.X, m.Z, entityTrackingRangeSq) {
+						continue
+					}
+					if !built {
+						p1 = protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)
+						metadata = mobMetadataPackets(m)
+						built = true
+					}
+					tp.tr.ids.add(m.ID)
+					op := trackAddOp{player: tp.player, count: 1 + len(metadata)}
+					op.packets[0] = p1
+					mainMetadata := min(len(metadata), len(op.packets)-1)
+					for i := 0; i < mainMetadata; i++ {
+						op.packets[1+i] = metadata[i]
+					}
+					if len(metadata) > mainMetadata {
+						op.extra = metadata[mainMetadata:]
+					}
+					adds = append(adds, op)
+				}
 			}
-			if !built {
-				p1 = protocol.EncodeAddEntity(m.ID, m.UUID, m.TypeID, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Pitch)
-				metadata = mobMetadataPackets(m)
-				built = true
-			}
-			tp.tr.ids.add(m.ID)
-			op := trackAddOp{player: tp.player, count: 1 + len(metadata)}
-			op.packets[0] = p1
-			mainMetadata := min(len(metadata), len(op.packets)-1)
-			for i := 0; i < mainMetadata; i++ {
-				op.packets[1+i] = metadata[i]
-			}
-			if len(metadata) > mainMetadata {
-				op.extra = metadata[mainMetadata:]
-			}
-			adds = append(adds, op)
-		})
+		}
 	}
 	for _, painting := range paintings {
 		var op trackAddOp
@@ -806,18 +814,25 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			continue
 		}
-		forEachTrackedCandidate(tracked, playerBuckets, e.Dim, e.X, e.Z, func(tp *trackedPlayer) {
-			if tp.tr.ids.has(e.ID) {
-				return
+		cx := int(math.Floor(e.X)) >> 6
+		cz := int(math.Floor(e.Z)) >> 6
+		for dx := -1; dx <= 1; dx++ {
+			for dz := -1; dz <= 1; dz++ {
+				for _, idx := range playerBuckets[trackBucketKey(e.Dim, cx+dx, cz+dz)] {
+					tp := &tracked[idx]
+					if tp.tr.ids.has(e.ID) || !inTrackingRangeSq(tp.x, tp.z, e.X, e.Z, entityTrackingRangeSq) {
+						continue
+					}
+					if !built {
+						p1 = protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0)
+						p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil))
+						built = true
+					}
+					tp.tr.ids.add(e.ID)
+					adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
+				}
 			}
-			if !built {
-				p1 = protocol.EncodeAddEntity(e.ID, e.UUID, s.itemTypeID, e.X, e.Y, e.Z, e.VelX, e.VelY, e.VelZ, 0, 0)
-				p2 = protocol.EncodeEntityMetadataItem(e.ID, e.Stack.AppendSlot(nil))
-				built = true
-			}
-			tp.tr.ids.add(e.ID)
-			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
-		})
+		}
 	}
 	for _, dragon := range dragons {
 		var p1, p2 []byte
@@ -954,13 +969,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 	for _, a := range arrows {
 		var p1, p2 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != a.Dim || !inTrackingRangeSq(tp.x, tp.z, a.X, a.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, a.Dim, a.X, a.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(a.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = s.arrowAddEntityPacket(a)
@@ -975,18 +986,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			} else {
 				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 			}
-		}
+		})
 	}
 	for _, v := range vehicles {
 		var p1 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != v.Dim || !inTrackingRangeSq(tp.x, tp.z, v.X, v.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, v.Dim, v.X, v.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(v.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = s.vehicleAddPacket(v)
@@ -994,18 +1001,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(v.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
-		}
+		})
 	}
 	for _, f := range falling {
 		var p1 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != f.Dim || !inTrackingRangeSq(tp.x, tp.z, f.X, f.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, f.Dim, f.X, f.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(f.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntityWithData(f.ID, f.UUID, s.fallingTypeID,
@@ -1014,18 +1017,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(f.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
-		}
+		})
 	}
 	for _, t := range tnts {
 		var p1, p2, p3 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != t.Dim || !inTrackingRangeSq(tp.x, tp.z, t.X, t.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, t.Dim, t.X, t.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(t.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0)
@@ -1035,18 +1034,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(t.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2, p3}, count: 3})
-		}
+		})
 	}
 	for _, o := range orbs {
 		var p1, p2 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != o.Dim || !inTrackingRangeSq(tp.x, tp.z, o.X, o.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, o.Dim, o.X, o.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(o.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(o.ID, o.UUID, s.xpOrbTypeID, o.X, o.Y, o.Z, o.VelX, o.VelY, o.VelZ, 0, 0)
@@ -1055,7 +1050,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(o.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
-		}
+		})
 	}
 	// 玩家实体的加入：来源（被观察者）为外层，只发给尚未跟踪的其他玩家。
 	//
@@ -1160,6 +1155,8 @@ func (s *Server) tickEntityTracking(players []*session) {
 	for _, op := range removes {
 		op.player.tryWrite(op.packet)
 	}
+	clear(adds)
+	clear(removes)
 	scratch.trackAdds = adds
 	scratch.trackRemoves = removes
 	scratch.trackPlayers = tracked

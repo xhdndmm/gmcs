@@ -292,6 +292,9 @@ func (s *Server) tickPlayerShoulders(players []*session) {
 	if s == nil || len(players) == 0 || playerShoulderParrots.count.Load() == 0 {
 		return
 	}
+	worldAge := s.worldAge.Load()
+	resync := worldAge%shoulderParrotResyncTicks == 0
+	ambient := worldAge%shoulderParrotAmbientTicks == 0
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
@@ -307,11 +310,11 @@ func (s *Server) tickPlayerShoulders(players []*session) {
 			s.dismountShoulderParrots(player)
 			continue
 		}
-		if s.worldAge.Load()%shoulderParrotResyncTicks == 0 {
+		if resync {
 			s.broadcastShoulderParrots(player)
 		}
 		// 肩部环境音：每 80 tick 在玩家位置广播一次鹦鹉环境音。
-		if s.worldAge.Load()%shoulderParrotAmbientTicks == 0 {
+		if ambient {
 			s.broadcastShoulderParrotAmbient(player)
 		}
 	}
@@ -434,7 +437,7 @@ func encodeShoulderParrotRecord(snap *shoulderParrotSnapshot) *shoulderParrotRec
 		return nil
 	}
 	rec := &shoulderParrotRecord{
-		UUID:              hex.EncodeToString(snap.uuid[:]),
+		UUID:              uuidString(snap.uuid),
 		Health:            snap.health,
 		Yaw:               snap.yaw,
 		Pitch:             snap.pitch,
@@ -469,7 +472,13 @@ func decodeShoulderParrotRecord(rec *shoulderParrotRecord) *shoulderParrotSnapsh
 		customName:        rec.CustomName,
 		customNameVisible: rec.CustomNameVisible,
 	}
-	if raw, err := hex.DecodeString(rec.UUID); err == nil && len(raw) == 16 {
+	if len(rec.UUID) == 32 {
+		var src [32]byte
+		copy(src[:], rec.UUID)
+		if n, err := hex.Decode(snap.uuid[:], src[:]); err != nil || n != 16 {
+			snap.uuid = [16]byte{}
+		}
+	} else if raw, err := hex.DecodeString(rec.UUID); err == nil && len(raw) == 16 {
 		copy(snap.uuid[:], raw)
 	}
 	if math.IsNaN(float64(snap.health)) || math.IsInf(float64(snap.health), 0) || snap.health <= 0 {
@@ -481,12 +490,12 @@ func decodeShoulderParrotRecord(rec *shoulderParrotRecord) *shoulderParrotSnapsh
 	if math.IsNaN(float64(snap.pitch)) || math.IsInf(float64(snap.pitch), 0) {
 		snap.pitch = 0
 	}
-	for _, entry := range rec.Equipment {
+	for i := range rec.Equipment {
+		entry := &rec.Equipment[i]
 		if entry.Slot < 0 || entry.Slot >= protocol.EquipmentSlotCount {
 			continue
 		}
-		e := entry
-		if stack := loadMobHeldItem(&e); !stack.IsEmpty() {
+		if stack := loadMobHeldItem(entry); !stack.IsEmpty() {
 			snap.equipment[entry.Slot] = stack
 		}
 	}

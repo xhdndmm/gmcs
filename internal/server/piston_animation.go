@@ -26,7 +26,10 @@ type movingPistonBlock struct {
 	ticks     int
 }
 
-const movingPistonTicks = 2
+const (
+	movingPistonTicks      = 2
+	maxActiveMovingPistons = 4096
+)
 
 func r1308PistonFacingIndex(facing string) int {
 	switch facing {
@@ -66,17 +69,24 @@ var movingPistonStatesCached = sync.OnceValue(func() [2][6]uint16 {
 	return out
 })
 
+var r1907MovingPistonStatesCached = sync.OnceValue(func() [12]uint16 {
+	m := movingPistonStatesCached()
+	var out [12]uint16
+	copy(out[0:6], m[0][:])
+	copy(out[6:12], m[1][:])
+	return out
+})
+
 // movingPistonBlockState 构造移动活塞方块状态。
 func (s *Server) movingPistonBlockState(facing string, sticky bool) uint16 {
 	fidx := r1308PistonFacingIndex(facing)
 	if fidx < 0 {
 		return world.AirBlock
 	}
-	idx := 0
 	if sticky {
-		idx = 1
+		fidx += 6
 	}
-	return movingPistonStatesCached()[idx][fidx]
+	return r1907MovingPistonStatesCached()[fidx]
 }
 
 // startMovingPiston 把目标格替换为 MOVING_PISTON 并登记 2 tick 后落地。
@@ -87,15 +97,28 @@ func (s *Server) startMovingPiston(w *world.World, dim world.Dimension, pos [3]i
 
 // startMovingPistonVisual 允许动画渲染的方块状态与落地状态不同（收回活塞头）。
 func (s *Server) startMovingPistonVisual(w *world.World, dim world.Dimension, pos [3]int, final, visual uint16, facing string, sticky, extending, source bool) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
 	movingState := s.movingPistonBlockState(facing, sticky)
 	if movingState == world.AirBlock {
+		return false
+	}
+	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
+	s.redstoneMu.Lock()
+	_, alreadyActive := s.movingPistons[key]
+	full := !alreadyActive && len(s.movingPistons) >= maxActiveMovingPistons
+	s.redstoneMu.Unlock()
+	if full {
 		return false
 	}
 	s.finishMovingPistonAt(dim, pos)
 	if !w.SetBlock(pos[0], pos[1], pos[2], movingState) {
 		return false
 	}
-	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.redstoneMu.Lock()
 	if s.movingPistons == nil {
 		s.movingPistons = make(map[containerKey]*movingPistonBlock)
@@ -112,6 +135,20 @@ func (s *Server) startMovingPistonVisual(w *world.World, dim world.Dimension, po
 
 // sendMovingPistonEntity 向附近玩家发送移动方块实体的 NBT（客户端渲染动画）。
 func (s *Server) sendMovingPistonEntity(dim world.Dimension, pos [3]int, facing string, final uint16, progress float32, extending, source bool) {
+	if s == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return
+	}
+	if !isFiniteFloat32(progress) {
+		return
+	}
+	if progress < 0 {
+		progress = 0
+	} else if progress > 1 {
+		progress = 1
+	}
 	name, props, ok := registry.StateProps(final)
 	if !ok {
 		return
@@ -122,6 +159,9 @@ func (s *Server) sendMovingPistonEntity(dim world.Dimension, pos [3]int, facing 
 
 // finishMovingPistonAt 立即结算指定位置；用于同格重复推动与测试。
 func (s *Server) finishMovingPistonAt(dim world.Dimension, pos [3]int) {
+	if s == nil {
+		return
+	}
 	key := containerKey{dim: dim, x: pos[0], y: pos[1], z: pos[2]}
 	s.redstoneMu.Lock()
 	entry := s.movingPistons[key]
@@ -137,6 +177,9 @@ func (s *Server) finishMovingPistonAt(dim world.Dimension, pos [3]int) {
 
 // tickMovingPistons 推进动画；2 tick 后落地。由实际服务器 tick 调用。
 func (s *Server) tickMovingPistons() {
+	if s == nil {
+		return
+	}
 	s.redstoneMu.Lock()
 	if len(s.movingPistons) == 0 {
 		s.redstoneMu.Unlock()
@@ -147,6 +190,10 @@ func (s *Server) tickMovingPistons() {
 	finished := finishedBuf[:0]
 	advancing := advancingBuf[:0]
 	for key, entry := range s.movingPistons {
+		if entry == nil {
+			delete(s.movingPistons, key)
+			continue
+		}
 		entry.ticks--
 		if entry.ticks <= 0 {
 			finished = append(finished, entry)
@@ -167,6 +214,9 @@ func (s *Server) tickMovingPistons() {
 
 // finishMovingPistons 立即结算全部动画（测试与关闭路径）。
 func (s *Server) finishMovingPistons(force bool) {
+	if s == nil {
+		return
+	}
 	if !force {
 		s.tickMovingPistons()
 		return
@@ -175,7 +225,9 @@ func (s *Server) finishMovingPistons(force bool) {
 	entries := entriesBuf[:0]
 	s.redstoneMu.Lock()
 	for key, entry := range s.movingPistons {
-		entries = append(entries, entry)
+		if entry != nil {
+			entries = append(entries, entry)
+		}
 		delete(s.movingPistons, key)
 	}
 	s.redstoneMu.Unlock()
@@ -185,6 +237,12 @@ func (s *Server) finishMovingPistons(force bool) {
 }
 
 func (s *Server) applyMovingPiston(entry *movingPistonBlock) {
+	if s == nil || entry == nil {
+		return
+	}
+	if _, ok := world.SectionIndex(entry.pos[1]); !ok {
+		return
+	}
 	w := s.worldFor(entry.dim)
 	if w == nil {
 		return

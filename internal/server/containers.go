@@ -1344,22 +1344,106 @@ func (s *Server) broadcastWindowProperties(container *containerState, props []in
 	}
 }
 
+// r1507EncodeSlotBacking encodes all slots of backing into a single packed
+// byte buffer and returns per-slot sub-slices to avoid one allocation per slot.
+func r1507EncodeSlotBacking(backing slotBacking) [][]byte {
+	n := backing.SlotCount()
+	if n == 0 {
+		return nil
+	}
+	var ranges [96][2]int
+	var rangeSlice [][2]int
+	if n <= len(ranges) {
+		rangeSlice = ranges[:n]
+	} else {
+		rangeSlice = make([][2]int, n)
+	}
+	buf := make([]byte, 0, n*4)
+	for i := 0; i < n; i++ {
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		rangeSlice[i] = [2]int{start, len(buf)}
+	}
+	slots := make([][]byte, n)
+	for i, r := range rangeSlice {
+		slots[i] = buf[r[0]:r[1]]
+	}
+	return slots
+}
+
+type r2010SlotEncodeScratch struct {
+	buf    []byte
+	ranges [][2]int
+	slots  [][]byte
+}
+
+var r2010SlotEncodePool = sync.Pool{
+	New: func() any {
+		return &r2010SlotEncodeScratch{
+			buf:    make([]byte, 0, 512),
+			ranges: make([][2]int, 0, 96),
+			slots:  make([][]byte, 0, 96),
+		}
+	},
+}
+
+func r2010AcquireSlotEncodeScratch(n int) *r2010SlotEncodeScratch {
+	sc := r2010SlotEncodePool.Get().(*r2010SlotEncodeScratch)
+	sc.buf = sc.buf[:0]
+	if cap(sc.ranges) < n {
+		sc.ranges = make([][2]int, n)
+	} else {
+		sc.ranges = sc.ranges[:n]
+	}
+	if cap(sc.slots) < n {
+		sc.slots = make([][]byte, n)
+	} else {
+		sc.slots = sc.slots[:n]
+	}
+	return sc
+}
+
+func r2010ReleaseSlotEncodeScratch(sc *r2010SlotEncodeScratch) {
+	if cap(sc.buf) > 65536 || cap(sc.ranges) > 256 || cap(sc.slots) > 256 {
+		return
+	}
+	clear(sc.slots)
+	sc.buf = sc.buf[:0]
+	sc.ranges = sc.ranges[:0]
+	sc.slots = sc.slots[:0]
+	r2010SlotEncodePool.Put(sc)
+}
+
 // sendContainerContent 把容器窗口的全部槽位内容发送给玩家（打开时调用）。
 func (s *Server) sendContainerContent(player *session, container *containerState) {
 	container.mu.Lock()
 	containerSlots := len(container.slots)
-	slots := make([][]byte, 0, containerSlots+36)
-	for _, stack := range container.slots {
-		slots = append(slots, stack.AppendSlot(nil))
+	total := containerSlots + 36
+	sc := r2010AcquireSlotEncodeScratch(total)
+	defer r2010ReleaseSlotEncodeScratch(sc)
+	buf := sc.buf
+	rangeSlice := sc.ranges
+	for i, stack := range container.slots {
+		start := len(buf)
+		buf = stack.AppendSlot(buf)
+		rangeSlice[i] = [2]int{start, len(buf)}
 	}
 	container.mu.Unlock()
 	// 玩家物品栏部分（主背包 + 快捷栏）。
 	for index := 0; index < 36; index++ {
 		stack := player.inventory.Get(containerPlayerInvSlot(index))
-		slots = append(slots, stack.AppendSlot(nil))
+		start := len(buf)
+		buf = stack.AppendSlot(buf)
+		rangeSlice[containerSlots+index] = [2]int{start, len(buf)}
 	}
+	sc.buf = buf
+	slots := sc.slots
+	for i, r := range rangeSlice {
+		slots[i] = buf[r[0]:r[1]]
+	}
+	var cursorBuf [64]byte
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
 }
 
 // containerPlayerInvSlot 把容器菜单中玩家部分的槽位（0–35）映射到物品栏槽位：
@@ -1774,7 +1858,7 @@ func loomResultSlotClick(backing slotBacking, click protocol.ContainerClick) boo
 // handleContainerClick 处理窗口点击（Container Click 包）。
 // 由会话读循环调用。
 func (s *Server) handleContainerClick(player *session, click protocol.ContainerClick) {
-	if player.dead.Load() {
+	if player.dead.Load() || player.gameModeID() == uint8(config.GameModeSpectator) {
 		return
 	}
 	var (
@@ -1787,16 +1871,31 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 		backing = craftSlotBacking{player: player, state: player.invCraftState(), windowZero: true}
 		windowID = protocol.PlayerInventoryWindowID
 	case player.getOpenCraft() != nil && click.WindowID == player.windowID:
-		backing = craftSlotBacking{player: player, state: player.getOpenCraft()}
+		state := player.getOpenCraft()
+		if !s.craftStillValid(player, state) {
+			s.closeCrafting(player, true)
+			return
+		}
+		backing = craftSlotBacking{player: player, state: state}
 		windowID = player.windowID
 	case player.getOpenEnder() && click.WindowID == player.windowID:
 		backing = enderSlotBacking{player: player}
 		windowID = player.windowID
 	case player.getStonecutter() != nil && click.WindowID == player.windowID:
-		backing = stonecutterSlotBacking{player: player, state: player.getStonecutter()}
+		state := player.getStonecutter()
+		if !s.stonecutterStillValid(player, state) {
+			s.closeStonecutter(player, true)
+			return
+		}
+		backing = stonecutterSlotBacking{player: player, state: state}
 		windowID = player.windowID
 	case player.getSmithing() != nil && click.WindowID == player.windowID:
-		backing = smithingSlotBacking{player: player, state: player.getSmithing()}
+		state := player.getSmithing()
+		if !s.smithingStillValid(player, state) {
+			s.closeSmithing(player, true)
+			return
+		}
+		backing = smithingSlotBacking{player: player, state: state}
 		windowID = player.windowID
 	case player.getAnvil() != nil && click.WindowID == player.windowID:
 		state := player.getAnvil()
@@ -1864,10 +1963,15 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			s.closeContainer(player, true)
 			return
 		}
+		if container.merchant != nil && !s.merchantStillValid(player, container.merchant) {
+			s.closeContainer(player, true)
+			return
+		}
 		// 箱子船/箱子矿车/箱子驴没有方块；窗口只要求实体仍存在。方块容器
-		// 继续做距离校验。
+		// 继续做维度与距离校验。
 		if container.vehicle == nil && container.mob == nil && container.merchant == nil &&
-			!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2]) {
+			(player.dimensionID() != container.dim ||
+				!player.withinContainerReach(container.pos[0], container.pos[1], container.pos[2])) {
 			s.closeContainer(player, true)
 			return
 		}
@@ -1984,55 +2088,48 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 	default:
 		cursor, pendingThrowDrop = s.applyContainerClickDeferred(player, backing, working, cursor, click)
 	}
-	if craft, ok := backing.(craftSlotBacking); ok {
-		working[0] = craft.resultOf(working) // 结果槽随合成格刷新
-	}
-	if stonecutter, ok := backing.(stonecutterSlotBacking); ok {
+	switch b := backing.(type) {
+	case craftSlotBacking:
+		working[0] = b.resultOf(working) // 结果槽随合成格刷新
+	case stonecutterSlotBacking:
 		// 输入变化后同步选中下标（类型变化会清空选择）与结果槽。
-		stonecutter.state.setInput(working[stonecutterInputSlot])
-		s.syncStonecutterSelection(player, stonecutter.state)
-		working[stonecutterResultSlot] = stonecutter.state.resultStack()
-	}
-	if smithing, ok := backing.(smithingSlotBacking); ok {
+		b.state.setInput(working[stonecutterInputSlot])
+		s.syncStonecutterSelection(player, b.state)
+		working[stonecutterResultSlot] = b.state.resultStack()
+	case smithingSlotBacking:
 		// 输入变化后同步输入再刷新结果槽（结果依赖当前输入）。
 		for i := 0; i < 3; i++ {
-			smithing.state.setInput(i, working[i])
+			b.state.setInput(i, working[i])
 		}
-		working[smithingResultSlot] = smithing.state.resultStack()
-	}
-	if anvil, ok := backing.(anvilSlotBacking); ok {
+		working[smithingResultSlot] = b.state.resultStack()
+	case anvilSlotBacking:
 		// 输入/名称变化后重算结果与成本（结果槽随工作副本刷新）。
-		anvil.state.setInputs(working[anvilInputSlot], working[anvilAdditionSlot])
-		working[anvilResultSlot] = s.refreshAnvil(player, anvil.state).result
-	}
-	if grindstone, ok := backing.(grindstoneSlotBacking); ok {
+		b.state.setInputs(working[anvilInputSlot], working[anvilAdditionSlot])
+		working[anvilResultSlot] = s.refreshAnvil(player, b.state).result
+	case grindstoneSlotBacking:
 		// 输入变化后重算结果（结果槽随工作副本刷新）。
-		grindstone.state.setInputs(working[grindstoneInputSlot], working[grindstoneAdditionSlot])
-		working[grindstoneResultSlot] = grindstone.state.refreshResult()
-	}
-	if enchanting, ok := backing.(enchantingSlotBacking); ok {
+		b.state.setInputs(working[grindstoneInputSlot], working[grindstoneAdditionSlot])
+		working[grindstoneResultSlot] = b.state.refreshResult()
+	case enchantingSlotBacking:
 		// 输入变化后重算选项（原版 slotsChanged）并同步数据槽。
-		enchanting.state.setInput(enchantingInputSlot, working[enchantingInputSlot])
-		enchanting.state.setInput(enchantingLapisSlot, working[enchantingLapisSlot])
-		s.refreshEnchantingOptions(enchanting.state)
-		s.sendEnchantingProperties(player, enchanting.state)
-	}
-	if loom, ok := backing.(loomSlotBacking); ok {
+		b.state.setInput(enchantingInputSlot, working[enchantingInputSlot])
+		b.state.setInput(enchantingLapisSlot, working[enchantingLapisSlot])
+		s.refreshEnchantingOptions(b.state)
+		s.sendEnchantingProperties(player, b.state)
+	case loomSlotBacking:
 		// 输入变化后按原版 slotsChanged 重算可选图案与结果。
 		for slot := 0; slot < loomResultSlot; slot++ {
-			loom.state.setInput(slot, working[slot])
+			b.state.setInput(slot, working[slot])
 		}
-		s.syncLoomSelection(player, loom.state)
-		working[loomResultSlot] = loom.state.result()
-	}
-	if cartography, ok := backing.(cartographySlotBacking); ok {
+		s.syncLoomSelection(player, b.state)
+		working[loomResultSlot] = b.state.result()
+	case cartographySlotBacking:
 		for slot := 0; slot < cartographyResultSlot; slot++ {
-			cartography.state.setInput(slot, working[slot])
+			b.state.setInput(slot, working[slot])
 		}
-		working[cartographyResultSlot] = cartography.state.result()
-	}
-	if merchant, ok := backing.(merchantSlotBacking); ok {
-		working[merchantResultSlot] = merchant.OutputFor(working)
+		working[cartographyResultSlot] = b.state.result()
+	case merchantSlotBacking:
+		working[merchantResultSlot] = b.OutputFor(working)
 	}
 
 	// 共享容器原子 CAS 提交：持锁校验容器未关闭且本次修改涉及的共享槽位未被并发
@@ -2060,6 +2157,7 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 
 	// 只有真正下发槽位更新时才推进状态号：windowState 必须等于最后发给
 	// 客户端的槽位状态号，否则下一次合法点击会被误判为失步（例如空点击）。
+	var slotBuf [64]byte
 	stateSent := false
 	for i := range working {
 		if !working[i].Equal(before[i]) {
@@ -2070,12 +2168,12 @@ func (s *Server) handleContainerClick(player *session, click protocol.ContainerC
 			if i >= sharedCount {
 				backing.Set(i, working[i])
 			}
-			player.tryWrite(protocol.EncodeSetContainerSlot(windowID, player.windowState, int16(i), working[i].AppendSlot(nil)))
+			player.tryWrite(protocol.EncodeSetContainerSlot(windowID, player.windowState, int16(i), working[i].AppendSlot(slotBuf[:0])))
 		}
 	}
 	if !cursor.Equal(player.getCursor()) {
 		player.setCursor(cursor)
-		player.tryWrite(protocol.EncodeSetCursorItem(cursor.AppendSlot(nil)))
+		player.tryWrite(protocol.EncodeSetCursorItem(cursor.AppendSlot(slotBuf[:0])))
 	}
 	// 信标：支付物品进入支付槽即生效（近似原版 GUI 的确认按钮，见 blocks.go）。
 	if simple, ok := backing.(containerSlotBacking); ok {
@@ -2125,12 +2223,29 @@ func (s *Server) resyncWindowContents(player *session, windowID int32, backing s
 // sendWindowSlots 按当前槽位快照发送整个窗口内容（末影箱等没有专用发送函数
 // 的窗口）。槽位与光标均由会话串行访问，调用点不持容器锁。
 func (s *Server) sendWindowSlots(player *session, windowID int32, backing slotBacking) {
-	slots := make([][]byte, 0, backing.SlotCount())
-	for i := 0; i < backing.SlotCount(); i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	n := backing.SlotCount()
+	var cursorBuf [64]byte
+	if n == 0 {
+		player.tryWrite(protocol.EncodeContainerSetContent(
+			windowID, player.windowState, nil, player.getCursor().AppendSlot(cursorBuf[:0])))
+		return
+	}
+	sc := r2010AcquireSlotEncodeScratch(n)
+	defer r2010ReleaseSlotEncodeScratch(sc)
+	buf := sc.buf
+	rangeSlice := sc.ranges
+	for i := 0; i < n; i++ {
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		rangeSlice[i] = [2]int{start, len(buf)}
+	}
+	sc.buf = buf
+	slots := sc.slots
+	for i, r := range rangeSlice {
+		slots[i] = buf[r[0]:r[1]]
 	}
 	player.tryWrite(protocol.EncodeContainerSetContent(
-		windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
 }
 
 // slotPlacer 是可选接口：窗口 backing 可限制可放入槽位的物品

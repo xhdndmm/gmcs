@@ -54,15 +54,82 @@ var (
 // 坐标省略时使用命令来源位置。结构只使用目标方块所在的区块（与原版
 // /place structure 一致），起点高度由结构生成器按地形决定；jigsaw 在
 // 指定坐标放置起点，并用 target_pool 覆盖连接展开。
+func r1710IsSpaceASCII(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func r1710TrimSpaceASCII(s string) string {
+	start := 0
+	for start < len(s) && r1710IsSpaceASCII(s[start]) {
+		start++
+	}
+	end := len(s)
+	for end > start && r1710IsSpaceASCII(s[end-1]) {
+		end--
+	}
+	if start < end && (s[start] >= 0x80 || s[end-1] >= 0x80) {
+		return strings.TrimSpace(s[start:end])
+	}
+	return s[start:end]
+}
+
+func r1710HasNonSpaceASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !r1710IsSpaceASCII(s[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func r1710TrimQuotesASCII(s string) string {
+	s = r1710TrimSpaceASCII(s)
+	start := 0
+	for start < len(s) && (s[start] == '"' || s[start] == '\'') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == '"' || s[end-1] == '\'') {
+		end--
+	}
+	return s[start:end]
+}
+
+func r1710FieldsASCII(s string, dst []string) []string {
+	dst = dst[:0]
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n && r1710IsSpaceASCII(s[i]) {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		if s[i] >= 0x80 {
+			return append(dst[:0], strings.Fields(s)...)
+		}
+		start := i
+		for i < n && !r1710IsSpaceASCII(s[i]) {
+			if s[i] >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			i++
+		}
+		dst = append(dst, s[start:i])
+	}
+	return dst
+}
+
 func (s *Server) handlePlaceCommand(player *session, source commandSource, argument string) (out commandResult) {
 	var fieldBuf [12]string
-	fields := r1202FieldsASCII(argument, fieldBuf[:0])
+	fields := r1710FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(
 			"用法：/place feature|structure <名称> [x y z] | /place jigsaw <起点池> <目标池> [x y z] | /place template <模板> [x y z] [rotation] [mirror] [blocks|entities]"))
 		return
 	}
-	kind := r1202ToLowerASCII(fields[0])
+	kind := toLowerIfNeeded(fields[0])
 	if kind == "template" {
 		return s.handlePlaceTemplateCommand(player, source, fields)
 	}
@@ -271,15 +338,27 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 	}
 	players := s.playerSnapshot()
 	changed := 0
+	var lastChunkPos [2]int
+	var lastFlags uint8
+	lastChunkValid := false
 	for _, pos := range positions {
 		chunkPos := [2]int{pos[0] >> 4, pos[2] >> 4}
-		flags := chunkFlags[chunkPos]
+		var flags uint8
+		if lastChunkValid && chunkPos == lastChunkPos {
+			flags = lastFlags
+		} else {
+			flags = chunkFlags[chunkPos]
+			lastChunkPos = chunkPos
+			lastFlags = flags
+			lastChunkValid = true
+		}
 		if flags&placeChunkLoaded == 0 {
 			if _, err := w.Chunk(chunkPos[0], chunkPos[1]); err != nil {
 				continue
 			}
 			flags |= placeChunkLoaded
 			chunkFlags[chunkPos] = flags
+			lastFlags = flags
 		}
 		state := final[pos]
 		old := w.BlockAt(pos[0], pos[1], pos[2])
@@ -294,7 +373,9 @@ func (s *Server) applyPlacementChangesWithMode(dim world.Dimension, w *world.Wor
 		}
 		s.broadcastBlockUpdateNoLightTo(players, dim, pos[0], pos[1], pos[2], int32(state))
 		if flags&placeChunkLight == 0 {
-			chunkFlags[chunkPos] = flags | placeChunkLight
+			flags |= placeChunkLight
+			chunkFlags[chunkPos] = flags
+			lastFlags = flags
 		}
 		changed++
 		if !strict {
@@ -412,7 +493,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	if index < len(fields) {
-		switch r1202ToLowerASCII(fields[index]) {
+		switch toLowerIfNeeded(fields[index]) {
 		case "none":
 			rotation = "none"
 			index++
@@ -428,7 +509,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	if index < len(fields) {
-		switch r1202ToLowerASCII(fields[index]) {
+		switch toLowerIfNeeded(fields[index]) {
 		case "none":
 			mirror = "none"
 			index++
@@ -459,7 +540,7 @@ func (s *Server) handlePlaceTemplateCommand(player *session, source commandSourc
 		}
 	}
 	for ; index < len(fields); index++ {
-		switch r1202ToLowerASCII(fields[index]) {
+		switch toLowerIfNeeded(fields[index]) {
 		case "strict":
 			strict = true
 		case "blocks":
@@ -601,14 +682,13 @@ func isSafePlaceResourceName(name string) bool {
 	if name == "" || len(name) > placeMaxResourceNameBytes {
 		return false
 	}
-	if strings.Contains(name, "..") || strings.ContainsRune(name, '\\') {
-		return false
-	}
+	var prev byte
 	for i := 0; i < len(name); i++ {
 		c := name[i]
-		if c <= 0x20 || c == 0x7f {
+		if c <= 0x20 || c == 0x7f || c == '\\' || (c == '.' && prev == '.') {
 			return false
 		}
+		prev = c
 	}
 	return true
 }
@@ -655,7 +735,7 @@ func (s *Server) spawnTemplateEntities(player *session, source commandSource, en
 		b = strconv.AppendFloat(b, entity.Y, 'f', -1, 64)
 		b = append(b, ' ')
 		b = strconv.AppendFloat(b, entity.Z, 'f', -1, 64)
-		if r1202TrimSpaceASCII(entity.NBT) != "" {
+		if r1710HasNonSpaceASCII(entity.NBT) {
 			b = append(b, ' ')
 			b = append(b, entity.NBT...)
 		}

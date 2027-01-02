@@ -6,6 +6,7 @@ package world
 
 import (
 	"log/slog"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -133,7 +134,10 @@ func resolveVanillaBlockID(id uint16, warned *sync.Map) (uint16, []int32) {
 	}
 	newLen := len(old)
 	if idx >= newLen {
-		newLen = idx + 64
+		newLen = len(old) * 2
+		if newLen <= idx {
+			newLen = idx + 64
+		}
 	}
 	grown := make([]int32, newLen)
 	copy(grown, old)
@@ -155,6 +159,9 @@ func resolveVanillaBlockID(id uint16, warned *sync.Map) (uint16, []int32) {
 
 // GenerateChunk 实现 Generator。
 func (g *VanillaGenerator) GenerateChunk(x, z int) *Chunk {
+	if g == nil {
+		return FlatGenerator{}.GenerateChunk(x, z)
+	}
 	g.genSem <- struct{}{}
 	defer func() { <-g.genSem }()
 	session := g.pool.Get().(*vanilla.Router)
@@ -238,24 +245,36 @@ func (g *VanillaGenerator) biomeGrid(session *vanilla.Router, minX, minZ int) [1
 	}
 	source.ResetCache()
 	var (
-		lastName string
-		lastID   uint16
-		hasLast  bool
+		cacheNames [4]string
+		cacheIDs   [4]uint16
+		cacheLen   int
 	)
 	for gridZ := 0; gridZ < 4; gridZ++ {
 		for gridX := 0; gridX < 4; gridX++ {
 			name := source.BiomeAtBlock(minX+gridX*4+2, 64, minZ+gridZ*4+2)
-			if hasLast && name == lastName {
-				grid[gridZ*4+gridX] = lastID
+			found := false
+			for i := 0; i < cacheLen; i++ {
+				if cacheNames[i] == name {
+					grid[gridZ*4+gridX] = cacheIDs[i]
+					found = true
+					break
+				}
+			}
+			if found {
 				continue
 			}
 			id := uint16(BiomePlains)
 			if resolved, ok := registry.SyncEntryID("minecraft:worldgen/biome", name); ok {
 				id = uint16(resolved)
 			}
-			lastName = name
-			lastID = id
-			hasLast = true
+			if cacheLen < len(cacheNames) {
+				cacheNames[cacheLen] = name
+				cacheIDs[cacheLen] = id
+				cacheLen++
+			} else {
+				cacheNames[0] = name
+				cacheIDs[0] = id
+			}
 			grid[gridZ*4+gridX] = id
 		}
 	}
@@ -278,6 +297,9 @@ func generatedInts(value any) ([]int, bool) {
 		case int:
 			result = append(result, number)
 		case float64:
+			if math.IsNaN(number) || math.IsInf(number, 0) {
+				return nil, false
+			}
 			result = append(result, int(number))
 		default:
 			return nil, false
@@ -301,7 +323,7 @@ func SurfaceBlockState(block vanilla.SurfaceBlock) (uint16, bool) {
 // SpawnHint 是 world.FindSpawn 的可选廉价提示：用群系源跳过海洋/河流，
 // 避免为每个出生点候选列生成完整区块。原版出生点搜索不会在海洋中心落地。
 func (g *VanillaGenerator) SpawnHint(x, z int) bool {
-	if g.dimension != DimensionOverworld {
+	if g == nil || g.dimension != DimensionOverworld {
 		return true
 	}
 	session := g.pool.Get().(*vanilla.Router)
@@ -317,6 +339,9 @@ func (g *VanillaGenerator) SpawnHint(x, z int) bool {
 // SurfaceY 实现 Generator。原版生成器没有独立的纯函数高度图，
 // 这里按区块生成一次并缓存每列最高固体方块，供出生点搜索使用。
 func (g *VanillaGenerator) SurfaceY(x, z int) int {
+	if g == nil {
+		return FlatGroundLevel
+	}
 	pos := ChunkPos{X: x >> 4, Z: z >> 4}
 	value, ok := g.heights.Load(pos)
 	if !ok {
@@ -342,5 +367,8 @@ func (g *VanillaGenerator) SurfaceY(x, z int) int {
 
 // Dimension 实现 Generator。
 func (g *VanillaGenerator) Dimension() Dimension {
+	if g == nil {
+		return DimensionOverworld
+	}
 	return g.dimension
 }

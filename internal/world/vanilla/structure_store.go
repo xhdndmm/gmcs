@@ -6,11 +6,11 @@ package vanilla
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -195,8 +195,18 @@ func (s *structureStartStore) path(key structureStartKey) string {
 	if strings.ContainsAny(dimension, `/\`) || strings.Contains(dimension, "..") || dimension == "." {
 		return ""
 	}
-	return filepath.Join(s.dir,
-		fmt.Sprintf("%s_%d_%d_%d_%d.json", dimension, key.seed, key.set, key.originX, key.originZ))
+	var buf [128]byte
+	b := append(buf[:0], dimension...)
+	b = append(b, '_')
+	b = strconv.AppendInt(b, key.seed, 10)
+	b = append(b, '_')
+	b = strconv.AppendInt(b, int64(key.set), 10)
+	b = append(b, '_')
+	b = strconv.AppendInt(b, int64(key.originX), 10)
+	b = append(b, '_')
+	b = strconv.AppendInt(b, int64(key.originZ), 10)
+	b = append(b, ".json"...)
+	return filepath.Join(s.dir, string(b))
 }
 
 const (

@@ -159,6 +159,7 @@ func Encode(root Compound) ([]byte, error) {
 		return nil, err
 	}
 	var out bytes.Buffer
+	out.Grow(payload.Len()/2 + 32)
 	writer := gzipWriterPool.Get().(*gzip.Writer)
 	writer.Reset(&out)
 	_, writeErr := writer.Write(payload.Bytes())
@@ -720,23 +721,35 @@ func encodeCompound(buf *bytes.Buffer, compound Compound, depth int) error {
 	if depth > MaxDepth {
 		return errors.New("NBT 嵌套过深")
 	}
+	n := len(compound)
+	if n == 0 {
+		buf.WriteByte(TagEnd)
+		return nil
+	}
+	if n == 1 {
+		for key, value := range compound {
+			if err := encodeCompoundEntry(buf, key, value, depth); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte(TagEnd)
+		return nil
+	}
 	// 按 key 排序保证同一状态编码稳定；<=16 键无需堆分配排序切片。
 	var stackKeys [16]string
 	var keys []string
-	if len(compound) <= len(stackKeys) {
+	if n <= len(stackKeys) {
 		keys = stackKeys[:0]
 		for key := range compound {
 			keys = append(keys, key)
 		}
 	} else {
-		keys = make([]string, 0, len(compound))
+		keys = make([]string, 0, n)
 		for key := range compound {
 			keys = append(keys, key)
 		}
 	}
-	if len(keys) > 1 {
-		slices.Sort(keys)
-	}
+	slices.Sort(keys)
 	for _, key := range keys {
 		if err := encodeCompoundEntry(buf, key, compound[key], depth); err != nil {
 			return err

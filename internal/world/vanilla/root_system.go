@@ -55,20 +55,41 @@ func parseRootSystemConfiguration(raw json.RawMessage) (*rootSystemConfiguration
 	if encoded.RootRadius <= 0 {
 		encoded.RootRadius = 3
 	}
+	if encoded.RootRadius > 16 {
+		encoded.RootRadius = 16
+	}
 	if encoded.RootAttempts <= 0 {
 		encoded.RootAttempts = 20
+	}
+	if encoded.RootAttempts > 256 {
+		encoded.RootAttempts = 256
 	}
 	if encoded.RootColumnHeight <= 0 {
 		encoded.RootColumnHeight = 100
 	}
+	if encoded.RootColumnHeight > 384 {
+		encoded.RootColumnHeight = 384
+	}
 	if encoded.HangingRadius <= 0 {
 		encoded.HangingRadius = 3
+	}
+	if encoded.HangingRadius > 16 {
+		encoded.HangingRadius = 16
 	}
 	if encoded.HangingAttempts <= 0 {
 		encoded.HangingAttempts = 20
 	}
+	if encoded.HangingAttempts > 256 {
+		encoded.HangingAttempts = 256
+	}
 	if encoded.HangingSpan <= 0 {
 		encoded.HangingSpan = 2
+	}
+	if encoded.HangingSpan > 16 {
+		encoded.HangingSpan = 16
+	}
+	if encoded.RequiredSpace > 384 {
+		encoded.RequiredSpace = 384
 	}
 	return &rootSystemConfiguration{
 		rootRadius:       encoded.RootRadius,
@@ -100,6 +121,9 @@ func parseRootStateProvider(raw json.RawMessage) (SurfaceBlock, error) {
 }
 
 func (r *Router) placeRootSystem(chunk *GeneratedChunk, random *legacyRandom, raw json.RawMessage, x, y, z int) {
+	if chunk == nil || random == nil {
+		return
+	}
 	configuration, err := parseRootSystemConfiguration(raw)
 	if err != nil {
 		return

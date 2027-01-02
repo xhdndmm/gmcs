@@ -16,8 +16,11 @@ import (
 // EncodeEncryptionRequest 编码 Encryption Request（官名 hello，1.20.5+ 含
 // shouldAuthenticate 字段）。
 func EncodeEncryptionRequest(serverID string, publicKey, verifyToken []byte, shouldAuthenticate bool) []byte {
-	capHint := 1 + 5 + len(serverID) + 5 + len(publicKey) + 5 + len(verifyToken) + 1
-	packet := AppendVarInt(make([]byte, 0, capHint), int32(LoginPacketIDEncryptionRequest))
+	size := varIntLen(int32(LoginPacketIDEncryptionRequest)) +
+		varIntLen(int32(len(serverID))) + len(serverID) +
+		varIntLen(int32(len(publicKey))) + len(publicKey) +
+		varIntLen(int32(len(verifyToken))) + len(verifyToken) + 1
+	packet := AppendVarInt(make([]byte, 0, size), int32(LoginPacketIDEncryptionRequest))
 	packet = appendString(packet, serverID)
 	packet = appendByteArray(packet, publicKey)
 	packet = appendByteArray(packet, verifyToken)
@@ -65,14 +68,23 @@ func VerifyTokenEqual(a, b []byte) bool {
 // SHA-1(serverID + sharedSecret + publicKeyDER)，以十六进制大端有符号整数
 // 表示（最高位为 1 时结果带负号前缀）。
 func ServerHash(serverID string, sharedSecret, publicKey []byte) string {
-	hash := sha1.New()
-	if serverID != "" {
-		_, _ = io.WriteString(hash, serverID)
-	}
-	hash.Write(sharedSecret)
-	hash.Write(publicKey)
 	var digest [sha1.Size]byte
-	hash.Sum(digest[:0])
+	total := len(serverID) + len(sharedSecret) + len(publicKey)
+	var r2001Stack [512]byte
+	if total <= len(r2001Stack) {
+		n := copy(r2001Stack[:], serverID)
+		n += copy(r2001Stack[n:], sharedSecret)
+		n += copy(r2001Stack[n:], publicKey)
+		digest = sha1.Sum(r2001Stack[:n])
+	} else {
+		hash := sha1.New()
+		if serverID != "" {
+			_, _ = io.WriteString(hash, serverID)
+		}
+		hash.Write(sharedSecret)
+		hash.Write(publicKey)
+		hash.Sum(digest[:0])
+	}
 
 	// 与 Java BigInteger（有符号大端）的十六进制表示一致。
 	negative := digest[0]&0x80 != 0
@@ -150,6 +162,19 @@ func (c *cfb8) XORKeyStream(dst, src []byte) {
 		return
 	}
 	if c.block16 {
+		if len(src) == 1 {
+			in := src[0]
+			c.block.Encrypt(c.tmp16[:], c.iv16[:])
+			out := in ^ c.tmp16[0]
+			dst[0] = out
+			copy(c.iv16[:15], c.iv16[1:])
+			if c.decrypt {
+				c.iv16[15] = in
+			} else {
+				c.iv16[15] = out
+			}
+			return
+		}
 		const chunkSize = 256
 		win := &c.win
 		copy(win[:16], c.iv16[:])

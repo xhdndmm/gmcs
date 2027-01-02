@@ -223,12 +223,12 @@ func (s *Server) sendEnchantingContent(player *session) {
 		return
 	}
 	backing := enchantingSlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, enchantingSlots)
+	var slotsBuf [enchantingSlots][]byte
 	for i := 0; i < enchantingSlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+		slotsBuf[i] = backing.Get(i).AppendSlot(nil)
 	}
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slotsBuf[:], player.getCursor().AppendSlot(nil)))
 }
 
 // sendEnchantingSlot 把单个槽位变更发送给玩家。
@@ -340,6 +340,8 @@ func (s *Server) refreshEnchantingOptions(state *enchantingState) {
 	}
 	var enchantClue [enchantingOptionCount]int32
 	var levelClue [enchantingOptionCount]int32
+	var listBuf [64]enchantmentInstance
+	var resultBuf [8]enchantmentInstance
 	for slot := int32(0); slot < enchantingOptionCount; slot++ {
 		enchantClue[slot] = -1
 		levelClue[slot] = -1
@@ -348,7 +350,7 @@ func (s *Server) refreshEnchantingOptions(state *enchantingState) {
 			continue
 		}
 		// 与原版一致：每个选项先以 seed+slot 重播随机源再取候选。
-		list := enchantingResults(&rng, int64(seed), input, slot, cost)
+		list := r1608EnchantingResultsInto(&rng, int64(seed), input, slot, cost, listBuf[:0], resultBuf[:0])
 		if len(list) == 0 {
 			continue
 		}
@@ -371,6 +373,40 @@ func (s *Server) countBookshelves(dim world.Dimension, pos [3]int) int32 {
 	if w == nil {
 		return 0
 	}
+	const (
+		r1608FlagProvider    uint8 = 1
+		r1608FlagTransmitter uint8 = 2
+	)
+	type r1608CacheEntry struct {
+		state uint16
+		flags uint8
+		valid bool
+	}
+	var cache [4]r1608CacheEntry
+	cacheLen := 0
+	lookupFlags := func(st uint16) uint8 {
+		for i := 0; i < cacheLen; i++ {
+			if cache[i].state == st {
+				return cache[i].flags
+			}
+		}
+		var flags uint8
+		if name, ok := registry.BlockNameByState(st); ok {
+			if blockID, ok := registry.StaticEntryID("minecraft:block", name); ok {
+				if registry.EnchantmentPowerProvider(blockID) {
+					flags |= r1608FlagProvider
+				}
+				if registry.EnchantmentPowerTransmitter(blockID) {
+					flags |= r1608FlagTransmitter
+				}
+			}
+		}
+		if cacheLen < len(cache) {
+			cache[cacheLen] = r1608CacheEntry{state: st, flags: flags, valid: true}
+			cacheLen++
+		}
+		return flags
+	}
 	count := int32(0)
 	for dx := -2; dx <= 2; dx++ {
 		for dz := -2; dz <= 2; dz++ {
@@ -378,8 +414,10 @@ func (s *Server) countBookshelves(dim world.Dimension, pos [3]int) int32 {
 				continue
 			}
 			for dy := 0; dy <= 1; dy++ {
-				if s.isBookshelf(w, pos[0]+dx, pos[1]+dy, pos[2]+dz) &&
-					s.isPowerTransmitter(w, pos[0]+dx/2, pos[1]+dy, pos[2]+dz/2) {
+				if lookupFlags(w.BlockAt(pos[0]+dx, pos[1]+dy, pos[2]+dz))&r1608FlagProvider == 0 {
+					continue
+				}
+				if lookupFlags(w.BlockAt(pos[0]+dx/2, pos[1]+dy, pos[2]+dz/2))&r1608FlagTransmitter != 0 {
 					count++
 				}
 			}
@@ -441,6 +479,19 @@ func enchantmentCost(rng *javaRandom, slot, bookshelves, value int32) int32 {
 // 以 seed+slot 重播随机源，用 EnchantmentHelper.selectEnchantment（dsq.b）按
 // 成本计算候选附魔列表，最后处理附魔书的「至多保留一个附魔」特例。
 func enchantingResults(rng *javaRandom, seed int64, stack item.Stack, slot, cost int32) []enchantmentInstance {
+	var listBuf [64]enchantmentInstance
+	var resultBuf [8]enchantmentInstance
+	res := r1608EnchantingResultsInto(rng, seed, stack, slot, cost, listBuf[:0], resultBuf[:0])
+	if len(res) == 0 {
+		return nil
+	}
+	out := make([]enchantmentInstance, len(res))
+	copy(out, res)
+	return out
+}
+
+// r1608EnchantingResultsInto 与 enchantingResults 语义完全一致，使用调用方提供的缓冲避免堆分配。
+func r1608EnchantingResultsInto(rng *javaRandom, seed int64, stack item.Stack, slot, cost int32, listBuf, resultBuf []enchantmentInstance) []enchantmentInstance {
 	value, ok := registry.EnchantableValue(stack.ItemID)
 	if !ok {
 		return nil
@@ -455,8 +506,8 @@ func enchantingResults(rng *javaRandom, seed int64, stack item.Stack, slot, cost
 		level = 1
 	}
 
-	list := availableEnchantmentsByLevel(level, stack)
-	result := make([]enchantmentInstance, 0, 4)
+	list := r1608AvailableEnchantmentsInto(level, stack, listBuf[:0])
+	result := resultBuf[:0]
 	if len(list) > 0 {
 		if inst, ok := weightedPick(rng, list); ok {
 			result = append(result, inst)
@@ -495,8 +546,20 @@ func bookEnchantmentTrim(rng *javaRandom, stack item.Stack, result []enchantment
 // 「从最高等级向下第一个满足 minCost ≤ level ≤ maxCost」的等级。
 // 普通书（isBook）不受 supported_items 限制。
 func availableEnchantmentsByLevel(level int32, stack item.Stack) []enchantmentInstance {
+	var buf [64]enchantmentInstance
+	res := r1608AvailableEnchantmentsInto(level, stack, buf[:0])
+	if len(res) == 0 {
+		return nil
+	}
+	out := make([]enchantmentInstance, len(res))
+	copy(out, res)
+	return out
+}
+
+// r1608AvailableEnchantmentsInto 与 availableEnchantmentsByLevel 语义一致，复用调用方提供的缓冲。
+func r1608AvailableEnchantmentsInto(level int32, stack item.Stack, out []enchantmentInstance) []enchantmentInstance {
 	isBook := stack.ItemID == enchantingBookItemID()
-	out := make([]enchantmentInstance, 0, min(16, len(registry.EnchantmentsInEnchantingTable)))
+	out = out[:0]
 	// 保持 in_enchanting_table 的标签定义顺序（影响加权随机的序列）。
 	for _, id := range registry.EnchantmentsInEnchantingTable {
 		// 原版筛选：supported_items 含物品且（primary_items 缺省或命中）；

@@ -51,8 +51,11 @@ var chorusFlowerAge5Block = SurfaceBlock{
 
 func chorusConnectsAt(world *featureWorld, x, y, z int, isDown bool) bool {
 	id := world.BlockIDAt(x, y, z)
-	if id == blockIDAir {
+	if r1603IsAirID(id) {
 		return false
+	}
+	if id == blockIDEndStone {
+		return isDown
 	}
 	return chorusConnects(SurfaceBlockByID(id).Name, isDown)
 }
@@ -85,7 +88,7 @@ func chorusAllNeighborsEmpty(world *featureWorld, x, y, z int, excludeDir int) b
 		if i == excludeDir {
 			continue
 		}
-		if !world.BlockAt(x+d[0], y, z+d[1]).IsAir() {
+		if !r1603IsAirID(world.BlockIDAt(x+d[0], y, z+d[1])) {
 			return false
 		}
 	}
@@ -117,8 +120,8 @@ func growChorusTreeRecursive(world *featureWorld, bx, by, bz int, random *legacy
 			oppIdx := (dirIdx + 2) & 3
 			nx, ny, nz := bx+d[0], by+height, bz+d[1]
 			if absInt(nx-ox) < maxHorizDist && absInt(nz-oz) < maxHorizDist &&
-				world.BlockAt(nx, ny, nz).IsAir() &&
-				world.BlockAt(nx, ny-1, nz).IsAir() &&
+				r1603IsAirID(world.BlockIDAt(nx, ny, nz)) &&
+				r1603IsAirID(world.BlockIDAt(nx, ny-1, nz)) &&
 				chorusAllNeighborsEmpty(world, nx, ny, nz, oppIdx) {
 				branched = true
 				world.SetBlock(nx, ny, nz, chorusStateWithConnections(world, nx, ny, nz))
@@ -137,7 +140,7 @@ func (r *Router) placeChorusPlantInWorld(chunk *GeneratedChunk, world *featureWo
 	if world == nil {
 		world = r.newFeatureWorld(chunk)
 	}
-	if !world.BlockAt(x, y, z).IsAir() || world.BlockAt(x, y-1, z).Name != "minecraft:end_stone" {
+	if !r1603IsAirID(world.BlockIDAt(x, y, z)) || world.BlockIDAt(x, y-1, z) != blockIDEndStone {
 		return
 	}
 	world.SetBlock(x, y, z, chorusStateWithConnections(world, x, y, z))
@@ -159,7 +162,7 @@ func (r *Router) placeEndIslandInWorld(chunk *GeneratedChunk, world *featureWorl
 		for dx := minOff; dx <= maxOff; dx++ {
 			for dz := minOff; dz <= maxOff; dz++ {
 				if float32(dx*dx+dz*dz) <= lim {
-					world.SetBlock(x+dx, y+dy, z+dz, SurfaceBlock{Name: "minecraft:end_stone"})
+					world.SetBlockID(x+dx, y+dy, z+dz, blockIDEndStone)
 				}
 			}
 		}
@@ -170,17 +173,18 @@ func (r *Router) placeEndIslandInWorld(chunk *GeneratedChunk, world *featureWorl
 func (r *Router) placeEndPlatform(chunk *GeneratedChunk, x, y, z int) {
 	// 原版 EndPlatformFeature：以 fixed_placement 的 y 为原点，
 	// dy=-1 放黑曜石，dy=0..2 清空空气。
+	r1603EnsureBlockIDs()
 	for dx := -2; dx <= 2; dx++ {
 		for dz := -2; dz <= 2; dz++ {
 			for dy := -1; dy <= 2; dy++ {
 				if !chunk.InRange(x+dx, y+dy, z+dz) {
 					continue
 				}
-				name := "minecraft:air"
+				id := blockIDAir
 				if dy == -1 {
-					name = "minecraft:obsidian"
+					id = r1603ObsidianID
 				}
-				chunk.SetBlock(x+dx, y+dy, z+dz, SurfaceBlock{Name: name})
+				chunk.SetBlockID(x+dx, y+dy, z+dz, id)
 			}
 		}
 	}
@@ -448,7 +452,7 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 				continue
 			}
 			pz := z + dz
-			if world.BlockAt(px, y, pz).IsAir() && world.BlockAt(px, y+1, pz).IsAir() {
+			if r1603IsAirID(world.BlockIDAt(px, y, pz)) && r1603IsAirID(world.BlockIDAt(px, y+1, pz)) {
 				openings++
 			}
 		}
@@ -456,6 +460,7 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 	if openings < 1 || openings > 5 {
 		return
 	}
+	r1603EnsureBlockIDs()
 	for dx := minX; dx <= maxX; dx++ {
 		for dy := 3; dy >= -1; dy-- {
 			for dz := minZ; dz <= maxZ; dz++ {
@@ -464,23 +469,23 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 				boundary := dx == minX || dy == -1 || dz == minZ || dx == maxX || dy == 4 || dz == maxZ
 				if boundary {
 					if py >= chunk.MinY && !isSolidBlock(world.BlockAt(px, py-1, pz)) {
-						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cave_air"})
+						world.SetBlockID(px, py, pz, blockIDCaveAir)
 						continue
 					}
 					if !isSolidBlock(current) || current.Name == "minecraft:chest" {
 						continue
 					}
 					if dy == -1 && random.nextIntBounded(4) != 0 {
-						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:mossy_cobblestone"})
+						world.SetBlockID(px, py, pz, r1603MossyCobbleID)
 					} else {
-						world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cobblestone"})
+						world.SetBlockID(px, py, pz, r1603CobbleID)
 					}
 					continue
 				}
 				if current.Name == "minecraft:chest" || current.Name == "minecraft:spawner" {
 					continue
 				}
-				world.SetBlock(px, py, pz, SurfaceBlock{Name: "minecraft:cave_air"})
+				world.SetBlockID(px, py, pz, blockIDCaveAir)
 			}
 		}
 	}
@@ -489,7 +494,7 @@ func (r *Router) placeMonsterRoomInWorld(chunk *GeneratedChunk, world *featureWo
 			px := x + random.nextIntBounded(widthX*2+1) - widthX
 			pz := z + random.nextIntBounded(widthZ*2+1) - widthZ
 			py := y
-			if !world.BlockAt(px, py, pz).IsAir() {
+			if !r1603IsAirID(world.BlockIDAt(px, py, pz)) {
 				continue
 			}
 			solid := 0

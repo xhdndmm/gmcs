@@ -138,11 +138,11 @@ func (s *Server) idleHibernateLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if len(s.playerSnapshot()) > 0 {
-				idleSince = time.Time{}
+			if s.hibernating.Load() {
 				continue
 			}
-			if s.hibernating.Load() {
+			if len(s.playerSnapshot()) > 0 {
+				idleSince = time.Time{}
 				continue
 			}
 			if idleSince.IsZero() {

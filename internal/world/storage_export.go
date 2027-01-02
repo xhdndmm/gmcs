@@ -7,6 +7,9 @@ package world
 // EncodeChunkPayload 导出自有区块负载编码，供地图转换工具写入 gmcs 区域文件。
 // 返回未压缩负载；调用方需要按 gmcs 区域格式进行 zlib 压缩。
 func EncodeChunkPayload(chunk *Chunk) []byte {
+	if chunk == nil {
+		return nil
+	}
 	return encodeChunkPayload(chunk)
 }
 

@@ -33,29 +33,24 @@ const (
 	brainActivityPlayDead
 )
 
+var r1804BrainActivityNames = [brainActivityPlayDead + 1]string{
+	brainActivityNone:     "none",
+	brainActivityCore:     "core",
+	brainActivityIdle:     "idle",
+	brainActivityWork:     "work",
+	brainActivityPlay:     "play",
+	brainActivityRest:     "rest",
+	brainActivityPanic:    "panic",
+	brainActivityFight:    "fight",
+	brainActivityHunt:     "hunt",
+	brainActivityPlayDead: "play_dead",
+}
+
 func (a brainActivity) String() string {
-	switch a {
-	case brainActivityCore:
-		return "core"
-	case brainActivityIdle:
-		return "idle"
-	case brainActivityWork:
-		return "work"
-	case brainActivityPlay:
-		return "play"
-	case brainActivityRest:
-		return "rest"
-	case brainActivityPanic:
-		return "panic"
-	case brainActivityFight:
-		return "fight"
-	case brainActivityHunt:
-		return "hunt"
-	case brainActivityPlayDead:
-		return "play_dead"
-	default:
-		return "none"
+	if int(a) < len(r1804BrainActivityNames) {
+		return r1804BrainActivityNames[a]
 	}
+	return "none"
 }
 
 // brainActivitySpec 是一个可调度 Activity。activity 在同一 brainSpec 内必须
@@ -95,7 +90,7 @@ type brainSpec struct {
 // registerBrainMob 把 kind 注册为 Brain/Activity 驱动生物；同一 kind 只能
 // 注册一次，legacy 路径不再进入。
 func registerBrainMob(kind mobKind, spec *brainSpec) {
-	if int(kind) >= len(mobAISpecs) {
+	if int(kind) < 0 || int(kind) >= len(mobAISpecs) {
 		panic(fmt.Sprintf("brain: mobKind %d out of range", kind))
 	}
 	if mobAISpecs[kind].tick != nil {
@@ -137,15 +132,16 @@ func validateBrainSpec(spec *brainSpec) error {
 	if len(spec.activities) > 32 {
 		return fmt.Errorf("%d activities exceeds 32", len(spec.activities))
 	}
-	seen := make(map[brainActivity]bool, len(spec.activities))
+	var seen uint64
 	for _, act := range spec.activities {
 		if act.activity == brainActivityNone {
 			return fmt.Errorf("activity NONE is reserved")
 		}
-		if seen[act.activity] {
+		bit := uint64(1) << act.activity
+		if seen&bit != 0 {
 			return fmt.Errorf("duplicate activity %s", act.activity)
 		}
-		seen[act.activity] = true
+		seen |= bit
 		if act.priority < 0 {
 			return fmt.Errorf("activity %s priority %d < 0", act.activity, act.priority)
 		}
@@ -159,7 +155,10 @@ func validateBrainSpec(spec *brainSpec) error {
 // tickBrainMob 是 Brain 生物的统一入口：先感知（通用或自定义 sensors），
 // 再按 Activity 优先级调度。
 func tickBrainMob(ctx *aiContext) {
-	if ctx == nil || ctx.m == nil || ctx.m.NoAI {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.m.NoAI {
+		return
+	}
+	if int(ctx.m.Kind) < 0 || int(ctx.m.Kind) >= len(mobAISpecs) {
 		return
 	}
 	spec := mobAISpecs[ctx.m.Kind].brain

@@ -38,14 +38,17 @@ func (s *Server) executeSetWorldSpawnCommand(player *session, source commandSour
 		player.tryWrite(protocol.EncodeSystemChat("坐标超出允许范围。"))
 		return
 	}
-	x = math.Floor(x) + 0.5
-	y = math.Floor(y)
-	z = math.Floor(z) + 0.5
+	bx := math.Floor(x)
+	by := math.Floor(y)
+	bz := math.Floor(z)
+	x = bx + 0.5
+	y = by
+	z = bz + 0.5
 	if !finitePose(x, y, z, 0, 0) {
 		player.tryWrite(protocol.EncodeSystemChat("坐标无效。"))
 		return
 	}
-	if _, ok := world.SectionIndex(int(y)); !ok {
+	if _, ok := world.SectionIndex(int(by)); !ok {
 		player.tryWrite(protocol.EncodeSystemChat("Y 坐标超出允许范围。"))
 		return
 	}
@@ -59,6 +62,6 @@ func (s *Server) executeSetWorldSpawnCommand(player *session, source commandSour
 	s.spawnMu.Unlock()
 
 	s.broadcastPacket(protocol.EncodeSetDefaultSpawnPosition(
-		source.dim.Name(), int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z)), 0, 0))
+		source.dim.Name(), int(bx), int(by), int(bz), 0, 0))
 	player.tryWrite(protocol.EncodeSystemChat("已设置世界出生点。"))
 }

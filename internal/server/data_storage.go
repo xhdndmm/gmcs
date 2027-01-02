@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +13,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gmcs/internal/protocol"
 )
@@ -28,6 +30,26 @@ const (
 
 // normalizeDataStorageID 把 /data storage 的命名空间 ID 归一化（无冒号时补 minecraft:）。
 func normalizeDataStorageID(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	hasColon := false
+	clean := true
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == ':' {
+			hasColon = true
+		} else if c >= 'A' && c <= 'Z' || c <= ' ' || c >= 0x7f {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		if hasColon {
+			return raw
+		}
+		return "minecraft:" + raw
+	}
 	id := strings.ToLower(strings.TrimSpace(raw))
 	if id == "" {
 		return ""
@@ -85,6 +107,28 @@ func (s *Server) loadDataStorage() error {
 	return nil
 }
 
+var (
+	r1509DataStorageBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 4096))
+		},
+	}
+	r1509ErrDataStorageLimit = errors.New("data storage size limit exceeded")
+)
+
+type r1509LimitCountWriter struct {
+	n     int
+	limit int
+}
+
+func (w *r1509LimitCountWriter) Write(p []byte) (int, error) {
+	w.n += len(p)
+	if w.n > w.limit {
+		return 0, r1509ErrDataStorageLimit
+	}
+	return len(p), nil
+}
+
 // saveDataStorage 原子保存所有 /data storage 命名空间数据到 data_storage.json。
 func (s *Server) saveDataStorage() error {
 	if s.config.WorldDir == "" {
@@ -100,17 +144,35 @@ func (s *Server) saveDataStorage() error {
 		return nil
 	}
 	// 在持有读锁期间完成深层遍历序列化，避免浅拷贝后并发修改内层 map 触发运行时 panic。
-	content, err := json.MarshalIndent(s.dataStorage, "", "  ")
+	buf := r1509DataStorageBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetIndent("", "  ")
+	err := enc.Encode(s.dataStorage)
 	s.dataStorageMu.RUnlock()
 	if err != nil {
+		if buf.Cap() <= maxDataStorageBytes {
+			r1509DataStorageBufPool.Put(buf)
+		}
 		return err
 	}
+	content := buf.Bytes()
+	// json.Encoder.Encode appends a trailing '\n'; trim it to match json.MarshalIndent output exactly.
+	if len(content) > 0 && content[len(content)-1] == '\n' {
+		content = content[:len(content)-1]
+	}
 	if len(content) > maxDataStorageBytes {
+		if buf.Cap() <= maxDataStorageBytes {
+			r1509DataStorageBufPool.Put(buf)
+		}
 		return fmt.Errorf("data storage 超过最大允许大小 %d 字节", maxDataStorageBytes)
 	}
 	path := filepath.Join(s.config.WorldDir, dataStorageFileName)
 	tmpFile, err := os.CreateTemp(s.config.WorldDir, dataStorageFileName+".tmp-*")
 	if err != nil {
+		if buf.Cap() <= maxDataStorageBytes {
+			r1509DataStorageBufPool.Put(buf)
+		}
 		return err
 	}
 	tmpPath := tmpFile.Name()
@@ -120,9 +182,13 @@ func (s *Server) saveDataStorage() error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if _, err := tmpFile.Write(content); err != nil {
+	_, writeErr := tmpFile.Write(content)
+	if buf.Cap() <= maxDataStorageBytes {
+		r1509DataStorageBufPool.Put(buf)
+	}
+	if writeErr != nil {
 		_ = tmpFile.Close()
-		return err
+		return writeErr
 	}
 	if err := tmpFile.Close(); err != nil {
 		return err
@@ -139,11 +205,13 @@ func (s *Server) saveDataStorage() error {
 
 // dataStorageExceedsLimitLocked 校验当前 dataStorage 序列化后是否超出总大小上限（调用方须持锁）。
 func (s *Server) dataStorageExceedsLimitLocked() bool {
-	encoded, err := json.Marshal(s.dataStorage)
+	// Allow +1 for the trailing newline added by json.Encoder.Encode.
+	w := r1509LimitCountWriter{limit: maxDataStorageBytes + 1}
+	err := json.NewEncoder(&w).Encode(s.dataStorage)
 	if err != nil {
 		return true
 	}
-	return len(encoded) > maxDataStorageBytes
+	return w.n-1 > maxDataStorageBytes
 }
 
 // handleDataGetStorage 实现 /data get storage <id> [<path>] [<scale>]。
@@ -420,8 +488,9 @@ type storagePathSeg struct {
 const maxStoragePathCacheEntries = 512
 
 var (
-	storagePathCacheMu sync.RWMutex
-	storagePathCache   = make(map[string][]storagePathSeg, 64)
+	storagePathCacheMu       sync.RWMutex
+	storagePathCache         = make(map[string][]storagePathSeg, 64)
+	r1509StoragePathSnapshot atomic.Pointer[map[string][]storagePathSeg]
 )
 
 func parseStoragePath(path string) ([]storagePathSeg, error) {
@@ -429,12 +498,11 @@ func parseStoragePath(path string) ([]storagePathSeg, error) {
 	if path == "" {
 		return nil, errors.New("路径不能为空")
 	}
-	storagePathCacheMu.RLock()
-	if cached, ok := storagePathCache[path]; ok {
-		storagePathCacheMu.RUnlock()
-		return cached, nil
+	if snap := r1509StoragePathSnapshot.Load(); snap != nil {
+		if cached, ok := (*snap)[path]; ok {
+			return cached, nil
+		}
 	}
-	storagePathCacheMu.RUnlock()
 
 	segs := make([]storagePathSeg, 0, strings.Count(path, ".")+strings.Count(path, "[")+1)
 	rest := path
@@ -479,10 +547,19 @@ func parseStoragePath(path string) ([]storagePathSeg, error) {
 	}
 
 	storagePathCacheMu.Lock()
+	if existing, ok := storagePathCache[path]; ok {
+		storagePathCacheMu.Unlock()
+		return existing, nil
+	}
 	if len(storagePathCache) >= maxStoragePathCacheEntries {
 		clear(storagePathCache)
 	}
 	storagePathCache[path] = segs
+	next := make(map[string][]storagePathSeg, len(storagePathCache))
+	for k, v := range storagePathCache {
+		next[k] = v
+	}
+	r1509StoragePathSnapshot.Store(&next)
 	storagePathCacheMu.Unlock()
 	return segs, nil
 }
@@ -917,10 +994,33 @@ func unquoteSNBTKey(key string) string {
 	return key
 }
 
+var r1509SNBTBuilderPool = sync.Pool{
+	New: func() any {
+		return new(strings.Builder)
+	},
+}
+
+const r1509MaxPooledSNBTCap = 64 << 10
+
 func formatStorageSNBT(v any) string {
-	var b strings.Builder
-	writeStorageSNBTDepth(&b, v, 0)
-	return b.String()
+	b := r1509SNBTBuilderPool.Get().(*strings.Builder)
+	b.Reset()
+	writeStorageSNBTDepth(b, v, 0)
+	out := b.String()
+	if b.Cap() <= r1509MaxPooledSNBTCap {
+		r1509SNBTBuilderPool.Put(b)
+	}
+	return out
+}
+
+func r1509IsSimpleSNBTString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func writeStorageSNBTDepth(b *strings.Builder, v any, depth int) {
@@ -934,11 +1034,17 @@ func writeStorageSNBTDepth(b *strings.Builder, v any, depth int) {
 			b.WriteString("{}")
 			return
 		}
-		keys := make([]string, 0, len(typed))
+		var keyStack [16]string
+		var keys []string
+		if len(typed) <= len(keyStack) {
+			keys = keyStack[:0]
+		} else {
+			keys = make([]string, 0, len(typed))
+		}
 		for k := range typed {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		b.WriteByte('{')
 		for i, k := range keys {
 			if i > 0 {
@@ -963,6 +1069,12 @@ func writeStorageSNBTDepth(b *strings.Builder, v any, depth int) {
 		}
 		b.WriteByte(']')
 	case string:
+		if r1509IsSimpleSNBTString(typed) {
+			b.WriteByte('"')
+			b.WriteString(typed)
+			b.WriteByte('"')
+			return
+		}
 		b.WriteString(strconv.Quote(typed))
 	case bool:
 		if typed {

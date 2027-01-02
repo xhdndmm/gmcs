@@ -5,9 +5,7 @@
 package server
 
 import (
-	"fmt"
 	"strconv"
-	"strings"
 
 	"gmcs/internal/protocol"
 )
@@ -35,9 +33,13 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 			player.tryWrite(protocol.EncodeSystemChat(msg))
 		}
 	}
-	argument = strings.TrimSpace(argument)
+	argument = r1910TrimSpace(argument)
 	if len(argument) > maxTitleArgumentLength {
-		reply(fmt.Sprintf("命令参数过长（最多 %d 字节）", maxTitleArgumentLength))
+		var buf [64]byte
+		b := append(buf[:0], "命令参数过长（最多 "...)
+		b = strconv.AppendInt(b, maxTitleArgumentLength, 10)
+		b = append(b, " 字节）"...)
+		reply(string(b))
 		return
 	}
 	spans, err := splitCommandTokensWithOffsets(argument)
@@ -54,7 +56,7 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 		reply("目标无效：" + err.Error())
 		return
 	}
-	action := strings.ToLower(spans[1].text)
+	action := r1910LowerASCII(spans[1].text)
 	switch action {
 	case "clear", "reset":
 		if len(spans) != 2 {
@@ -63,15 +65,14 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 		}
 		resetTimes := action == "reset"
 		packet := protocol.EncodeClearTitles(resetTimes)
+		var animation []byte
+		if resetTimes {
+			animation = protocol.EncodeSetTitlesAnimation(10, 70, 20)
+		}
 		for _, target := range targets {
 			if target != nil && target.isJoined() {
 				target.tryWrite(packet)
-			}
-		}
-		if resetTimes {
-			animation := protocol.EncodeSetTitlesAnimation(10, 70, 20)
-			for _, target := range targets {
-				if target != nil && target.isJoined() {
+				if resetTimes {
 					target.tryWrite(animation)
 				}
 			}
@@ -103,16 +104,21 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 			reply("用法：/title <目标> " + action + " <JSON>")
 			return
 		}
-		jsonText := strings.TrimSpace(argument[spans[2].start:])
+		jsonText := r1910TrimSpace(argument[spans[2].start:])
 		if spans[2].start < len(argument) && (argument[spans[2].start] == '\'' || argument[spans[2].start] == '"') {
 			jsonText = spans[2].text
 		}
 		if len(jsonText) > maxTitleTextLength {
-			reply(fmt.Sprintf("JSON 组件过长（最多 %d 字节）", maxTitleTextLength))
+			var buf [64]byte
+			b := append(buf[:0], "JSON 组件过长（最多 "...)
+			b = strconv.AppendInt(b, maxTitleTextLength, 10)
+			b = append(b, " 字节）"...)
+			reply(string(b))
 			return
 		}
-		for _, r := range jsonText {
-			if r < 0x20 || r == 0x7f {
+		for i := 0; i < len(jsonText); i++ {
+			c := jsonText[i]
+			if c < 0x20 || c == 0x7f {
 				reply("JSON 组件不允许包含控制字符")
 				return
 			}
@@ -137,6 +143,6 @@ func (s *Server) handleTitleCommand(player *session, source commandSource, argum
 			}
 		}
 	default:
-		reply(fmt.Sprintf("未知 title 动作：%s", sanitizeChatCommandText(action)))
+		reply("未知 title 动作：" + sanitizeChatCommandText(action))
 	}
 }

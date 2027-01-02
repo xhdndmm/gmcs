@@ -35,11 +35,13 @@ func (e *enderChestStorage) Get(slot int) item.Stack {
 		return item.Empty()
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if slot < 0 || slot >= enderChestSlots {
+		e.mu.Unlock()
 		return item.Empty()
 	}
-	return e.slots[slot]
+	stack := e.slots[slot]
+	e.mu.Unlock()
+	return stack
 }
 
 // Set 设置槽位内容。
@@ -48,14 +50,15 @@ func (e *enderChestStorage) Set(slot int, stack item.Stack) {
 		return
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if slot < 0 || slot >= enderChestSlots {
+		e.mu.Unlock()
 		return
 	}
 	if stack.Count <= 0 {
 		stack = item.Empty()
 	}
 	e.slots[slot] = stack
+	e.mu.Unlock()
 }
 
 // enderSlotBacking 是末影箱窗口的槽位访问层。
@@ -139,7 +142,8 @@ func (s *Server) openEnderChest(player *session) {
 	backing := enderSlotBacking{player: player}
 	count := backing.SlotCount()
 	var slotHeaders [enderChestSlots + 36][]byte
-	buf := make([]byte, 0, count*8)
+	var r1908SlotBuf [(enderChestSlots + 36) * 8]byte
+	buf := r1908SlotBuf[:0]
 	for i := 0; i < count; i++ {
 		start := len(buf)
 		var stack item.Stack

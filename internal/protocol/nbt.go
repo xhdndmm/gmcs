@@ -5,6 +5,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"unicode/utf8"
@@ -42,8 +43,12 @@ func AppendNBTString(dst []byte, value string) []byte {
 	if len(value) > 0xFFFF {
 		value = truncateUTF8(value, 0xFFFF)
 	}
-	dst = growBytes(dst, 3+len(value))
-	dst = append(dst, nbtTagString, byte(len(value)>>8), byte(len(value)))
+	n := len(value)
+	need := 3 + n
+	if cap(dst)-len(dst) < need {
+		dst = slices.Grow(dst, need)
+	}
+	dst = append(dst, nbtTagString, byte(n>>8), byte(n))
 	return append(dst, value...)
 }
 
@@ -53,11 +58,16 @@ func AppendNBTTranslatable(dst []byte, key string) []byte {
 	if len(key) > 0xFFFF {
 		key = truncateUTF8(key, 0xFFFF)
 	}
-	const translateKey = "translate"
-	dst = growBytes(dst, 1+1+2+len(translateKey)+2+len(key)+1)
-	dst = append(dst, nbtTagCompound, nbtTagString, 0, byte(len(translateKey)))
-	dst = append(dst, translateKey...)
-	dst = append(dst, byte(len(key)>>8), byte(len(key)))
+	n := len(key)
+	need := 16 + n
+	if cap(dst)-len(dst) < need {
+		dst = slices.Grow(dst, need)
+	}
+	dst = append(dst,
+		nbtTagCompound, nbtTagString, 0, 9,
+		't', 'r', 'a', 'n', 's', 'l', 'a', 't', 'e',
+		byte(n>>8), byte(n),
+	)
 	dst = append(dst, key...)
 	return append(dst, nbtTagEnd)
 }
@@ -90,6 +100,13 @@ func truncateUTF8(value string, limit int) string {
 	return value[:end]
 }
 
+type r1601NBTFrame struct {
+	remaining  int32
+	depth      uint16
+	tag        byte
+	isCompound bool
+}
+
 // SkipNBT 跳过一个网络 NBT 标签，返回新的偏移。
 // 只做结构解析（不构造对象），用于安全跳过客户端发来的文本组件等负载。
 // 未知标签类型或长度越界返回错误，绝不静默按 0 长度推进。
@@ -111,110 +128,7 @@ func skipNBT(data []byte, offset, depth int, budget *int) (int, error) {
 		return offset, errNBTTruncated
 	}
 	tag := data[offset]
-	offset++
-	switch tag {
-	case nbtTagEnd:
-		return offset, nil
-	case 1, 2, 3, 4, 5, 6: // byte/short/int/long/float/double
-		size := nbtPrimitiveSize[tag]
-		if len(data)-offset < size {
-			return offset, errNBTTruncated
-		}
-		return offset + size, nil
-	case 7: // byte array
-		if len(data)-offset < 4 {
-			return offset, errNBTTruncated
-		}
-		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
-		offset += 4
-		if length < 0 || int64(length) > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length, nil
-	case nbtTagString:
-		if len(data)-offset < 2 {
-			return offset, errNBTTruncated
-		}
-		length := int(data[offset])<<8 | int(data[offset+1])
-		offset += 2
-		if int64(length) > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length, nil
-	case 9: // list
-		if len(data)-offset < 5 {
-			return offset, errNBTTruncated
-		}
-		element := data[offset]
-		length := int(int32(uint32(data[offset+1])<<24 | uint32(data[offset+2])<<16 | uint32(data[offset+3])<<8 | uint32(data[offset+4])))
-		offset += 5
-		if element > 12 {
-			return offset, fmt.Errorf("unknown NBT list element tag type %d", element)
-		}
-		if length < 0 {
-			return offset, errNBTTruncated
-		}
-		if element == nbtTagEnd && length > 0 {
-			return offset, errNBTInvalidList
-		}
-		if length > *budget {
-			return offset, errNBTTooManyNodes
-		}
-		for i := 0; i < length; i++ {
-			var err error
-			offset, err = skipNBTValue(data, offset, element, depth+1, budget)
-			if err != nil {
-				return offset, err
-			}
-		}
-		return offset, nil
-	case 10: // compound
-		for {
-			if offset >= len(data) {
-				return offset, errNBTTruncated
-			}
-			if data[offset] == nbtTagEnd {
-				return offset + 1, nil
-			}
-			// 标签类型 + 名称 + 负载
-			if len(data)-offset < 3 {
-				return offset, errNBTTruncated
-			}
-			child := data[offset]
-			nameLength := int(data[offset+1])<<8 | int(data[offset+2])
-			offset += 3
-			if int64(nameLength) > int64(len(data)-offset) {
-				return offset, errNBTTruncated
-			}
-			offset += nameLength
-			var err error
-			offset, err = skipNBTValue(data, offset, child, depth+1, budget)
-			if err != nil {
-				return offset, err
-			}
-		}
-	case 11: // int array
-		if len(data)-offset < 4 {
-			return offset, errNBTTruncated
-		}
-		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
-		offset += 4
-		if length < 0 || int64(length)*4 > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length*4, nil
-	case 12: // long array
-		if len(data)-offset < 4 {
-			return offset, errNBTTruncated
-		}
-		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
-		offset += 4
-		if length < 0 || int64(length)*8 > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length*8, nil
-	}
-	return offset, fmt.Errorf("unknown NBT tag type %d", tag)
+	return r1601SkipNBTLoop(data, offset+1, depth, tag, budget)
 }
 
 // skipNBTValue 跳过一个已知类型标签的负载（不含类型字节）。
@@ -229,107 +143,165 @@ func skipNBTValue(data []byte, offset int, tag byte, depth int, budget *int) (in
 	if offset < 0 || offset > len(data) {
 		return offset, errNBTTruncated
 	}
-	// 复用 SkipNBT：先人工塞回类型字节不可行，这里按标签类型直接分派。
-	switch tag {
-	case nbtTagEnd:
-		return offset, nil
-	case 1, 2, 3, 4, 5, 6:
-		size := nbtPrimitiveSize[tag]
-		if len(data)-offset < size {
-			return offset, errNBTTruncated
-		}
-		return offset + size, nil
-	case 7:
-		if len(data)-offset < 4 {
-			return offset, errNBTTruncated
-		}
-		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
-		offset += 4
-		if length < 0 || int64(length) > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length, nil
-	case nbtTagString:
-		if len(data)-offset < 2 {
-			return offset, errNBTTruncated
-		}
-		length := int(data[offset])<<8 | int(data[offset+1])
-		offset += 2
-		if int64(length) > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length, nil
-	case 9:
-		if len(data)-offset < 5 {
-			return offset, errNBTTruncated
-		}
-		element := data[offset]
-		length := int(int32(uint32(data[offset+1])<<24 | uint32(data[offset+2])<<16 | uint32(data[offset+3])<<8 | uint32(data[offset+4])))
-		offset += 5
-		if element > 12 {
-			return offset, fmt.Errorf("unknown NBT list element tag type %d", element)
-		}
-		if length < 0 {
-			return offset, errNBTTruncated
-		}
-		if element == nbtTagEnd && length > 0 {
-			return offset, errNBTInvalidList
-		}
-		if length > *budget {
-			return offset, errNBTTooManyNodes
-		}
-		for i := 0; i < length; i++ {
-			var err error
-			offset, err = skipNBTValue(data, offset, element, depth+1, budget)
-			if err != nil {
-				return offset, err
+	return r1601SkipNBTLoop(data, offset, depth, tag, budget)
+}
+
+func r1601SkipNBTLoop(data []byte, offset, depth int, tag byte, budgetPtr *int) (int, error) {
+	budget := *budgetPtr
+	var stackBuf [16]r1601NBTFrame
+	stack := stackBuf[:0]
+
+	for {
+		switch tag {
+		case nbtTagEnd:
+			// Root TagEnd or empty compound end handled at frame pop.
+		case 1, 2, 3, 4, 5, 6: // byte/short/int/long/float/double
+			size := nbtPrimitiveSize[tag]
+			if len(data)-offset < size {
+				return offset, errNBTTruncated
 			}
+			offset += size
+		case 7: // byte array
+			if len(data)-offset < 4 {
+				return offset, errNBTTruncated
+			}
+			length := int(int32(binary.BigEndian.Uint32(data[offset : offset+4])))
+			offset += 4
+			if length < 0 || int64(length) > int64(len(data)-offset) {
+				return offset, errNBTTruncated
+			}
+			offset += length
+		case nbtTagString:
+			if len(data)-offset < 2 {
+				return offset, errNBTTruncated
+			}
+			length := int(binary.BigEndian.Uint16(data[offset : offset+2]))
+			offset += 2
+			if length > len(data)-offset {
+				return offset, errNBTTruncated
+			}
+			offset += length
+		case 9: // list
+			if len(data)-offset < 5 {
+				return offset, errNBTTruncated
+			}
+			element := data[offset]
+			length := int(int32(binary.BigEndian.Uint32(data[offset+1 : offset+5])))
+			offset += 5
+			if element > 12 {
+				return offset, fmt.Errorf("unknown NBT list element tag type %d", element)
+			}
+			if length < 0 {
+				return offset, errNBTTruncated
+			}
+			if element == nbtTagEnd && length > 0 {
+				return offset, errNBTInvalidList
+			}
+			if length > budget {
+				return offset, errNBTTooManyNodes
+			}
+			if length > 0 {
+				childDepth := depth + 1
+				if childDepth > maxNBTDepth {
+					return offset, errNBTTooDeep
+				}
+				if element >= 1 && element <= 6 {
+					total := int64(length) * int64(nbtPrimitiveSize[element])
+					if total > int64(len(data)-offset) {
+						return offset, errNBTTruncated
+					}
+					offset += int(total)
+					budget -= length
+				} else {
+					stack = append(stack, r1601NBTFrame{
+						remaining: int32(length),
+						depth:     uint16(childDepth),
+						tag:       element,
+					})
+				}
+			}
+		case 10: // compound
+			stack = append(stack, r1601NBTFrame{
+				depth:      uint16(depth + 1),
+				isCompound: true,
+			})
+		case 11: // int array
+			if len(data)-offset < 4 {
+				return offset, errNBTTruncated
+			}
+			length := int(int32(binary.BigEndian.Uint32(data[offset : offset+4])))
+			offset += 4
+			if length < 0 || int64(length)*4 > int64(len(data)-offset) {
+				return offset, errNBTTruncated
+			}
+			offset += length * 4
+		case 12: // long array
+			if len(data)-offset < 4 {
+				return offset, errNBTTruncated
+			}
+			length := int(int32(binary.BigEndian.Uint32(data[offset : offset+4])))
+			offset += 4
+			if length < 0 || int64(length)*8 > int64(len(data)-offset) {
+				return offset, errNBTTruncated
+			}
+			offset += length * 8
+		default:
+			return offset, fmt.Errorf("unknown NBT tag type %d", tag)
 		}
-		return offset, nil
-	case 10:
+
+		// Advance to the next element in the innermost active container.
 		for {
-			if offset >= len(data) {
-				return offset, errNBTTruncated
+			if len(stack) == 0 {
+				*budgetPtr = budget
+				return offset, nil
 			}
-			if data[offset] == nbtTagEnd {
-				return offset + 1, nil
+			top := &stack[len(stack)-1]
+			if top.isCompound {
+				if offset >= len(data) {
+					return offset, errNBTTruncated
+				}
+				child := data[offset]
+				if child == nbtTagEnd {
+					offset++
+					stack = stack[:len(stack)-1]
+					continue
+				}
+				if len(data)-offset < 3 {
+					return offset, errNBTTruncated
+				}
+				nameLength := int(binary.BigEndian.Uint16(data[offset+1 : offset+3]))
+				offset += 3
+				if nameLength > len(data)-offset {
+					return offset, errNBTTruncated
+				}
+				offset += nameLength
+				if budget <= 0 {
+					return offset, errNBTTooManyNodes
+				}
+				budget--
+				depth = int(top.depth)
+				if depth > maxNBTDepth {
+					return offset, errNBTTooDeep
+				}
+				tag = child
+				break
 			}
-			if len(data)-offset < 3 {
-				return offset, errNBTTruncated
+			// List frame.
+			if top.remaining == 0 {
+				stack = stack[:len(stack)-1]
+				continue
 			}
-			child := data[offset]
-			nameLength := int(data[offset+1])<<8 | int(data[offset+2])
-			offset += 3
-			if int64(nameLength) > int64(len(data)-offset) {
-				return offset, errNBTTruncated
+			top.remaining--
+			if budget <= 0 {
+				return offset, errNBTTooManyNodes
 			}
-			offset += nameLength
-			var err error
-			offset, err = skipNBTValue(data, offset, child, depth+1, budget)
-			if err != nil {
-				return offset, err
+			budget--
+			depth = int(top.depth)
+			if depth > maxNBTDepth {
+				return offset, errNBTTooDeep
 			}
+			tag = top.tag
+			break
 		}
-	case 11:
-		if len(data)-offset < 4 {
-			return offset, errNBTTruncated
-		}
-		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
-		offset += 4
-		if length < 0 || int64(length)*4 > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length*4, nil
-	case 12:
-		if len(data)-offset < 4 {
-			return offset, errNBTTruncated
-		}
-		length := int(int32(uint32(data[offset])<<24 | uint32(data[offset+1])<<16 | uint32(data[offset+2])<<8 | uint32(data[offset+3])))
-		offset += 4
-		if length < 0 || int64(length)*8 > int64(len(data)-offset) {
-			return offset, errNBTTruncated
-		}
-		return offset + length*8, nil
 	}
-	return offset, fmt.Errorf("unknown NBT tag type %d", tag)
 }

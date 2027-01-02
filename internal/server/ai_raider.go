@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/world"
 )
@@ -49,6 +50,14 @@ const (
 	ravagerRoarKnockbackRise = 0.2
 )
 
+var r1905RaiderPreyMask = sync.OnceValue(func() [256]bool {
+	var mask [256]bool
+	mask[mobVillager] = true
+	mask[mobWanderingTrader] = true
+	mask[mobIronGolem] = true
+	return mask
+})
+
 // ravagerRoarAffectsMob 报告生物是否会受到劫掠兽咆哮的伤害：原版谓词是
 // `!(entity instanceof Raider)`，即灾厄村民（掠夺者/卫道士/唤魔者/幻术师/
 // 劫掠兽/女巫）免疫；玩家不是 Raider，因此仍然会被咆哮伤害。
@@ -58,11 +67,8 @@ func ravagerRoarAffectsMob(m *mob) bool {
 
 // raiderPreyKind 报告该生物是否会被灾厄村民主动攻击。
 func raiderPreyKind(kind mobKind) bool {
-	switch kind {
-	case mobVillager, mobWanderingTrader, mobIronGolem:
-		return true
-	}
-	return false
+	mask := r1905RaiderPreyMask()
+	return mask[kind]
 }
 
 // nearestRaiderPreyLocked 返回灾厄村民 followRange 内最近的村民/商人/铁傀儡。
@@ -71,14 +77,17 @@ func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
 	if s == nil || source == nil || source.Dead || !mobRaiderKind(source.Kind) || source.Kind == mobWitch {
 		return nil
 	}
-	if !isFiniteFloat64(source.X) || !isFiniteFloat64(source.Z) {
+	sx, sz, sDim := source.X, source.Z, source.Dim
+	if !isFiniteFloat64(sx) || !isFiniteFloat64(sz) {
 		return nil
 	}
 	idx := s.ensureMobQueryIndexLocked()
 	var candidates []*mob
+	var stackBuf [32]*mob
 	if idx != nil {
 		candidates = idx.raiderPrey
 	} else {
+		candidates = stackBuf[:0]
 		for _, candidate := range s.mobs {
 			if candidate != nil && raiderPreyKind(candidate.Kind) {
 				candidates = append(candidates, candidate)
@@ -92,14 +101,18 @@ func (s *Server) nearestRaiderPreyLocked(source *mob) *mob {
 	bestDistanceSq := follow * follow
 	var best *mob
 	for _, candidate := range candidates {
-		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim ||
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != sDim ||
 			!raiderPreyKind(candidate.Kind) || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
-		if !isFiniteFloat64(candidate.X) || !isFiniteFloat64(candidate.Z) {
+		cx, cz := candidate.X, candidate.Z
+		if !isFiniteFloat64(cx) || !isFiniteFloat64(cz) {
 			continue
 		}
-		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		dx, dz := cx-sx, cz-sz
+		if dx > follow || dx < -follow || dz > follow || dz < -follow {
+			continue
+		}
 		distanceSq := dx*dx + dz*dz
 		if isFiniteFloat64(distanceSq) && distanceSq <= bestDistanceSq {
 			best, bestDistanceSq = candidate, distanceSq
@@ -116,7 +129,8 @@ func (s *Server) tickRaiderPrey(w *world.World, m *mob, stats mobStats,
 	if s == nil || w == nil || m == nil || m.Dead || m.Baby || !mobRaiderKind(m.Kind) || m.Kind == mobWitch {
 		return false, false
 	}
-	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+	mx, my, mz, mDim := m.X, m.Y, m.Z, m.Dim
+	if !isFiniteFloat64(mx) || !isFiniteFloat64(my) || !isFiniteFloat64(mz) {
 		return false, false
 	}
 	prey := s.nearestRaiderPreyLocked(m)
@@ -129,30 +143,34 @@ func (s *Server) tickRaiderPrey(w *world.World, m *mob, stats mobStats,
 	}
 	// 玩家更近时保留原有玩家索敌优先级（与原版多目标 Goal 的优先级近似）；
 	// 猪灵的金装例外不适用于 Raider，这里只需比较可攻击玩家距离。
-	preyDistance := math.Hypot(tx-m.X, tz-m.Z)
+	preyDistance := math.Hypot(tx-mx, tz-mz)
 	if !isFiniteFloat64(preyDistance) {
 		return false, false
 	}
 	for i := range targets {
 		target := &targets[i]
-		if !target.attackable || target.dim != m.Dim {
+		if !target.attackable || target.dim != mDim {
 			continue
 		}
 		if !isFiniteFloat64(target.x) || !isFiniteFloat64(target.z) {
 			continue
 		}
-		if math.Hypot(target.x-m.X, target.z-m.Z) < preyDistance {
+		tdx, tdz := target.x-mx, target.z-mz
+		if tdx >= preyDistance || tdx <= -preyDistance || tdz >= preyDistance || tdz <= -preyDistance {
+			continue
+		}
+		if math.Hypot(tdx, tdz) < preyDistance {
 			return false, false
 		}
 	}
-	if preyDistance <= mobAttackRange && math.Abs(ty-m.Y) < mobAttackVerticalRange &&
-		attackPathClear(w, m.X, m.Y+mobEyeHeight, m.Z, tx, ty+mobEyeHeight, tz) {
+	if preyDistance <= mobAttackRange && math.Abs(ty-my) < mobAttackVerticalRange &&
+		attackPathClear(w, mx, my+mobEyeHeight, mz, tx, ty+mobEyeHeight, tz) {
 		if m.AttackCooldown > 0 {
 			m.AttackCooldown--
 		}
 		if m.AttackCooldown <= 0 {
 			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
-			m.Yaw = float32(math.Atan2(-(tx-m.X), tz-m.Z) * 180 / math.Pi)
+			m.Yaw = float32(math.Atan2(-(tx-mx), tz-mz) * 180 / math.Pi)
 			var env mobEnvironment
 			s.damageMobFrom(m, prey, stats.damage, s.mobAttackDamageTypeID, &env)
 			if envs != nil {

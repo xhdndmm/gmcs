@@ -37,15 +37,50 @@ type mineshaftPieceData struct {
 }
 
 type msGenerator struct {
-	mesa     bool
-	startBox fortBox
-	pieces   []*mineshaftPieceData
+	mesa        bool
+	startBox    fortBox
+	pieces      []*mineshaftPieceData
+	r1504Boxes  []fortBox
+	r1504AllBox fortBox
+	r1504HasBox bool
+}
+
+func (g *msGenerator) r1504AddPiece(p *mineshaftPieceData) {
+	b := p.box
+	g.pieces = append(g.pieces, p)
+	g.r1504Boxes = append(g.r1504Boxes, b)
+	if !g.r1504HasBox {
+		g.r1504AllBox = b
+		g.r1504HasBox = true
+		return
+	}
+	if b.minX < g.r1504AllBox.minX {
+		g.r1504AllBox.minX = b.minX
+	}
+	if b.minY < g.r1504AllBox.minY {
+		g.r1504AllBox.minY = b.minY
+	}
+	if b.minZ < g.r1504AllBox.minZ {
+		g.r1504AllBox.minZ = b.minZ
+	}
+	if b.maxX > g.r1504AllBox.maxX {
+		g.r1504AllBox.maxX = b.maxX
+	}
+	if b.maxY > g.r1504AllBox.maxY {
+		g.r1504AllBox.maxY = b.maxY
+	}
+	if b.maxZ > g.r1504AllBox.maxZ {
+		g.r1504AllBox.maxZ = b.maxZ
+	}
 }
 
 func (g *msGenerator) findCollision(box fortBox) *mineshaftPieceData {
-	for _, p := range g.pieces {
-		if p.box.intersects(box) {
-			return p
+	if !g.r1504HasBox || !g.r1504AllBox.intersects(box) {
+		return nil
+	}
+	for i := range g.r1504Boxes {
+		if g.r1504Boxes[i].intersects(box) {
+			return g.pieces[i]
 		}
 	}
 	return nil
@@ -172,7 +207,7 @@ func (g *msGenerator) generateAndAddPiece(random *legacyRandom, x, y, z int, dir
 	}
 	p := g.createRandomShaftPiece(random, x, y, z, dir, genDepth+1)
 	if p != nil {
-		g.pieces = append(g.pieces, p)
+		g.r1504AddPiece(p)
 		g.addChildren(p, random)
 	}
 	return p
@@ -363,30 +398,16 @@ func (r *structureRuntime) buildMineshaft(seed int64, originX, originZ int, def 
 	room := &mineshaftPieceData{
 		kind: msRoom, mesa: mesa, hasDir: false, box: roomBox, genDepth: 0,
 	}
-	gen := &msGenerator{mesa: mesa, startBox: roomBox, pieces: []*mineshaftPieceData{room}}
+	gen := &msGenerator{
+		mesa:       mesa,
+		startBox:   roomBox,
+		pieces:     make([]*mineshaftPieceData, 0, 32),
+		r1504Boxes: make([]fortBox, 0, 32),
+	}
+	gen.r1504AddPiece(room)
 	gen.addChildren(room, random)
 
-	allBox := gen.pieces[0].box
-	for _, p := range gen.pieces[1:] {
-		if p.box.minX < allBox.minX {
-			allBox.minX = p.box.minX
-		}
-		if p.box.minY < allBox.minY {
-			allBox.minY = p.box.minY
-		}
-		if p.box.minZ < allBox.minZ {
-			allBox.minZ = p.box.minZ
-		}
-		if p.box.maxX > allBox.maxX {
-			allBox.maxX = p.box.maxX
-		}
-		if p.box.maxY > allBox.maxY {
-			allBox.maxY = p.box.maxY
-		}
-		if p.box.maxZ > allBox.maxZ {
-			allBox.maxZ = p.box.maxZ
-		}
-	}
+	allBox := gen.r1504AllBox
 
 	var dy int
 	if mesa {
@@ -666,13 +687,19 @@ func msFaceSturdy(state SurfaceBlock) bool {
 	if state.IsAir() || state.HasFluid() {
 		return false
 	}
-	if templateNonMotionBlocking(state.Name) {
-		return false
-	}
 	switch state.Name {
+	case "minecraft:stone", "minecraft:deepslate", "minecraft:dirt", "minecraft:cobblestone",
+		"minecraft:cobbled_deepslate", "minecraft:oak_planks", "minecraft:dark_oak_planks",
+		"minecraft:granite", "minecraft:diorite", "minecraft:andesite", "minecraft:tuff",
+		"minecraft:terracotta", "minecraft:gravel", "minecraft:sandstone", "minecraft:red_sandstone",
+		"minecraft:sand", "minecraft:red_sand", "minecraft:netherrack":
+		return true
 	case "minecraft:oak_fence", "minecraft:dark_oak_fence", "minecraft:iron_chain",
 		"minecraft:iron_bars", "minecraft:chest", "minecraft:mob_spawner", "minecraft:spawner",
 		"minecraft:cobweb", "minecraft:rail", "minecraft:torch", "minecraft:wall_torch":
+		return false
+	}
+	if templateNonMotionBlocking(state.Name) {
 		return false
 	}
 	if strings.HasSuffix(state.Name, "_slab") && state.Properties["type"] == "bottom" {

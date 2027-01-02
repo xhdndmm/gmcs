@@ -11,6 +11,7 @@ import "math"
 type SimplexNoise struct {
 	xo, yo, zo float64
 	p          [512]int
+	r1503Mod12 [512]uint8
 }
 
 var simplexGradient = [16][3]int{
@@ -18,6 +19,14 @@ var simplexGradient = [16][3]int{
 	{1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1},
 	{0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1},
 	{1, 1, 0}, {0, -1, 1}, {-1, 1, 0}, {0, -1, -1},
+}
+
+// r1503SimplexGrad 是 simplexGradient 的 32 字节对齐 float64 预转换表，消除热路径 int→float64 转换。
+var r1503SimplexGrad = [16][4]float64{
+	{1, 1, 0, 0}, {-1, 1, 0, 0}, {1, -1, 0, 0}, {-1, -1, 0, 0},
+	{1, 0, 1, 0}, {-1, 0, 1, 0}, {1, 0, -1, 0}, {-1, 0, -1, 0},
+	{0, 1, 1, 0}, {0, -1, 1, 0}, {0, 1, -1, 0}, {0, -1, -1, 0},
+	{1, 1, 0, 0}, {0, -1, 1, 0}, {-1, 1, 0, 0}, {0, -1, -1, 0},
 }
 
 const (
@@ -40,6 +49,10 @@ func newBiomeSimplexNoise(random *legacyRandom) *SimplexNoise {
 		other := random.nextIntBounded(256 - i)
 		noise.p[i], noise.p[other+i] = noise.p[other+i], noise.p[i]
 	}
+	copy(noise.p[256:], noise.p[:256])
+	for i := 0; i < 512; i++ {
+		noise.r1503Mod12[i] = uint8(uint(noise.p[i]) % 12)
+	}
 	return noise
 }
 
@@ -55,14 +68,15 @@ func biomeSimplexCorner(permutation int, x, y, z, factor float64) float64 {
 		return 0
 	}
 	value *= value
-	return value * value * biomeSimplexDot(&simplexGradient[permutation], x, y, z)
+	g := &r1503SimplexGrad[permutation&15]
+	return value * value * (g[0]*x + g[1]*y + g[2]*z)
 }
 
 // Value2D 对应 SimplexNoise.getValue(double,double)。
 func (s *SimplexNoise) Value2D(x, z float64) float64 {
 	sum := (x + z) * simplexF2
-	i := int(math.Floor(x + sum))
-	j := int(math.Floor(z + sum))
+	i := fastFloor(x + sum)
+	j := fastFloor(z + sum)
 	origin := float64(i+j) * simplexG2
 	x0 := x - (float64(i) - origin)
 	z0 := z - (float64(j) - origin)
@@ -77,9 +91,9 @@ func (s *SimplexNoise) Value2D(x, z float64) float64 {
 	x2 := x0 - 1 + 2*simplexG2
 	z2 := z0 - 1 + 2*simplexG2
 	ii, jj := i&0xFF, j&0xFF
-	p0 := int(uint(s.perm(ii+s.perm(jj))) % 12)
-	p1 := int(uint(s.perm(ii+i1+s.perm(jj+j1))) % 12)
-	p2 := int(uint(s.perm(ii+1+s.perm(jj+1))) % 12)
+	p0 := int(s.r1503Mod12[(ii+s.p[jj])&0xFF])
+	p1 := int(s.r1503Mod12[(ii+i1+s.p[jj+j1])&0xFF])
+	p2 := int(s.r1503Mod12[(ii+1+s.p[jj+1])&0xFF])
 	return 70 * (biomeSimplexCorner(p0, x0, z0, 0, 0.5) +
 		biomeSimplexCorner(p1, x1, z1, 0, 0.5) +
 		biomeSimplexCorner(p2, x2, z2, 0, 0.5))
@@ -88,9 +102,9 @@ func (s *SimplexNoise) Value2D(x, z float64) float64 {
 // Value3D 对应 SimplexNoise.getValue(double,double,double)。
 func (s *SimplexNoise) Value3D(x, y, z float64) float64 {
 	sum := (x + y + z) * (1.0 / 3.0)
-	i := int(math.Floor(x + sum))
-	j := int(math.Floor(y + sum))
-	k := int(math.Floor(z + sum))
+	i := fastFloor(x + sum)
+	j := fastFloor(y + sum)
+	k := fastFloor(z + sum)
 	origin := float64(i+j+k) * (1.0 / 6.0)
 	x0 := x - (float64(i) - origin)
 	y0 := y - (float64(j) - origin)
@@ -121,10 +135,10 @@ func (s *SimplexNoise) Value3D(x, y, z float64) float64 {
 	y3 := y0 - 1.0 + 0.5
 	z3 := z0 - 1.0 + 0.5
 	ii, jj, kk := i&0xFF, j&0xFF, k&0xFF
-	p0 := int(uint(s.perm(ii+s.perm(jj+s.perm(kk)))) % 12)
-	p1 := int(uint(s.perm(ii+i1+s.perm(jj+j1+s.perm(kk+k1)))) % 12)
-	p2 := int(uint(s.perm(ii+i2+s.perm(jj+j2+s.perm(kk+k2)))) % 12)
-	p3 := int(uint(s.perm(ii+1+s.perm(jj+1+s.perm(kk+1)))) % 12)
+	p0 := int(s.r1503Mod12[(ii+s.p[(jj+s.p[kk])&0xFF])&0xFF])
+	p1 := int(s.r1503Mod12[(ii+i1+s.p[(jj+j1+s.p[kk+k1])&0xFF])&0xFF])
+	p2 := int(s.r1503Mod12[(ii+i2+s.p[(jj+j2+s.p[kk+k2])&0xFF])&0xFF])
+	p3 := int(s.r1503Mod12[(ii+1+s.p[(jj+1+s.p[kk+1])&0xFF])&0xFF])
 	return 32 * (biomeSimplexCorner(p0, x0, y0, z0, 0.6) +
 		biomeSimplexCorner(p1, x1, y1, z1, 0.6) +
 		biomeSimplexCorner(p2, x2, y2, z2, 0.6) +
@@ -154,6 +168,9 @@ func newPerlinSimplexNoise(random *legacyRandom, octaves []int) *PerlinSimplexNo
 		}
 	}
 	count := maxOctave - minOctave + 1
+	if count <= 0 || count > 64 {
+		panic("vanilla: PerlinSimplexNoise 八度跨度超出合理范围")
+	}
 	base := newBiomeSimplexNoise(random)
 	noise := &PerlinSimplexNoise{levels: make([]*SimplexNoise, count)}
 	if maxOctave >= 0 && maxOctave < count && present[0] {

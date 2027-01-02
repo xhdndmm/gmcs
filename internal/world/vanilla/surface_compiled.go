@@ -176,15 +176,18 @@ func (p *compiledSurfaceProgram) emitCond(c surfaceCondition, setting NoiseSetti
 		p.code = append(p.code, surfaceInstr{
 			op:    opYAbove,
 			flags: flags,
-			arg0:  int32(cond.anchor.resolveY(setting.MinY, setting.Height)),
+			arg0:  int32(safeResolveAnchor(cond.anchor, setting.MinY, setting.Height)),
 			arg1:  int32(cond.surfaceDepthMultiplier),
 		})
 	case verticalGradientCondition:
-		gc := compiledGradCond{legacy: reg.legacy}
-		if reg.legacy {
-			gc.legacyFactory = reg.legacyFactory.FromHashOf(cond.randomName).ForkPositional()
-		} else {
-			gc.xoroshiro = reg.factory.FromHashOf(cond.randomName).ForkPositional()
+		gc := compiledGradCond{}
+		if reg != nil {
+			gc.legacy = reg.legacy
+			if reg.legacy {
+				gc.legacyFactory = reg.legacyFactory.FromHashOf(cond.randomName).ForkPositional()
+			} else {
+				gc.xoroshiro = reg.factory.FromHashOf(cond.randomName).ForkPositional()
+			}
 		}
 		idx := uint16(len(p.grads))
 		p.grads = append(p.grads, gc)
@@ -192,8 +195,8 @@ func (p *compiledSurfaceProgram) emitCond(c surfaceCondition, setting NoiseSetti
 			op:     opVerticalGradient,
 			flags:  flags,
 			auxIdx: idx,
-			arg0:   int32(cond.trueAt.resolveY(setting.MinY, setting.Height)),
-			arg1:   int32(cond.falseAt.resolveY(setting.MinY, setting.Height)),
+			arg0:   int32(safeResolveAnchor(cond.trueAt, setting.MinY, setting.Height)),
+			arg1:   int32(safeResolveAnchor(cond.falseAt, setting.MinY, setting.Height)),
 		})
 	default:
 		panic("vanilla: 未知的 surfaceCondition 类型")
@@ -202,18 +205,24 @@ func (p *compiledSurfaceProgram) emitCond(c surfaceCondition, setting NoiseSetti
 }
 
 func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16, bool) {
+	if p == nil || c == nil {
+		return 0, false
+	}
 	if c.noiseProgram != p {
 		c.noiseProgram = p
 		c.noiseValidMask = 0
 	}
 	code := p.code
 	n := len(code)
+	if n == 0 {
+		return 0, false
+	}
 	bx, by, bz := c.blockX, c.blockY, c.blockZ
 	stoneAbove := c.stoneDepthAbove
 	minSurf := c.minSurfaceLevel
 	var biome string
 	var biomeLoaded bool
-	for pc := 0; pc < n; {
+	for pc := uint(0); pc < uint(n); {
 		ins := code[pc]
 		var res bool
 		switch ins.op {
@@ -324,10 +333,17 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 			}
 		}
 		if res == (ins.flags&sfNegate != 0) {
-			pc = int(ins.failPC)
+			pc = uint(ins.failPC)
 			continue
 		}
 		pc++
 	}
 	return 0, false
+}
+
+func safeResolveAnchor(a verticalAnchor, minY, height int) int {
+	if a.absolute == nil && a.aboveBottom == nil && a.belowTop == nil {
+		return 0
+	}
+	return a.resolveY(minY, height)
 }

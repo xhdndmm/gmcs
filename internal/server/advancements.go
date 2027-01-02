@@ -13,7 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -144,7 +144,7 @@ type advancementPosition struct {
 // byTrigger 在加载时按规范化触发器名预索引条件，避免每个触发事件扫描
 // 全部已加载进度。
 type advancementRegistry struct {
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	entries   map[string]*advancement
 	byTrigger map[string][]advancementCriterionRef
 	loaded    bool
@@ -254,7 +254,7 @@ func parseAdvancement(id string, data []byte) (*advancement, error) {
 		adv.Criteria[name] = advancementCriterion{Trigger: trigger, Conditions: criterion.Conditions}
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if wire.Display != nil {
 		display, err := parseAdvancementDisplay(wire.Display)
 		if err != nil {
@@ -562,7 +562,7 @@ func validateAdvancementParents(advancements map[string]*advancement) error {
 	for id := range advancements {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		if err := visit(id); err != nil {
 			return err
@@ -596,14 +596,18 @@ func indexAdvancementCriteria(entries map[string]*advancement) map[string][]adva
 	for id := range entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
+	var names []string
 	for _, id := range ids {
 		adv := entries[id]
-		names := make([]string, 0, len(adv.Criteria))
+		names = names[:0]
+		if cap(names) < len(adv.Criteria) {
+			names = make([]string, 0, len(adv.Criteria))
+		}
 		for name := range adv.Criteria {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, name := range names {
 			trigger := normalizeAdvancementID(adv.Criteria[name].Trigger)
 			index[trigger] = append(index[trigger], advancementCriterionRef{advancement: adv, name: name})
@@ -618,14 +622,24 @@ func (s *Server) advancementCriteriaForTrigger(trigger string) []advancementCrit
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureAdvancementsLoaded(); err != nil {
-		return nil
-	}
 	key := normalizeAdvancementID(trigger)
 	registryState := &s.advancements
-	registryState.mu.Lock()
+	registryState.mu.RLock()
+	if registryState.loaded {
+		var refs []advancementCriterionRef
+		if registryState.loadErr == nil {
+			refs = registryState.byTrigger[key]
+		}
+		registryState.mu.RUnlock()
+		return refs
+	}
+	registryState.mu.RUnlock()
+	if err := s.loadAdvancementDatapack(s.config.WorldDir); err != nil {
+		return nil
+	}
+	registryState.mu.RLock()
 	refs := registryState.byTrigger[key]
-	registryState.mu.Unlock()
+	registryState.mu.RUnlock()
 	return refs
 }
 
@@ -633,9 +647,9 @@ func (s *Server) advancementCriteriaForTrigger(trigger string) []advancementCrit
 // 缓存错误，避免每次调用都重新扫描磁盘。
 func (s *Server) ensureAdvancementsLoaded() error {
 	registry := &s.advancements
-	registry.mu.Lock()
+	registry.mu.RLock()
 	loaded, loadErr := registry.loaded, registry.loadErr
-	registry.mu.Unlock()
+	registry.mu.RUnlock()
 	if loaded {
 		return loadErr
 	}
@@ -652,8 +666,8 @@ func (s *Server) advancementByID(id string) (*advancement, bool) {
 		return nil, false
 	}
 	registry := &s.advancements
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
 	adv, ok := registry.entries[normalized]
 	return adv, ok
 }
@@ -800,7 +814,7 @@ func storedAdvancementProgressLocked(player *session) []advancementProgressRecor
 	for id := range player.advancementProgress {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	out := make([]advancementProgressRecord, 0, len(ids))
 	for _, id := range ids {
 		progress := player.advancementProgress[id]
@@ -813,7 +827,7 @@ func storedAdvancementProgressLocked(player *session) []advancementProgressRecor
 		if len(criteria) == 0 {
 			continue
 		}
-		sort.Strings(criteria)
+		slices.Sort(criteria)
 		out = append(out, advancementProgressRecord{ID: id, Criteria: criteria})
 	}
 	return out
@@ -999,6 +1013,10 @@ func advancementIsKillTrigger(trigger string) bool {
 func advancementEntityConditionsMatch(raw json.RawMessage, entityName string) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
+		len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0 {
 		return true
 	}
 	var conditions map[string]json.RawMessage
@@ -1259,6 +1277,10 @@ func (s *Server) grantAdvancementTriggerCriterion(player *session, ref advanceme
 func advancementEnterBlockConditionsMatch(raw json.RawMessage, state uint16, stateKnown bool) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
+		len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0 {
 		return true
 	}
 	var conditions map[string]json.RawMessage
@@ -2126,9 +2148,9 @@ func (s *Server) hasAdvancementTab(tabID string) bool {
 	if err := s.ensureAdvancementsLoaded(); err != nil {
 		return false
 	}
-	s.advancements.mu.Lock()
+	s.advancements.mu.RLock()
 	adv := s.advancements.entries[tabID]
-	s.advancements.mu.Unlock()
+	s.advancements.mu.RUnlock()
 	return adv != nil && adv.Parent == "" && adv.Display != nil
 }
 

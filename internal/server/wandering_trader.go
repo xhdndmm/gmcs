@@ -144,7 +144,7 @@ func (s *Server) wanderingTraderDespawnDue(state *wanderingTraderSpawner, player
 
 // wanderingTraderNearby 报告是否有流浪商人已经靠近任一已加入玩家。
 func (s *Server) wanderingTraderNearby(players []*session) bool {
-	if s == nil {
+	if s == nil || len(players) == 0 {
 		return false
 	}
 	const nearbySq = wanderingTraderNearbyRange * wanderingTraderNearbyRange
@@ -250,7 +250,8 @@ func (s *Server) despawnWanderingTrader(id int32, players []*session) {
 	// 实体已从 s.mobs 删除后 closeMerchant 不会写回报价，但仍会把输入槽
 	// 物品退回玩家背包并发送关闭窗口包。
 	s.closeWanderingTraderWindows(id, players)
-	s.broadcastPacket(protocol.EncodeEntityDestroy([]int32{id}))
+	r1806DestroyID := [1]int32{id}
+	s.broadcastPacket(protocol.EncodeEntityDestroy(r1806DestroyID[:]))
 }
 
 // closeWanderingTraderWindows 关闭该商人当前打开的交易窗口。复用
@@ -293,8 +294,10 @@ func (s *Server) findMobIDByHexUUID(hexUUID string, kind mobKind) int32 {
 	if s == nil || len(hexUUID) != 32 {
 		return 0
 	}
+	var srcBuf [32]byte
+	copy(srcBuf[:], hexUUID)
 	var target [16]byte
-	if _, err := hex.Decode(target[:], []byte(hexUUID)); err != nil {
+	if _, err := hex.Decode(target[:], srcBuf[:]); err != nil {
 		return 0
 	}
 	s.entityMu.Lock()

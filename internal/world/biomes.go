@@ -4,7 +4,11 @@
 
 package world
 
-import "gmcs/internal/registry"
+import (
+	"math"
+
+	"gmcs/internal/registry"
+)
 
 // 群系 ID（同步注册表 minecraft:worldgen/biome 的条目 ID）。
 // 世界数据中的群系必须使用同步注册表 ID（与区块数据一致）。
@@ -35,11 +39,14 @@ var (
 	biomeStonyPeaks      = mustBiome("minecraft:stony_peaks")
 )
 
-// mustBiome 查询同步注册表中的群系 ID；缺少必需群系属于部署错误，立即失败。
+// mustBiome 查询同步注册表中的群系 ID；缺少必需群系或 ID 越界属于部署错误，立即失败。
 func mustBiome(name string) uint16 {
 	id, ok := registry.SyncEntryID("minecraft:worldgen/biome", name)
 	if !ok {
 		panic("world: 同步注册表缺少群系 " + name)
+	}
+	if id < 0 || id > math.MaxUint16 {
+		panic("world: 群系 ID 越界 " + name)
 	}
 	return uint16(id)
 }

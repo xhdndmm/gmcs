@@ -31,13 +31,37 @@ const (
 	blockIDWaterLevel0
 )
 
+const (
+	r1802FlagWaterlogged uint8 = 1 << iota
+	r1802FlagFullCollision
+	r1802FlagSculkReplaceable
+	r1802FlagSculkBehaviour
+)
+
+const (
+	r1802KindNone uint8 = iota
+	r1802KindWall
+	r1802KindFence
+	r1802KindFenceGate
+	r1802KindPane
+	r1802KindStairs
+	r1802KindChest
+	r1802KindCrop
+	r1802KindLeaves
+	r1802KindGlass
+	r1802KindNoConnect
+)
+
 type internedBlock struct {
-	block      SurfaceBlock
-	isAir      bool
-	isWater    bool
-	isLava     bool
-	hasFluid   bool
-	oceanFloor bool
+	block           SurfaceBlock
+	isAir           bool
+	isWater         bool
+	isLava          bool
+	hasFluid        bool
+	oceanFloor      bool
+	r1802Flags      uint8
+	r1802FluidLevel int8
+	r1802Kind       uint8
 }
 
 type blockInternSnapshot struct {
@@ -90,6 +114,65 @@ func init() {
 	blockInternSnap.Store(snap)
 }
 
+func r1802ParseFluidLevelFast(b SurfaceBlock) int8 {
+	if b.Name != "minecraft:water" && b.Name != "minecraft:lava" {
+		return -1
+	}
+	s, ok := b.Properties["level"]
+	if !ok || len(s) == 0 {
+		return 0
+	}
+	if len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
+		return int8(s[0] - '0')
+	}
+	if len(s) == 2 && s[0] >= '1' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9' {
+		v := int(s[0]-'0')*10 + int(s[1]-'0')
+		if v <= 127 {
+			return int8(v)
+		}
+	}
+	return -2
+}
+
+func r1802HasSuffix(s, suffix string) bool {
+	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
+}
+
+func r1802ClassifyBlockKind(name string) uint8 {
+	switch {
+	case name == "minecraft:chest":
+		return r1802KindChest
+	case name == "minecraft:wheat", name == "minecraft:carrots", name == "minecraft:potatoes", name == "minecraft:beetroots":
+		return r1802KindCrop
+	case name == "minecraft:iron_bars", name == "minecraft:glass_pane", r1802HasSuffix(name, "_pane"):
+		return r1802KindPane
+	case r1802HasSuffix(name, "_wall"):
+		return r1802KindWall
+	case r1802HasSuffix(name, "_fence"):
+		return r1802KindFence
+	case r1802HasSuffix(name, "_fence_gate"):
+		return r1802KindFenceGate
+	case r1802HasSuffix(name, "_stairs"):
+		return r1802KindStairs
+	case r1802HasSuffix(name, "_leaves"):
+		return r1802KindLeaves
+	case name == "minecraft:glass", r1802HasSuffix(name, "_glass"):
+		return r1802KindGlass
+	case name == "minecraft:ice", name == "minecraft:packed_ice", name == "minecraft:barrier":
+		return r1802KindNoConnect
+	}
+	return r1802KindNone
+}
+
+func r1802IsSculkBehaviourName(name string) bool {
+	switch name {
+	case "minecraft:sculk", "minecraft:sculk_vein", "minecraft:sculk_catalyst",
+		"minecraft:sculk_sensor", "minecraft:calibrated_sculk_sensor", "minecraft:sculk_shrieker":
+		return true
+	}
+	return false
+}
+
 func makeInternedBlock(b SurfaceBlock) internedBlock {
 	var props map[string]string
 	if len(b.Properties) > 0 {
@@ -102,23 +185,49 @@ func makeInternedBlock(b SurfaceBlock) internedBlock {
 	isAir := cloned.IsAir()
 	isWater := cloned.Name == "minecraft:water"
 	isLava := cloned.Name == "minecraft:lava"
+	var flags uint8
+	if props["waterlogged"] == "true" {
+		flags |= r1802FlagWaterlogged
+	}
+	if r1802IsSculkBehaviourName(cloned.Name) {
+		flags |= r1802FlagSculkBehaviour
+	}
+	if !isAir && registry.BlockNameInTag("minecraft:sculk_replaceable_world_gen", cloned.Name) {
+		flags |= r1802FlagSculkReplaceable
+	}
 	// OCEAN_FLOOR_WG 使用官方 BlockStateBase::blocksMotion 谓词（不是简单
 	// 的“非空气非流体”）；在方块 intern 时缓存，供 SetBlock/高度图更新复用。
 	oceanFloor := false
+	state, hasState := blockStateIDForPredicate(cloned)
 	if !isAir && !isWater && !isLava {
-		if state, ok := blockStateIDForPredicate(cloned); ok {
+		if hasState {
 			oceanFloor = registry.BlockStateBlocksMotion(state)
 		} else {
 			oceanFloor = true
 		}
 	}
+	if hasState {
+		boxes := registry.BlockStateShape(state)
+		if len(boxes) == 1 {
+			box := boxes[0]
+			if box.X1 == 0 && box.Y1 == 0 && box.Z1 == 0 &&
+				box.X2 == 16 && box.Y2 == 16 && box.Z2 == 16 {
+				flags |= r1802FlagFullCollision
+			}
+		}
+	} else if isSolidBlock(cloned) {
+		flags |= r1802FlagFullCollision
+	}
 	return internedBlock{
-		block:      cloned,
-		isAir:      isAir,
-		isWater:    isWater,
-		isLava:     isLava,
-		hasFluid:   isWater || isLava,
-		oceanFloor: oceanFloor,
+		block:           cloned,
+		isAir:           isAir,
+		isWater:         isWater,
+		isLava:          isLava,
+		hasFluid:        isWater || isLava,
+		oceanFloor:      oceanFloor,
+		r1802Flags:      flags,
+		r1802FluidLevel: r1802ParseFluidLevelFast(cloned),
+		r1802Kind:       r1802ClassifyBlockKind(cloned.Name),
 	}
 }
 
@@ -259,10 +368,21 @@ func internBlockSlowExact(b SurfaceBlock, h uint64) uint16 {
 }
 
 func blockEntryByID(id uint16) internedBlock {
-	return blockInternSnap.Load().entries[id]
+	snap := blockInternSnap.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return internedBlock{block: SurfaceBlock{Name: "minecraft:air"}, isAir: true}
+	}
+	if int(id) >= len(snap.entries) {
+		return snap.entries[blockIDAir]
+	}
+	return snap.entries[id]
 }
 
 // SurfaceBlockByID 根据内部方块状态 ID 返回对应的 SurfaceBlock（供接线层做 ID→状态缓存）。
 func SurfaceBlockByID(id uint16) SurfaceBlock {
-	return blockInternSnap.Load().entries[id].block
+	snap := blockInternSnap.Load()
+	if snap == nil || int(id) >= len(snap.entries) {
+		return SurfaceBlock{Name: "minecraft:air"}
+	}
+	return snap.entries[id].block
 }

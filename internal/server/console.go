@@ -5,8 +5,6 @@
 package server
 
 import (
-	"fmt"
-
 	"log/slog"
 	"strconv"
 	"strings"
@@ -26,7 +24,11 @@ const consoleHelpText = `控制台命令：
   stop                 优雅停止服务器
 `
 
-const maxConsoleCommandLen = 4096
+const (
+	maxConsoleCommandLen  = 4096
+	r1909ConsoleTooLong   = "命令过长（最大 4096 字节）"
+	r1909ConsoleSayPrefix = "[Server] "
+)
 
 // ExecuteConsoleCommand 执行一条服务器控制台命令（不经过玩家权限校验）。
 // 控制台与游戏内命令一样接受可选的前导 "/"。返回应打印的文本，以及是否
@@ -36,7 +38,7 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		return "服务器未初始化", false
 	}
 	if len(line) > maxConsoleCommandLen {
-		return fmt.Sprintf("命令过长（最大 %d 字节）", maxConsoleCommandLen), false
+		return r1909ConsoleTooLong, false
 	}
 	fields, err := splitCommandTokens(line)
 	if err != nil {
@@ -74,11 +76,16 @@ func (s *Server) ExecuteConsoleCommand(line string) (output string, stop bool) {
 		b = strconv.AppendInt(b, s.config.WorldSeed, 10)
 		return string(b), false
 	case "say":
-		message := strings.TrimSpace(strings.Join(args, " "))
+		var message string
+		if len(args) == 1 {
+			message = strings.TrimSpace(args[0])
+		} else if len(args) > 1 {
+			message = strings.TrimSpace(strings.Join(args, " "))
+		}
 		if message == "" {
 			return "用法：say <消息>", false
 		}
-		s.broadcastPacket(protocol.EncodeSystemChat("[Server] " + message))
+		s.broadcastPacket(protocol.EncodeSystemChat(r1909ConsoleSayPrefix + message))
 		slog.Info("console say", "message", message)
 		return "已广播：" + message, false
 	case "save-all", "save":

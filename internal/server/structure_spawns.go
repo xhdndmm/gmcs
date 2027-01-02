@@ -51,14 +51,15 @@ type structureSpawnOverride struct {
 // （ancient_city / trial_chambers）禁止全部类别自然刷怪。
 type structureSpawnSite struct {
 	name      string
-	overrides map[mobCategoryClass]structureSpawnOverride
+	overrides [mobCategoryCount]structureSpawnOverride
+	allowMask uint8
 	bansAll   bool
 }
 
 var (
 	netherFortressSpawnSite = structureSpawnSite{
 		name: "minecraft:fortress",
-		overrides: map[mobCategoryClass]structureSpawnOverride{
+		overrides: [mobCategoryCount]structureSpawnOverride{
 			mobCategoryMonster: {entries: []structureSpawnEntry{
 				{kind: mobBlaze, weight: 10, minCount: 2, maxCount: 3},
 				{kind: mobZombifiedPiglin, weight: 5, minCount: 4, maxCount: 4},
@@ -67,18 +68,20 @@ var (
 				{kind: mobMagmaCube, weight: 3, minCount: 4, maxCount: 4},
 			}},
 		},
+		allowMask: 1 << mobCategoryMonster,
 	}
 	oceanMonumentSpawnSite = structureSpawnSite{
 		name: "minecraft:monument",
-		overrides: map[mobCategoryClass]structureSpawnOverride{
+		overrides: [mobCategoryCount]structureSpawnOverride{
 			mobCategoryMonster: {entries: []structureSpawnEntry{
 				{kind: mobGuardian, weight: 1, minCount: 2, maxCount: 4},
 			}},
 		},
+		allowMask: 1 << mobCategoryMonster,
 	}
 	swampHutSpawnSite = structureSpawnSite{
 		name: "minecraft:swamp_hut",
-		overrides: map[mobCategoryClass]structureSpawnOverride{
+		overrides: [mobCategoryCount]structureSpawnOverride{
 			mobCategoryMonster: {entries: []structureSpawnEntry{
 				{kind: mobWitch, weight: 1, minCount: 1, maxCount: 1},
 			}},
@@ -86,14 +89,16 @@ var (
 				{kind: mobCat, weight: 1, minCount: 1, maxCount: 1},
 			}},
 		},
+		allowMask: (1 << mobCategoryMonster) | (1 << mobCategoryCreature),
 	}
 	pillagerOutpostSpawnSite = structureSpawnSite{
 		name: "minecraft:pillager_outpost",
-		overrides: map[mobCategoryClass]structureSpawnOverride{
+		overrides: [mobCategoryCount]structureSpawnOverride{
 			mobCategoryMonster: {entries: []structureSpawnEntry{
 				{kind: mobPillager, weight: 1, minCount: 1, maxCount: 1},
 			}},
 		},
+		allowMask: 1 << mobCategoryMonster,
 	}
 	ancientCitySpawnSite   = structureSpawnSite{name: "minecraft:ancient_city", bansAll: true}
 	trialChambersSpawnSite = structureSpawnSite{name: "minecraft:trial_chambers", bansAll: true}
@@ -101,14 +106,13 @@ var (
 
 // allowsCategory 报告该结构的生成列表是否替换指定配额桶的群系生成列表。
 func (site structureSpawnSite) allowsCategory(category mobCategoryClass) bool {
-	if site.name == "" {
+	if site.name == "" || category >= mobCategoryCount {
 		return false
 	}
 	if site.bansAll {
-		return category < mobCategoryCount
+		return true
 	}
-	_, ok := site.overrides[category]
-	return ok
+	return site.allowMask&(1<<category) != 0
 }
 
 // structureSpawnKey 是结构识别缓存的键（维度 + 区块坐标）。
@@ -320,11 +324,10 @@ func (s *Server) pickStructureSpawnEntry(override structureSpawnOverride) (struc
 // pickStructureSpawnKind 兼容测试/旧调用：从 MONSTER 类别生成列表按权重挑
 // 一种生物。
 func (s *Server) pickStructureSpawnKind(site structureSpawnSite) (mobKind, bool) {
-	override, ok := site.overrides[mobCategoryMonster]
-	if !ok {
+	if site.allowMask&(1<<mobCategoryMonster) == 0 {
 		return mobZombie, false
 	}
-	entry, ok := s.pickStructureSpawnEntry(override)
+	entry, ok := s.pickStructureSpawnEntry(site.overrides[mobCategoryMonster])
 	if !ok {
 		return mobZombie, false
 	}
@@ -365,14 +368,11 @@ func (s *Server) spawnStructureMob(dim world.Dimension, w *world.World, site str
 func (s *Server) spawnStructureMobForCategory(dim world.Dimension, w *world.World,
 	site structureSpawnSite, category mobCategoryClass,
 	blockX, playerY, blockZ int, counts naturalSpawnCounts, players []*session) bool {
-	if w == nil {
+	if w == nil || site.bansAll || category >= mobCategoryCount || site.allowMask&(1<<category) == 0 {
 		return false
 	}
-	if site.bansAll {
-		return false
-	}
-	override, ok := site.overrides[category]
-	if !ok || len(override.entries) == 0 {
+	override := site.overrides[category]
+	if len(override.entries) == 0 {
 		return false
 	}
 	entry, ok := s.pickStructureSpawnEntry(override)

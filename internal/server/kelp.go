@@ -36,16 +36,39 @@ var waterSourceStateCached = sync.OnceValues(func() (uint16, bool) {
 	return fluidSourceState(waterBlockName)
 })
 
+type r1907KelpCache struct {
+	start       uint16
+	end         uint16
+	waterSource uint16
+	ok          bool
+	hasWater    bool
+}
+
+var r1907KelpCacheVal = sync.OnceValue(func() r1907KelpCache {
+	r, ok := kelpRangeCached()
+	if !ok {
+		return r1907KelpCache{}
+	}
+	ws, hasWater := waterSourceStateCached()
+	return r1907KelpCache{
+		start:       r.Start,
+		end:         r.End,
+		waterSource: ws,
+		ok:          true,
+		hasWater:    hasWater,
+	}
+})
+
 // kelpAge 返回海带 age（0–25）。海带不在属性状态表中，状态区间 26 个。
 func kelpAge(state uint16) (int, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	r, ok := kelpRangeCached()
-	if !ok || state < r.Start || state > r.End {
+	c := r1907KelpCacheVal()
+	if !c.ok || state < c.start || state > c.end {
 		return 0, false
 	}
-	return int(state - r.Start), true
+	return int(state - c.start), true
 }
 
 // kelpStateWithAge 返回指定 age 的海带状态。
@@ -53,11 +76,11 @@ func kelpStateWithAge(age int) (uint16, bool) {
 	if age < 0 || age > kelpMaxAge {
 		return 0, false
 	}
-	r, ok := kelpRangeCached()
-	if !ok {
+	c := r1907KelpCacheVal()
+	if !c.ok {
 		return 0, false
 	}
-	return r.Start + uint16(age), true
+	return c.start + uint16(age), true
 }
 
 func r1306KelpColumnHeightAtMost(w *world.World, x, y, z int, r registry.BlockStateRange, limit int) int {
@@ -87,24 +110,35 @@ func r1306KelpColumnHeightAtMost(w *world.World, x, y, z int, r registry.BlockSt
 
 // kelpColumnHeight 返回海带列总高度。
 func kelpColumnHeight(w *world.World, x, y, z int) int {
-	r, ok := kelpRangeCached()
-	if !ok {
+	if w == nil {
 		return 0
 	}
-	return r1306KelpColumnHeightAtMost(w, x, y, z, r, world.WorldHeight)
+	if _, ok := world.SectionIndex(y); !ok {
+		return 0
+	}
+	c := r1907KelpCacheVal()
+	if !c.ok {
+		return 0
+	}
+	return r1306KelpColumnHeightAtMost(w, x, y, z, registry.BlockStateRange{Start: c.start, End: c.end}, world.WorldHeight)
 }
 
 // kelpRandomTick 推进一次海带随机刻。
 func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
+	if _, ok := world.SectionIndex(y); !ok {
+		return false
+	}
 	if state == world.AirBlock {
 		return false
 	}
-	r, ok := kelpRangeCached()
-	if !ok || state < r.Start || state > r.End {
+	c := r1907KelpCacheVal()
+	if !c.ok || state < c.start || state > c.end {
 		return false
 	}
-	age := int(state - r.Start)
-	if age < kelpMaxAge {
+	if int(state-c.start) < kelpMaxAge {
 		next := state + 1
 		if !w.SetBlock(x, y, z, next) {
 			return false
@@ -112,16 +146,15 @@ func (s *Server) kelpRandomTick(w *world.World, dim world.Dimension, x, y, z int
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 		return true
 	}
-	if r1306KelpColumnHeightAtMost(w, x, y, z, r, kelpMaxAge) >= kelpMaxAge {
+	if r1306KelpColumnHeightAtMost(w, x, y, z, registry.BlockStateRange{Start: c.start, End: c.end}, kelpMaxAge) >= kelpMaxAge {
 		return false
 	}
 	// 原版 KelpBlock.canGrowInto：仅允许长入完整水源方块（level == 0），
 	// 浅层流水或非水方块阻止海带继续向上生长。
-	waterSource, hasWater := waterSourceStateCached()
-	if !hasWater || w.BlockAtNoLoad(x, y+1, z) != waterSource {
+	if !c.hasWater || w.BlockAtNoLoad(x, y+1, z) != c.waterSource {
 		return false
 	}
-	base := r.Start
+	base := c.start
 	if !w.SetBlock(x, y+1, z, base) {
 		return false
 	}

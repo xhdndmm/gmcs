@@ -79,10 +79,13 @@ func (g *goalSkeletonCore) Start(ctx *aiContext) { g.step(ctx) }
 func (g *goalSkeletonCore) Tick(ctx *aiContext)  { g.step(ctx) }
 
 func (g *goalSkeletonCore) step(ctx *aiContext) {
-	if ctx == nil || ctx.m == nil || ctx.w == nil || ctx.m.Dead || ctx.m.NoAI {
+	if ctx == nil || ctx.s == nil || ctx.m == nil || ctx.w == nil || ctx.m.Dead || ctx.m.NoAI {
 		return
 	}
 	m := ctx.m
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return
+	}
 	if ctx.playerTarget != nil {
 		m.TargetName = ctx.playerTarget.name
 	} else {
@@ -90,13 +93,19 @@ func (g *goalSkeletonCore) step(ctx *aiContext) {
 	}
 	attemptedMove := false
 	moved := false
-	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
+	if ctx.playerTarget != nil && !ctx.playerTarget.isDead() &&
+		isFiniteFloat64(ctx.playerTargetDistance) && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(py) || !isFiniteFloat64(pz) {
+			return
+		}
 		if skeletonBowKind(m.Kind) {
 			clear := attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
 			switch {
 			case clear && ctx.playerTargetDistance >= skeletonMinRange && ctx.playerTargetDistance <= skeletonMaxRange:
-				m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+				if yaw := float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi); isFiniteFloat32(yaw) {
+					m.Yaw = yaw
+				}
 				if m.ShootCooldown > 0 {
 					m.ShootCooldown--
 				}
@@ -113,8 +122,8 @@ func (g *goalSkeletonCore) step(ctx *aiContext) {
 				// Phase 2.4：接线既有侧向走位 helper；不能离开当前站立面。
 				if strafeX, strafeZ := skeletonStrafeStep(m, px, pz, ctx.stats.walkSpeed*mobMovementMultiplier(m)); strafeX != 0 || strafeZ != 0 {
 					nx, nz := m.X+strafeX, m.Z+strafeZ
-					if ctx.s.insideBorder(nx, nz) {
-						if gy, ok := ctx.s.mobGroundY(ctx.w, m, int(math.Floor(nx)), int(math.Floor(nz)), m.Y); ok && math.Abs(gy-m.Y) <= 0.5 {
+					if isFiniteFloat64(nx) && isFiniteFloat64(nz) && ctx.s.insideBorder(nx, nz) {
+						if gy, ok := ctx.s.mobGroundY(ctx.w, m, int(math.Floor(nx)), int(math.Floor(nz)), m.Y); ok && isFiniteFloat64(gy) && math.Abs(gy-m.Y) <= 0.5 {
 							m.X, m.Y, m.Z = nx, gy, nz
 							moved = true
 						}
@@ -150,8 +159,9 @@ func (g *goalSkeletonCore) step(ctx *aiContext) {
 		} else {
 			followingParent := false
 			if m.Baby {
-				if parent := ctx.s.findParentLocked(m); parent != nil {
-					if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); distance > 3 {
+				if parent := ctx.s.findParentLocked(m); parent != nil && !parent.Dead &&
+					isFiniteFloat64(parent.X) && isFiniteFloat64(parent.Y) && isFiniteFloat64(parent.Z) {
+					if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); isFiniteFloat64(distance) && distance > 3 {
 						attemptedMove = true
 						moved = ctx.navigateCore(parent.X, parent.Y, parent.Z, ctx.stats.walkSpeed)
 						followingParent = true
@@ -166,8 +176,10 @@ func (g *goalSkeletonCore) step(ctx *aiContext) {
 					m.WanderX = m.X + math.Cos(angle)*6
 					m.WanderZ = m.Z + math.Sin(angle)*6
 				}
-				attemptedMove = true
-				moved = ctx.navigateCore(m.WanderX, m.Y, m.WanderZ, mobWanderSpeed)
+				if isFiniteFloat64(m.WanderX) && isFiniteFloat64(m.WanderZ) {
+					attemptedMove = true
+					moved = ctx.navigateCore(m.WanderX, m.Y, m.WanderZ, mobWanderSpeed)
+				}
 			}
 		}
 	}

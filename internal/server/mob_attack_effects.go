@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"strings"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -111,15 +112,42 @@ func mobNeutralUntilProvoked(kind mobKind) bool {
 	return kind < mobKindCount && mobNeutralKinds[kind]
 }
 
+var r1906GoldenItems = sync.OnceValue(func() []bool {
+	names := registry.ItemNames()
+	var maxID int32
+	for _, name := range names {
+		if strings.HasPrefix(name, "minecraft:golden_") {
+			if id, err := registry.ItemID(name); err == nil && id > maxID {
+				maxID = id
+			}
+		}
+	}
+	if maxID <= 0 {
+		return nil
+	}
+	table := make([]bool, maxID+1)
+	for _, name := range names {
+		if strings.HasPrefix(name, "minecraft:golden_") {
+			if id, err := registry.ItemID(name); err == nil && id >= 0 {
+				table[id] = true
+			}
+		}
+	}
+	return table
+})
+
 // playerWearsGoldArmor 报告玩家四个盔甲槽中是否有金质装备。
 func playerWearsGoldArmor(player *session) bool {
 	if player == nil {
 		return false
 	}
+	table := r1906GoldenItems()
+	if len(table) == 0 {
+		return false
+	}
 	for _, slot := range [...]int{item.SlotFeet, item.SlotLegs, item.SlotChest, item.SlotHead} {
 		stack := player.inventory.Get(slot)
-		name, ok := registry.ItemName(stack.ItemID)
-		if ok && strings.HasPrefix(name, "minecraft:golden_") {
+		if stack.ItemID >= 0 && int(stack.ItemID) < len(table) && table[stack.ItemID] {
 			return true
 		}
 	}
@@ -167,7 +195,8 @@ func (s *Server) alertPiglinGroupToAttackerLocked(source *mob, kind mobKind, att
 		if !isFiniteFloat64(other.X) || !isFiniteFloat64(other.Z) {
 			continue
 		}
-		if math.Hypot(other.X-source.X, other.Z-source.Z) <= 8 {
+		dx, dz := other.X-source.X, other.Z-source.Z
+		if math.Abs(dx) <= 8 && math.Abs(dz) <= 8 && dx*dx+dz*dz <= 64 {
 			other.Angry = true
 			if attacker != "" {
 				other.HurtByName = attacker

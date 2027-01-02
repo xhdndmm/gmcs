@@ -25,11 +25,11 @@ func validateCommandPassengersList(raw string, depth int, remaining *int) error 
 	if depth >= maxCommandPassengerDepth {
 		return fmt.Errorf("Passengers 嵌套过深")
 	}
-	raw = strings.TrimSpace(raw)
+	raw = r1610TrimSpace(raw)
 	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
 		return fmt.Errorf("Passengers 必须是列表")
 	}
-	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	body := r1610TrimSpace(raw[1 : len(raw)-1])
 	if body == "" {
 		return nil
 	}
@@ -42,7 +42,7 @@ func validateCommandPassengersList(raw string, depth int, remaining *int) error 
 			return fmt.Errorf("Passengers 总实体数超过上限（%d）", maxCommandPassengersTotal)
 		}
 		*remaining--
-		compound := strings.TrimSpace(part)
+		compound := r1610TrimSpace(part)
 		if len(compound) < 2 || compound[0] != '{' || compound[len(compound)-1] != '}' {
 			return fmt.Errorf("Passengers 元素必须是复合值")
 		}
@@ -276,11 +276,11 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		if entity.nbtDepth >= maxCommandPassengerDepth {
 			return true, fmt.Errorf("Passengers 嵌套过深")
 		}
-		raw := strings.TrimSpace(value)
+		raw := r1610TrimSpace(value)
 		if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
 			return true, fmt.Errorf("Passengers 必须是列表")
 		}
-		body := strings.TrimSpace(raw[1 : len(raw)-1])
+		body := r1610TrimSpace(raw[1 : len(raw)-1])
 		if body == "" {
 			return true, nil
 		}
@@ -289,7 +289,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			return true, err
 		}
 		parts := splitTopLevel(body, ',')
-		var spawned []*mob
+		spawned := make([]*mob, 0, len(parts))
 		cleanupSpawned := func() {
 			for _, child := range spawned {
 				s.removeSummonedMob(child)
@@ -297,7 +297,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 			spawned = nil
 		}
 		for _, part := range parts {
-			compound := strings.TrimSpace(part)
+			compound := r1610TrimSpace(part)
 			if len(compound) < 2 || compound[0] != '{' || compound[len(compound)-1] != '}' {
 				cleanupSpawned()
 				return true, fmt.Errorf("Passengers 元素必须是复合值")
@@ -307,7 +307,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				cleanupSpawned()
 				return true, fmt.Errorf("Passengers 解析失败：%w", err)
 			}
-			typeName := qualifyEntityName(strings.Trim(strings.TrimSpace(snbtFieldValue(fields, "id")), `"'`))
+			typeName := qualifyEntityName(strings.Trim(r1610TrimSpace(snbtFieldValue(fields, "id")), `"'`))
 			var kind mobKind
 			found := false
 			for i := mobKind(0); i < mobKindCount; i++ {
@@ -432,11 +432,11 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 		if entity.kind != commandEntityMob || entity.mob == nil {
 			return true, fmt.Errorf("该实体没有 %s 字段", key)
 		}
-		raw := strings.TrimSpace(value)
+		raw := r1610TrimSpace(value)
 		if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
 			return true, fmt.Errorf("%s 必须是列表", key)
 		}
-		body := strings.TrimSpace(raw[1 : len(raw)-1])
+		body := r1610TrimSpace(raw[1 : len(raw)-1])
 		var parts []string
 		if body != "" {
 			parts = splitTopLevel(body, ',')
@@ -463,7 +463,7 @@ func (s *Server) setCommandExtraEntityField(entity commandEntity, key, value, ac
 				}
 				continue
 			}
-			stack, err := parseMobEquipmentStack(strings.TrimSpace(parts[i]))
+			stack, err := parseMobEquipmentStack(r1610TrimSpace(parts[i]))
 			if err != nil {
 				return true, err
 			}

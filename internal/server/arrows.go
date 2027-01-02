@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -174,12 +175,19 @@ func (s *Server) spawnArrow(dim world.Dimension, x, y, z, vx, vy, vz float64,
 		potionID, 0, 0, "")
 }
 
+const maxArrows = 512
+
 // spawnProjectile 创建箭矢/三叉戟投射物；typeID、itemID 非 0 时覆盖
 // 实体类型并下发物品元数据，damageName 用于命中玩家的死亡消息。
 func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float64,
 	damage float32, ownerID int32, knockback int32, flame bool, potionID int32,
 	typeID, itemID int32, damageName string) *arrowEntity {
-	if !s.arrowsEnabled {
+	if s == nil || !s.arrowsEnabled {
+		return nil
+	}
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(vx) || !finiteFloat(vy) || !finiteFloat(vz) ||
+		!finiteFloat(float64(damage)) {
 		return nil
 	}
 	if itemID != 0 {
@@ -211,6 +219,13 @@ func (s *Server) spawnProjectile(dim world.Dimension, x, y, z, vx, vy, vz float6
 		Pitch:      pitch,
 	}
 	s.entityMu.Lock()
+	if s.arrows == nil {
+		s.arrows = make(map[int32]*arrowEntity)
+	}
+	if len(s.arrows) >= maxArrows {
+		s.entityMu.Unlock()
+		return nil
+	}
 	s.arrows[arrow.ID] = arrow
 	targets := s.markTrackedNearbyLocked(dim, arrow.X, arrow.Z, nil, arrow.ID)
 	// 包体必须在同一把锁内构造：tickArrows 会在锁内推进 X/Y/Z/Vel，
@@ -332,6 +347,11 @@ func (s *Server) arrowMetadataPackets(a *arrowEntity) [][]byte {
 
 // fireArrow 生成一支由骷髅射出的箭，并广播生成包与射击音效。
 func (s *Server) fireArrow(p pendingArrow) {
+	if s == nil || !finiteFloat(p.x) || !finiteFloat(p.y) || !finiteFloat(p.z) ||
+		!finiteFloat(p.targetX) || !finiteFloat(p.targetY) || !finiteFloat(p.targetZ) ||
+		!finiteFloat(p.speed) || !finiteFloat(p.spread) || !finiteFloat(float64(p.damage)) {
+		return
+	}
 	dx, dy, dz := p.targetX-p.x, p.targetY-p.y, p.targetZ-p.z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance < 1e-3 {
@@ -711,13 +731,17 @@ func fireworkBurstLineOfSight(w *world.World, bx, by, bz, tx, ty, tz, halfHeight
 
 func (s *Server) damageFireworkBurst(burst fireworkBurst, players []*session) {
 	const radius = 5.0
-	if burst.explosions <= 0 {
+	if s == nil || burst.explosions <= 0 || !finiteFloat(burst.x) || !finiteFloat(burst.y) || !finiteFloat(burst.z) {
 		return
+	}
+	explosions := burst.explosions
+	if explosions > 100 {
+		explosions = 100
 	}
 	// 原版 1.21.11 FireworkRocketEntity.dealExplosionDamage：
 	// baseDamage = 5.0 + 2.0 * explosions（1 颗烟花之星最高 7 点，每多 1 颗 +2 点），
 	// 按 (radius - distance) / radius 线性衰减，并附带向外爆炸击退。
-	baseDamage := float32(5 + burst.explosions*2)
+	baseDamage := float32(5 + explosions*2)
 	damageType := s.fireworkDamageTypeID
 	if damageType == 0 {
 		damageType = s.magicDamageTypeID
@@ -823,19 +847,53 @@ func (s *Server) playWindChargeBurstEffects(dim world.Dimension, x, y, z float64
 	}
 }
 
+type r2009ArrowScratch struct {
+	moves    []arrowMove
+	removals []arrowRemoval
+	hits     []arrowHit
+	mobHits  []arrowMobHit
+}
+
+var r2009ArrowScratchPool = sync.Pool{
+	New: func() any {
+		return &r2009ArrowScratch{
+			moves:    make([]arrowMove, 0, 16),
+			removals: make([]arrowRemoval, 0, 8),
+			hits:     make([]arrowHit, 0, 4),
+			mobHits:  make([]arrowMobHit, 0, 4),
+		}
+	},
+}
+
 // tickArrows 推进全部箭矢：物理、方块碰撞、玩家命中与超时移除。
 // 由 tick() 每帧调用。
 func (s *Server) tickArrows(players []*session) {
 	if !s.arrowsEnabled {
 		return
 	}
+	s.entityMu.Lock()
+	if len(s.arrows) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	scratch := r2009ArrowScratchPool.Get().(*r2009ArrowScratch)
+	moves := scratch.moves[:0]
+	removals := scratch.removals[:0]
+	hits := scratch.hits[:0]
+	mobHits := scratch.mobHits[:0]
+	defer func() {
+		clear(moves)
+		clear(hits)
+		clear(mobHits)
+		scratch.moves = moves[:0]
+		scratch.removals = removals[:0]
+		scratch.hits = hits[:0]
+		scratch.mobHits = mobHits[:0]
+		r2009ArrowScratchPool.Put(scratch)
+	}()
 	var (
-		moves                  []arrowMove
-		removals               []arrowRemoval
 		tridentReturns         []fishingSound
 		tridentStuckSounds     []fishingSound
-		hits                   []arrowHit
-		mobHits                []arrowMobHit
 		shatters               []potionShatter
 		drops                  []arrowDrop
 		explosions             []fireballExplosion
@@ -857,10 +915,13 @@ func (s *Server) tickArrows(players []*session) {
 		zombieReinforcements []zombieReinforcement
 	)
 
-	s.entityMu.Lock()
 	var fishingSounds []fishingSound
 	var fishingParticles []fishingParticle
 	for id, a := range s.arrows {
+		if a == nil {
+			delete(s.arrows, id)
+			continue
+		}
 		a.AgeTicks++
 		if a.Fishing {
 			s.tickFishingBobberLocked(a, players, &moves, &removals, &fishingSounds, &fishingParticles)
@@ -1066,7 +1127,7 @@ func (s *Server) tickArrows(players []*session) {
 			shatter := hitBlock || a.Y < float64(world.WorldMinY)-16
 			if !shatter {
 				for _, m := range s.mobs {
-					if m.Dim != a.Dim || m.Dead {
+					if m == nil || m.Dim != a.Dim || m.Dead {
 						continue
 					}
 					if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
@@ -1080,16 +1141,13 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			if !shatter {
-				segMinX, segMaxX := min(startX, a.X)-(0.3+arrowHitRadius), max(startX, a.X)+(0.3+arrowHitRadius)
-				segMinY, segMaxY := min(startY, a.Y), max(startY, a.Y)
-				segMinZ, segMaxZ := min(startZ, a.Z)-(0.3+arrowHitRadius), max(startZ, a.Z)+(0.3+arrowHitRadius)
 				for _, player := range players {
-					if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+					if player == nil || player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 						continue
 					}
 					px, py, pz, _, _ := player.playerPosition()
 					if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
-						py+1.8+arrowHitRadius < segMinY || py-arrowHitRadius > segMaxY {
+						py+1.8 < segMinY || py > segMaxY {
 						continue
 					}
 					if segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
@@ -1132,7 +1190,7 @@ func (s *Server) tickArrows(players []*session) {
 		// 生物命中（在玩家之前检查；跳过死亡生物）。
 		hitMob := false
 		for _, m := range s.mobs {
-			if m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
+			if m == nil || m.Dim != a.Dim || m.Dead || m.ID == a.ShooterMobID {
 				continue
 			}
 			if m.X < segMinX || m.X > segMaxX || m.Z < segMinZ || m.Z > segMaxZ || m.Y > segMaxY || m.Y+1.95 < segMinY {
@@ -1302,7 +1360,7 @@ func (s *Server) tickArrows(players []*session) {
 			if a.DeflectedPlayerID != 0 {
 				stillIntersecting := false
 				for _, player := range players {
-					if player.entityID != a.DeflectedPlayerID || player.dimensionID() != a.Dim {
+					if player == nil || player.entityID != a.DeflectedPlayerID || player.dimensionID() != a.Dim {
 						continue
 					}
 					px, py, pz, _, _ := player.playerPosition()
@@ -1315,7 +1373,7 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			for _, player := range players {
-				if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
+				if player == nil || player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 					continue
 				}
 				if player.entityID == a.DeflectedPlayerID {
@@ -1327,9 +1385,8 @@ func (s *Server) tickArrows(players []*session) {
 					}
 				}
 				px, py, pz, _, _ := player.playerPosition()
-				if px < min(startX, a.X)-(0.3+arrowHitRadius) || px > max(startX, a.X)+(0.3+arrowHitRadius) ||
-					pz < min(startZ, a.Z)-(0.3+arrowHitRadius) || pz > max(startZ, a.Z)+(0.3+arrowHitRadius) ||
-					py+1.8+arrowHitRadius < min(startY, a.Y) || py-arrowHitRadius > max(startY, a.Y) {
+				if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
+					py+1.8 < segMinY || py > segMaxY {
 					continue
 				}
 				box := expandBox(playerBox(px, py, pz), arrowHitRadius)
@@ -1548,18 +1605,20 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	// 风弹范围击退在锁内处理生物（knockbackMob 需持有 entityMu），
 	// 玩家冲量在解锁后发送。
+	const r2009WindRadiusSq = windChargeBurstRadius * windChargeBurstRadius
 	for _, burst := range windBursts {
 		for _, m := range s.mobs {
 			if m == nil || m.Dead || m.Dim != burst.dim {
 				continue
 			}
 			dx, dy, dz := m.X-burst.x, m.Y+mobEyeHeight-burst.y, m.Z-burst.z
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance >= windChargeBurstRadius || distance < 1e-6 {
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq >= r2009WindRadiusSq || distSq < 1e-12 {
 				continue
 			}
+			distance := math.Sqrt(distSq)
 			factor := 1 - distance/windChargeBurstRadius
-			horizontal := windChargeBurstKnockback * factor * math.Hypot(dx, dz) / distance
+			horizontal := windChargeBurstKnockback * factor * math.Sqrt(dx*dx+dz*dz) / distance
 			if packet := s.knockbackMob(m, burst.x, burst.z, horizontal); packet != nil {
 				moves = append(moves, arrowMove{dim: burst.dim, packet: packet, x: m.X, z: m.Z})
 			}
@@ -1572,10 +1631,11 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			px, py, pz, _, _ := player.playerPosition()
 			dx, dy, dz := px-burst.x, py+player.eyeHeight()-burst.y, pz-burst.z
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance >= windChargeBurstRadius {
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq >= r2009WindRadiusSq {
 				continue
 			}
+			distance := math.Sqrt(distSq)
 			if distance < 1e-6 {
 				dx, dy, dz, distance = 0, 1, 0, 1
 			}
@@ -1742,7 +1802,9 @@ func (s *Server) tickArrows(players []*session) {
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)
 	}
 	for _, removal := range removals {
-		destroy := protocol.EncodeEntityDestroy([]int32{removal.id})
+		var idBuf [1]int32
+		idBuf[0] = removal.id
+		destroy := protocol.EncodeEntityDestroy(idBuf[:])
 		for _, player := range players {
 			if player != nil && player.dimensionID() == removal.dim {
 				player.tryWrite(destroy)
@@ -1856,6 +1918,10 @@ func (s *Server) deflectArrowFromShieldLocked(a *arrowEntity, playerID int32) {
 // 返回 false，因此这些效果全部跳过。gmcs 的 damagePlayer 在格挡成功时也
 // 返回 true，需要先用 canBlockDamage 区分“格挡”与“实际受伤”。
 func (s *Server) applyArrowPlayerHit(hit arrowHit) {
+	if s == nil || hit.player == nil || !finiteFloat(float64(hit.damage)) ||
+		!finiteFloat(hit.srcX) || !finiteFloat(hit.srcY) || !finiteFloat(hit.srcZ) {
+		return
+	}
 	position := [3]float64{hit.srcX, hit.srcY, hit.srcZ}
 	name := hit.name
 	if name == "" {
@@ -1940,12 +2006,18 @@ func (s *Server) broadcastArrowHurtAnimation(player *session, sourcePosition [3]
 		player.dimensionID(), px, pz, nil)
 }
 
+const maxExplosionRadius = 32
+
 // explode 结算一次爆炸：销毁方块、广播爆炸包与更新，并对玩家造成伤害与击退。
 // 方块销毁为简化模型：无掉落、跳过爆炸抗性方块（见 explosionResistantBlocks）。
 func (s *Server) explode(dim world.Dimension, x, y, z float64, radius float32, power float32, sourceName string, chargedCreeper bool) {
 	w := s.worldFor(dim)
-	if w == nil || radius <= 0 {
+	if w == nil || !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(radius)) || !finiteFloat(float64(power)) || radius <= 0 {
 		return
+	}
+	if radius > maxExplosionRadius {
+		radius = maxExplosionRadius
 	}
 	// mobGriefing=false 时苦力怕仍造成伤害/击退，但不破坏方块（原版 Creeper）。
 	destroyBlocks := (sourceName != "Creeper" && sourceName != "Ghast") || s.rules.mobGriefing.Load()
@@ -2312,7 +2384,9 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 	}
 	var results []result
 	headDropped := false
-	if damageRadius <= 0 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(damageRadius)) || !finiteFloat(float64(power)) ||
+		damageRadius <= 0 || power <= 0 {
 		return
 	}
 	s.entityMu.Lock()
@@ -2371,7 +2445,8 @@ func (s *Server) damageMobsInExplosion(dim world.Dimension, x, y, z float64, dam
 
 // knockbackItemsInExplosion 对爆炸范围内的掉落物施加击飞速度（不销毁物品）。
 func (s *Server) knockbackItemsInExplosion(dim world.Dimension, x, y, z float64, damageRadius float32) {
-	if damageRadius <= 0 {
+	if !finiteFloat(x) || !finiteFloat(y) || !finiteFloat(z) ||
+		!finiteFloat(float64(damageRadius)) || damageRadius <= 0 {
 		return
 	}
 	s.entityMu.Lock()

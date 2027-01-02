@@ -76,6 +76,11 @@ func compactBlockKey(block SurfaceBlock) string {
 	if n == 0 {
 		return block.Name
 	}
+	if n == 1 {
+		for key, val := range block.Properties {
+			return block.Name + "[" + key + "=" + val + "]"
+		}
+	}
 	var stackKeys [4]string
 	var keys []string
 	if n <= len(stackKeys) {
@@ -86,7 +91,17 @@ func compactBlockKey(block SurfaceBlock) string {
 	for key := range block.Properties {
 		keys = append(keys, key)
 	}
-	if len(keys) > 1 {
+	if len(keys) <= 16 {
+		for i := 1; i < len(keys); i++ {
+			k := keys[i]
+			j := i - 1
+			for j >= 0 && keys[j] > k {
+				keys[j+1] = keys[j]
+				j--
+			}
+			keys[j+1] = k
+		}
+	} else {
 		sort.Strings(keys)
 	}
 	var builder strings.Builder

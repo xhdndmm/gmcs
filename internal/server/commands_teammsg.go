@@ -5,7 +5,6 @@
 package server
 
 import (
-	"strings"
 	"unicode/utf8"
 
 	"gmcs/internal/protocol"
@@ -16,7 +15,7 @@ func (s *Server) handleTeamMsgCommand(player *session, argument string) {
 	if s == nil || player == nil || !player.isJoined() {
 		return
 	}
-	message := strings.TrimSpace(sanitizeChatCommandText(argument))
+	message := r2007TrimSpaceASCII(sanitizeChatCommandText(argument))
 	if message == "" {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/teammsg <消息>"))
 		return
@@ -46,17 +45,27 @@ func (s *Server) handleTeamMsgCommand(player *session, argument string) {
 		display = sanitizeChatCommandText(team.name)
 	}
 	s.scoreboardMu.Unlock()
-	line := display + " " + player.name + ": " + message
-	packet := protocol.EncodeSystemChat(line)
-	for _, target := range s.playerSnapshot() {
+	var lineBuf [384]byte
+	b := append(lineBuf[:0], display...)
+	b = append(b, ' ')
+	b = append(b, player.name...)
+	b = append(b, ": "...)
+	b = append(b, message...)
+	packet := protocol.EncodeSystemChat(string(b))
+	targets := s.playerSnapshot()
+	var recBuf [32]*session
+	recipients := recBuf[:0]
+	s.scoreboardMu.Lock()
+	for _, target := range targets {
 		if target == nil || !target.isJoined() {
 			continue
 		}
-		s.scoreboardMu.Lock()
-		_, member := team.members[target.name]
-		s.scoreboardMu.Unlock()
-		if member {
-			target.tryWrite(packet)
+		if _, member := team.members[target.name]; member {
+			recipients = append(recipients, target)
 		}
+	}
+	s.scoreboardMu.Unlock()
+	for _, target := range recipients {
+		target.tryWrite(packet)
 	}
 }

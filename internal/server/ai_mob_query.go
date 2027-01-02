@@ -28,6 +28,9 @@ type mobQueryIndex struct {
 // reset 在 tickMobs 加锁后调用：清空上一帧遗留候选（含指针槽位，避免
 // GC 因切片底层数组保留已删除实体引用），并标记本帧可构建。
 func (idx *mobQueryIndex) reset() {
+	if idx == nil {
+		return
+	}
 	for i := range idx.kindBuckets {
 		if len(idx.kindBuckets[i]) > 0 {
 			clear(idx.kindBuckets[i])
@@ -56,6 +59,9 @@ func (idx *mobQueryIndex) reset() {
 
 // deactivate 在 tickMobs 退出时调用，避免 tick 之外误用陈旧索引。
 func (idx *mobQueryIndex) deactivate() {
+	if idx == nil {
+		return
+	}
 	idx.active = false
 	idx.ready = false
 }
@@ -63,6 +69,9 @@ func (idx *mobQueryIndex) deactivate() {
 // ensureMobQueryIndexLocked 在 tickMobs 期间按需构建一次索引；tick 之外返回
 // nil，调用方使用原有扫描回退。调用方必须持有 entityMu。
 func (s *Server) ensureMobQueryIndexLocked() *mobQueryIndex {
+	if s == nil {
+		return nil
+	}
 	idx := &s.tickScratch.mobQuery
 	if !idx.active {
 		return nil
@@ -74,9 +83,10 @@ func (s *Server) ensureMobQueryIndexLocked() *mobQueryIndex {
 		if m == nil {
 			continue
 		}
-		if int(m.Kind) < len(idx.kindBuckets) {
-			idx.kindBuckets[m.Kind] = append(idx.kindBuckets[m.Kind], m)
+		if int(m.Kind) < 0 || int(m.Kind) >= len(idx.kindBuckets) || int(m.Kind) >= len(mobKinds) {
+			continue
 		}
+		idx.kindBuckets[m.Kind] = append(idx.kindBuckets[m.Kind], m)
 		if m.Kind == mobSlime || m.Kind == mobMagmaCube {
 			idx.frogPrey = append(idx.frogPrey, m)
 		}
@@ -97,5 +107,5 @@ func (s *Server) ensureMobQueryIndexLocked() *mobQueryIndex {
 // mobQueryStillPresentLocked 报告候选指针是否仍在 s.mobs 中（tick 中删除的
 // 生物不参与后续 AI 查询，与原逐次扫描一致）。调用方必须持有 entityMu。
 func (s *Server) mobQueryStillPresentLocked(candidate *mob) bool {
-	return candidate != nil && s.mobs[candidate.ID] == candidate
+	return s != nil && candidate != nil && s.mobs[candidate.ID] == candidate
 }

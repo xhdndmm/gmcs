@@ -29,10 +29,16 @@ func init() {
 }
 
 func (g *goalCopperGolemCore) step(ctx *aiContext) {
-	if !passiveStepGuard(ctx) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
+	if !passiveStepGuard(ctx) || ctx.s == nil || ctx.w == nil {
 		return
 	}
 	m := ctx.m
+	if !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return
+	}
 	m.TargetName = ""
 	passiveResetDoor(ctx)
 	handled, moved := ctx.s.tickCopperGolemWithScans(ctx.w, m,

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -82,11 +83,7 @@ func queryHostKey(addr net.Addr) string {
 	if addr == nil {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(addr.String())
-	if err != nil {
-		return addr.String()
-	}
-	return host
+	return remoteIPKey(addr.String())
 }
 
 func queryListenHostPort(listenAddr string) (string, uint16) {
@@ -152,7 +149,7 @@ func (s *Server) ServeQuery(ctx context.Context, conn net.PacketConn) error {
 }
 
 func (s *Server) handleQueryDatagram(challenges *queryChallengeStore, host string, data []byte, now time.Time) []byte {
-	if len(data) < 7 || data[0] != queryMagic0 || data[1] != queryMagic1 {
+	if s == nil || challenges == nil || len(data) < 7 || data[0] != queryMagic0 || data[1] != queryMagic1 {
 		return nil
 	}
 	pktType := data[2]
@@ -284,6 +281,9 @@ func (s *Server) encodeQueryFullStat(sessionID []byte) []byte {
 }
 
 func writeQueryCString(buf *bytes.Buffer, s string) {
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
 	buf.WriteString(s)
 	buf.WriteByte(0)
 }

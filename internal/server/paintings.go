@@ -285,10 +285,6 @@ func paintingBounds(p *paintingEntity) (world.Box, bool) {
 // paintingSupportState 对应原版 HangingEntity.survives 的
 // BlockState.isSolid() || DiodeBlock.isDiode(state)。
 func paintingSupportState(state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if ok && (name == "minecraft:repeater" || name == "minecraft:comparator") {
-		return true // DiodeBlock.isDiode
-	}
 	boxes := registry.BlockStateShape(state)
 	if len(boxes) == 0 {
 		return false
@@ -318,7 +314,11 @@ func paintingSupportState(state uint16) bool {
 	// 复刻 BlockStateBase.isSolid 对碰撞形状的判定（1/16 单位）：
 	// 平均边长 >= 0.7291666667 或高度 >= 1。
 	sum := (maxX - minX) + (maxY - minY) + (maxZ - minZ)
-	return sum >= 35 || maxY-minY >= 16
+	if sum >= 35 || maxY-minY >= 16 {
+		return true
+	}
+	name, ok := registry.BlockNameByState(state)
+	return ok && (name == "minecraft:repeater" || name == "minecraft:comparator") // DiodeBlock.isDiode
 }
 
 // paintingFootprintValid 检查画占据的空气格与后方的支撑墙。strict 为 true
@@ -329,23 +329,25 @@ func paintingFootprintValid(w *world.World, footprint paintingFootprint, directi
 		return false
 	}
 	normal := blockFaceOffsets[direction]
-	for y := footprint.y1; y <= footprint.y2; y++ {
-		for x := footprint.x1; x <= footprint.x2; x++ {
-			for z := footprint.z1; z <= footprint.z2; z++ {
-				if !w.ChunkLoaded(x, z) {
-					if strict {
-						return false
-					}
-					continue
+	for x := footprint.x1; x <= footprint.x2; x++ {
+		sx := x - normal[0]
+		for z := footprint.z1; z <= footprint.z2; z++ {
+			if !w.ChunkLoaded(x, z) {
+				if strict {
+					return false
 				}
+				continue
+			}
+			sz := z - normal[2]
+			supportLoaded := w.ChunkLoaded(sx, sz)
+			if !supportLoaded && strict {
+				return false
+			}
+			for y := footprint.y1; y <= footprint.y2; y++ {
 				if len(registry.BlockStateShape(w.BlockAtNoLoad(x, y, z))) != 0 {
 					return false
 				}
-				sx, sz := x-normal[0], z-normal[2]
-				if !w.ChunkLoaded(sx, sz) {
-					if strict {
-						return false
-					}
+				if !supportLoaded {
 					continue
 				}
 				if !paintingSupportState(w.BlockAtNoLoad(sx, y, sz)) {

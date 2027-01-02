@@ -48,6 +48,9 @@ const (
 	// raidCaptainBadOmenTicks 是击杀袭击队长后施加的不祥之兆时长（原版
 	// Raid 的 120000 tick = 100 分钟）。
 	raidCaptainBadOmenTicks = 120000
+
+	r1706RaidPlayerRadiusSq    = raidPlayerRadius * raidPlayerRadius
+	r1706RaidDuplicateRadiusSq = raidDuplicateRadius * raidDuplicateRadius
 )
 
 // raidWaves 是 3 波袭击者的组成：每波固定名单，保证可测试。
@@ -56,6 +59,31 @@ var raidWaves = [][]mobKind{
 	{mobPillager, mobVindicator, mobRavager},
 	{mobVindicator, mobPillager, mobPillager, mobRavager},
 }
+
+var (
+	r1706RaidWaveCaptainIndices = func() [3]int {
+		var out [3]int
+		for i, kinds := range raidWaves {
+			out[i] = raidWaveCaptainIndex(kinds)
+		}
+		return out
+	}()
+	r1706RaidWaveOffsets = func() [3][][2]float64 {
+		var out [3][][2]float64
+		for w, kinds := range raidWaves {
+			offsets := make([][2]float64, len(kinds))
+			for i := range kinds {
+				angle := 2 * math.Pi * float64(i) / float64(len(kinds))
+				offsets[i] = [2]float64{
+					math.Cos(angle) * raidSpawnRadius,
+					math.Sin(angle) * raidSpawnRadius,
+				}
+			}
+			out[w] = offsets
+		}
+		return out
+	}()
+)
 
 // raidWaveCaptainIndex 返回波次中第一名劫掠者的下标（-1 表示该波没有
 // 劫掠者，此时不生成袭击队长）。
@@ -125,7 +153,7 @@ func (s *Server) tryStartRaidFromBell(player *session, dim world.Dimension, x, y
 			continue
 		}
 		dx, dz := existing.CenterX-cx, existing.CenterZ-cz
-		if dx*dx+dz*dz <= raidDuplicateRadius*raidDuplicateRadius {
+		if dx*dx+dz*dz <= r1706RaidDuplicateRadiusSq {
 			s.raidMu.Unlock()
 			return false
 		}
@@ -164,13 +192,14 @@ func (s *Server) spawnRaidWave(raid *raidState, wave int) {
 		return
 	}
 	kinds := raidWaves[wave]
-	captainIndex := raidWaveCaptainIndex(kinds)
+	captainIndex := r1706RaidWaveCaptainIndices[wave]
+	offsets := r1706RaidWaveOffsets[wave]
 	w := s.worldFor(raid.Dim)
-	ids := make([]int32, 0, len(kinds))
+	var idBuf [4]int32
+	ids := idBuf[:0]
 	for i, kind := range kinds {
-		angle := 2 * math.Pi * float64(i) / float64(len(kinds))
-		x := raid.CenterX + math.Cos(angle)*raidSpawnRadius
-		z := raid.CenterZ + math.Sin(angle)*raidSpawnRadius
+		x := raid.CenterX + offsets[i][0]
+		z := raid.CenterZ + offsets[i][1]
 		y := raid.CenterY
 		if w != nil {
 			if ground, ok := w.GroundYLoaded(int(math.Floor(x)), int(math.Floor(z))); ok {
@@ -321,7 +350,7 @@ func raidNearbyPlayers(players []*session, raid *raidState) int {
 		}
 		px, _, pz, _, _ := player.playerPosition()
 		dx, dz := px-raid.CenterX, pz-raid.CenterZ
-		if dx*dx+dz*dz > raidPlayerRadius*raidPlayerRadius {
+		if dx*dx+dz*dz > r1706RaidPlayerRadiusSq {
 			continue
 		}
 		count++
@@ -345,7 +374,7 @@ func (s *Server) finishRaid(ending raidEnding) {
 			}
 			px, _, pz, _, _ := player.playerPosition()
 			dx, dz := px-raid.CenterX, pz-raid.CenterZ
-			if dx*dx+dz*dz > raidPlayerRadius*raidPlayerRadius {
+			if dx*dx+dz*dz > r1706RaidPlayerRadiusSq {
 				continue
 			}
 			player.awardCustomStat(protocol.CustomStatRaidWin, 1)

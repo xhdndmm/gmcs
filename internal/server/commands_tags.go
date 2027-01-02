@@ -5,8 +5,8 @@
 package server
 
 import (
-	"fmt"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -18,7 +18,7 @@ const (
 )
 
 func isValidCommandTag(tag string) bool {
-	if tag == "" || len(tag) > maxCommandTagLen || strings.HasPrefix(tag, "!") || hasControlChar(tag) {
+	if tag == "" || len(tag) > maxCommandTagLen || tag[0] == '!' || hasControlChar(tag) {
 		return false
 	}
 	return true
@@ -65,10 +65,10 @@ func containsCommandTag(tags []string, wanted string) bool {
 
 // commandTagMatches 支持 tag=foo 与 tag=!foo。
 func commandTagMatches(tags []string, wanted string) bool {
-	wanted = strings.TrimSpace(wanted)
-	negate := strings.HasPrefix(wanted, "!")
+	wanted = r1910TrimSpace(wanted)
+	negate := len(wanted) > 0 && wanted[0] == '!'
 	if negate {
-		wanted = strings.TrimPrefix(wanted, "!")
+		wanted = wanted[1:]
 	}
 	match := containsCommandTag(tags, wanted)
 	if negate {
@@ -82,7 +82,8 @@ func (s *Server) handleTagCommand(player *session, source commandSource, argumen
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [4]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) < 2 || len(fields) > 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/tag <目标> add|remove <标签> | /tag <目标> list"))
 		return
@@ -92,23 +93,26 @@ func (s *Server) handleTagCommand(player *session, source commandSource, argumen
 		player.tryWrite(protocol.EncodeSystemChat(err.Error()))
 		return
 	}
-	action := strings.ToLower(fields[1])
-	switch action {
-	case "list":
+	action := fields[1]
+	isList := r1910EqualFoldASCII(action, "list")
+	isAdd := r1910EqualFoldASCII(action, "add")
+	isRemove := r1910EqualFoldASCII(action, "remove")
+	switch {
+	case isList:
 		if len(fields) != 2 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/tag <目标> list"))
 			return
 		}
 		for _, entity := range entities {
-			tags := append([]string(nil), entity.tags...)
-			sort.Strings(tags)
-			if len(tags) == 0 {
+			if len(entity.tags) == 0 {
 				player.tryWrite(protocol.EncodeSystemChat(entity.name + " 没有标签。"))
 				continue
 			}
+			tags := append([]string(nil), entity.tags...)
+			slices.Sort(tags)
 			player.tryWrite(protocol.EncodeSystemChat(entity.name + " 的标签：" + strings.Join(tags, ", ")))
 		}
-	case "add", "remove":
+	case isAdd, isRemove:
 		if len(fields) != 3 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/tag <目标> add|remove <标签>"))
 			return
@@ -118,14 +122,18 @@ func (s *Server) handleTagCommand(player *session, source commandSource, argumen
 			player.tryWrite(protocol.EncodeSystemChat("标签不能为空。"))
 			return
 		}
-		if action == "add" && !isValidCommandTag(tag) {
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("标签无效（最长 %d 字节，且不能包含控制字符或以 ! 开头）。", maxCommandTagLen)))
+		if isAdd && !isValidCommandTag(tag) {
+			var buf [128]byte
+			b := append(buf[:0], "标签无效（最长 "...)
+			b = strconv.AppendInt(b, maxCommandTagLen, 10)
+			b = append(b, " 字节，且不能包含控制字符或以 ! 开头）。"...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 			return
 		}
 		changed := 0
 		for _, entity := range entities {
 			tags := append([]string(nil), entity.tags...)
-			if action == "add" {
+			if isAdd {
 				if !containsCommandTag(tags, tag) && len(tags) < maxEntityTags {
 					tags = append(tags, tag)
 					s.setEntityTags(entity.uuid, tags)
@@ -147,9 +155,21 @@ func (s *Server) handleTagCommand(player *session, source commandSource, argumen
 		if changed == 0 {
 			player.tryWrite(protocol.EncodeSystemChat("目标没有发生变化。"))
 		} else {
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %d 个实体%s标签 %s。", changed, map[string]string{"add": "添加", "remove": "移除"}[action], tag)))
+			verb := "移除"
+			if isAdd {
+				verb = "添加"
+			}
+			var buf [192]byte
+			b := append(buf[:0], "已为 "...)
+			b = strconv.AppendInt(b, int64(changed), 10)
+			b = append(b, " 个实体"...)
+			b = append(b, verb...)
+			b = append(b, "标签 "...)
+			b = append(b, tag...)
+			b = append(b, "。"...)
+			player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		}
 	default:
-		player.tryWrite(protocol.EncodeSystemChat("未知标签操作：" + fields[1]))
+		player.tryWrite(protocol.EncodeSystemChat("未知标签操作：" + action))
 	}
 }

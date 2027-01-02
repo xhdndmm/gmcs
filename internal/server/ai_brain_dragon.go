@@ -35,21 +35,20 @@ const (
 	dragonActivityStrafe
 )
 
+var r1905DragonActivityNames = [...]string{
+	dragonActivityNone:    "none",
+	dragonActivityOrbit:   "orbit",
+	dragonActivityDive:    "dive",
+	dragonActivityPerch:   "perch",
+	dragonActivityTakeoff: "takeoff",
+	dragonActivityStrafe:  "strafe",
+}
+
 func (a dragonBrainActivity) String() string {
-	switch a {
-	case dragonActivityOrbit:
-		return "orbit"
-	case dragonActivityDive:
-		return "dive"
-	case dragonActivityPerch:
-		return "perch"
-	case dragonActivityTakeoff:
-		return "takeoff"
-	case dragonActivityStrafe:
-		return "strafe"
-	default:
-		return "none"
+	if int(a) < len(r1905DragonActivityNames) {
+		return r1905DragonActivityNames[a]
 	}
+	return "none"
 }
 
 type dragonBrainState struct {
@@ -106,13 +105,11 @@ func (d *dragonEntity) advanceAlongDragonPath() {
 	if d == nil || len(d.Brain.Path) == 0 {
 		return
 	}
-	popPath := func() {
-		n := copy(d.Brain.Path, d.Brain.Path[1:])
-		d.Brain.Path = d.Brain.Path[:n]
-	}
-	targetIdx := d.Brain.Path[0]
+	path := d.Brain.Path
+	targetIdx := path[0]
 	if targetIdx < 0 || targetIdx >= dragonNodeCount {
-		popPath()
+		n := copy(path, path[1:])
+		d.Brain.Path = path[:n]
 		return
 	}
 	d.Brain.Waypoint = targetIdx
@@ -121,10 +118,12 @@ func (d *dragonEntity) advanceAlongDragonPath() {
 	dx, dy, dz := wx-d.X, wy-d.Y, wz-d.Z
 	distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if distance <= dragonOrbitWaypointReach {
-		popPath()
-		if len(d.Brain.Path) > 0 {
-			d.Brain.Waypoint = d.Brain.Path[0]
-			targetIdx = d.Brain.Path[0]
+		n := copy(path, path[1:])
+		path = path[:n]
+		d.Brain.Path = path
+		if len(path) > 0 {
+			targetIdx = path[0]
+			d.Brain.Waypoint = targetIdx
 			node = d.Nodes[targetIdx]
 			wx, wy, wz = float64(node.X), float64(node.Y), float64(node.Z)
 			dx, dy, dz = wx-d.X, wy-d.Y, wz-d.Z

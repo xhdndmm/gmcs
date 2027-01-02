@@ -51,9 +51,21 @@ func EncodeSetEquipment(entityID int32, entries []EquipmentSlotEntry) []byte {
 	packet := make([]byte, 0, size)
 	packet = append(packet, PlayPacketIDSetEquipment)
 	packet = AppendVarInt(packet, entityID)
-	for i, entry := range entries {
+	valid := entries
+	for _, entry := range entries {
+		if entry.Slot > EquipmentSlotCount {
+			valid = make([]EquipmentSlotEntry, 0, len(entries)-1)
+			for _, candidate := range entries {
+				if candidate.Slot <= EquipmentSlotCount {
+					valid = append(valid, candidate)
+				}
+			}
+			break
+		}
+	}
+	for i, entry := range valid {
 		slot := entry.Slot
-		if i != len(entries)-1 {
+		if i != len(valid)-1 {
 			slot |= 0x80
 		}
 		packet = append(packet, slot)

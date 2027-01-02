@@ -143,7 +143,11 @@ func (s *Server) flushHopper(state *hopperState) {
 	dim, pos := state.dim, state.pos
 	state.mu.Unlock()
 
-	if err := s.worldFor(dim).SetBlockEntityItems(pos[0], pos[1], pos[2], typeID, items[:], cooldown, true); err != nil {
+	gameWorld := s.worldFor(dim)
+	if gameWorld == nil {
+		return
+	}
+	if err := gameWorld.SetBlockEntityItems(pos[0], pos[1], pos[2], typeID, items[:], cooldown, true); err != nil {
 		slog.Error("写回漏斗内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
 	}
 }
@@ -628,7 +632,7 @@ func (s *Server) hopperPush(state *hopperState, facing string) bool {
 		return false
 	}
 	// 原版错峰冷却只在“目标容器插入前完全为空”时设置（isEmpty 在插入前取值）。
-	targetWasEmpty := target.isEmpty()
+	targetWasEmpty := target.kind == transferHopper && target.isEmpty()
 	for i := 0; i < hopperSlots; i++ {
 		stack := state.slots[i]
 		if stack.IsEmpty() {
@@ -791,15 +795,7 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 		candidates = append(candidates, itemCandidate{id: id, x: entity.X, y: entity.Y, z: entity.Z})
 	}
 	if len(candidates) > 1 {
-		slices.SortStableFunc(candidates, func(a, b itemCandidate) int {
-			if a.id < b.id {
-				return -1
-			}
-			if a.id > b.id {
-				return 1
-			}
-			return 0
-		})
+		slices.SortStableFunc(candidates, r1409CompareItemCandidate)
 	}
 	// 按顺序尝试：吸收能装下的第一个实体（原版逐个尝试直到成功）。
 	var (
@@ -833,9 +829,20 @@ func (s *Server) collectItemEntities(state *hopperState, w *world.World) bool {
 	if leftover.IsEmpty() {
 		s.writeToNearbyPlayers(protocol.EncodeEntityDestroy([]int32{entityID}), state.dim, x, z, nil)
 	} else {
-		s.writeToNearbyPlayers(protocol.EncodeEntityMetadataItem(entityID, leftover.AppendSlot(nil)), state.dim, x, z, nil)
+		var slotBuf [64]byte
+		s.writeToNearbyPlayers(protocol.EncodeEntityMetadataItem(entityID, leftover.AppendSlot(slotBuf[:0])), state.dim, x, z, nil)
 	}
 	return true
+}
+
+func r1409CompareItemCandidate(a, b itemCandidate) int {
+	if a.id < b.id {
+		return -1
+	}
+	if a.id > b.id {
+		return 1
+	}
+	return 0
 }
 
 // itemCandidatePos 返回候选列表中指定实体的水平坐标（广播定位用）。
@@ -1175,41 +1182,62 @@ func (t *transferTarget) canTake(index int, stack item.Stack) bool {
 	return !hopperProtectedBucket(stack.ItemID)
 }
 
+var r1409HopperProtectedBucketIDs = sync.OnceValue(func() [4]int32 {
+	var ids [4]int32
+	for i, name := range [4]string{
+		"minecraft:bucket",
+		"minecraft:water_bucket",
+		"minecraft:air_bucket",
+		"minecraft:milk_bucket",
+	} {
+		if id, err := registry.ItemID(name); err == nil && id > 0 {
+			ids[i] = id
+		}
+	}
+	return ids
+})
+
 // hopperProtectedBucket 报告物品是否是“漏斗不可从熔炉燃料槽抽走”的桶装物
-// （原版排除空桶、水桶与 1.21.11 新增的空桶变体；这里按名称保守判断）。
+// （原版排除空桶、水桶与 1.21.11 新增的空桶变体）。
 func hopperProtectedBucket(itemID int32) bool {
-	name, ok := registry.ItemName(itemID)
-	if !ok {
+	if itemID <= 0 {
 		return false
 	}
-	switch name {
-	case "minecraft:bucket", "minecraft:water_bucket", "minecraft:air_bucket", "minecraft:milk_bucket":
-		return true
-	}
-	return false
+	ids := r1409HopperProtectedBucketIDs()
+	return itemID == ids[0] || itemID == ids[1] || itemID == ids[2] || itemID == ids[3]
 }
 
 // insert 把 stack 尽可能插入目标（原版 addItem）：沿面槽位顺序先合并同类、
 // 再放入空槽，返回未能放入的剩余。
 func (t *transferTarget) insert(stack item.Stack, dir string) item.Stack {
+	if stack.IsEmpty() {
+		return stack
+	}
+	if t.isShulkerBox && isShulkerBoxItem(stack.ItemID) {
+		return stack
+	}
+	alwaysCanPlace := t.kind == transferChest || t.kind == transferHopper
 	for _, index := range t.slotsForFace(dir) {
 		if stack.IsEmpty() {
 			break
 		}
 		existing := t.items[index]
 		if existing.IsEmpty() {
-			if !t.canPlace(index, stack) {
+			if !alwaysCanPlace && !t.canPlace(index, stack) {
 				continue
 			}
 			t.items[index] = stack
 			t.markTouched(index)
 			return item.Empty()
 		}
-		if !existing.SameKind(stack) || !t.canPlace(index, stack) {
+		if !existing.SameKind(stack) {
 			continue
 		}
 		limit := t.slotStackLimit(index)
 		if existing.Count >= limit {
+			continue
+		}
+		if !alwaysCanPlace && !t.canPlace(index, stack) {
 			continue
 		}
 		move := min(limit-existing.Count, stack.Count)

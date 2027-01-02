@@ -34,13 +34,14 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 	if s == nil || executor == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [10]string
+	fields := r1910Fields(argument, fieldBuf[:])
 	if len(fields) == 0 {
 		executor.tryWrite(protocol.EncodeSystemChat("用法：/playsound <声音> [source] [目标] [x y z] [音量] [音高] [最小音量]"))
 		return
 	}
-	soundName := strings.TrimSpace(fields[0])
-	if !strings.Contains(soundName, ":") {
+	soundName := r1910TrimSpace(fields[0])
+	if strings.IndexByte(soundName, ':') < 0 {
 		soundName = "minecraft:" + soundName
 	}
 	if len(soundName) > maxSoundIdentifierLen || !protocol.ValidIdentifier(soundName) {
@@ -56,7 +57,7 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 	index := 1
 	category := int32(protocol.SoundCategoryMaster)
 	if index < len(fields) {
-		if value, ok := soundSourceByName[strings.ToLower(fields[index])]; ok {
+		if value, ok := soundSourceByName[r1910LowerASCII(fields[index])]; ok {
 			category = value
 			index++
 		}
@@ -121,16 +122,30 @@ func (s *Server) handlePlaySoundCommand(executor *session, source commandSource,
 		executor.tryWrite(protocol.EncodeSystemChat("没有可播放声音的玩家"))
 		return
 	}
-	executor.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已向 %d 名玩家播放声音 %s。", packets, soundName)))
+	var buf [192]byte
+	b := append(buf[:0], "已向 "...)
+	b = strconv.AppendInt(b, int64(packets), 10)
+	b = append(b, " 名玩家播放声音 "...)
+	b = append(b, soundName...)
+	b = append(b, "。"...)
+	executor.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 func isNumericArgument(text string) bool {
-	v, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	text = r1910TrimSpace(text)
+	if len(text) == 0 {
+		return false
+	}
+	c := text[0]
+	if !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.') {
+		return false
+	}
+	v, err := strconv.ParseFloat(text, 64)
 	return err == nil && isFiniteFloat64(v)
 }
 
 func isCoordinateArgument(text string) bool {
-	return strings.HasPrefix(text, "~") || strings.HasPrefix(text, "^")
+	return len(text) > 0 && (text[0] == '~' || text[0] == '^')
 }
 
 // parsePlaySoundLevels 解析 [volume] [pitch] [min_volume]，缺省 1/1/0。

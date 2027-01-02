@@ -5,14 +5,16 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 )
@@ -40,13 +42,31 @@ func (s *Server) bannedIPsPath() string {
 }
 
 func sanitizeBanIPReason(reason string) string {
+	trimmed := r1809TrimSpaceASCII(reason)
+	if len(trimmed) <= maxBanIPReasonLen {
+		clean := true
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if c < 0x20 || c >= 0x7f {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return trimmed
+		}
+	}
 	var b strings.Builder
-	b.Grow(len(reason))
-	for _, r := range strings.TrimSpace(reason) {
+	b.Grow(min(len(trimmed), maxBanIPReasonLen))
+	for _, r := range trimmed {
 		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		if b.Len()+len(string(r)) > maxBanIPReasonLen {
+		rl := utf8.RuneLen(r)
+		if rl < 0 {
+			rl = utf8.RuneLen(utf8.RuneError)
+		}
+		if b.Len()+rl > maxBanIPReasonLen {
 			break
 		}
 		b.WriteRune(r)
@@ -100,7 +120,9 @@ func (s *Server) saveBanIPs() error {
 		entries = append(entries, diskBannedIP{IP: ip, Reason: reason})
 	}
 	s.banIPMu.Unlock()
-	sort.Slice(entries, func(i, j int) bool { return entries[i].IP < entries[j].IP })
+	slices.SortFunc(entries, func(a, b diskBannedIP) int {
+		return cmp.Compare(a.IP, b.IP)
+	})
 	if len(entries) == 0 {
 		if err := os.Remove(s.bannedIPsPath()); err != nil && !os.IsNotExist(err) {
 			return err
@@ -116,17 +138,17 @@ func (s *Server) saveBanIPs() error {
 }
 
 func normalizeIP(value string) string {
-	value = strings.TrimSpace(value)
+	value = r1809TrimSpaceASCII(value)
 	if value == "" {
 		return ""
 	}
 	if host, _, err := net.SplitHostPort(value); err == nil {
-		value = strings.TrimSpace(host)
+		value = r1809TrimSpaceASCII(host)
 	}
 	value = strings.Trim(value, "[]")
-	if strings.Contains(value, "/") {
+	if strings.IndexByte(value, '/') >= 0 {
 		if _, ipNet, err := net.ParseCIDR(value); err == nil && ipNet != nil {
-			return strings.ToLower(ipNet.String())
+			return r1809LowerASCII(ipNet.String())
 		}
 		return ""
 	}
@@ -134,18 +156,19 @@ func normalizeIP(value string) string {
 	if parsed == nil {
 		return ""
 	}
-	return strings.ToLower(parsed.String())
+	return r1809LowerASCII(parsed.String())
 }
 
 func ipMatchesBanKey(candidateIP net.IP, key string) bool {
 	if candidateIP == nil || key == "" {
 		return false
 	}
-	if strings.Contains(key, "/") {
+	if strings.IndexByte(key, '/') >= 0 {
 		_, ipNet, err := net.ParseCIDR(key)
 		return err == nil && ipNet != nil && ipNet.Contains(candidateIP)
 	}
-	return candidateIP.String() == key
+	keyIP := net.ParseIP(key)
+	return keyIP != nil && keyIP.Equal(candidateIP)
 }
 
 func (s *Server) isIPBanned(ip string) bool {
@@ -156,15 +179,26 @@ func (s *Server) isIPBanned(ip string) bool {
 	if ip == "" {
 		return false
 	}
-	parsed := net.ParseIP(ip)
 	s.banIPMu.Lock()
 	defer s.banIPMu.Unlock()
+	if len(s.bannedIPs) == 0 {
+		return false
+	}
 	if _, ok := s.bannedIPs[ip]; ok {
 		return true
 	}
-	if parsed != nil {
-		for key := range s.bannedIPs {
-			if strings.Contains(key, "/") && ipMatchesBanKey(parsed, key) {
+	var parsed net.IP
+	parsedDone := false
+	for key := range s.bannedIPs {
+		if strings.IndexByte(key, '/') >= 0 {
+			if !parsedDone {
+				parsed = net.ParseIP(ip)
+				parsedDone = true
+				if parsed == nil {
+					return false
+				}
+			}
+			if ipMatchesBanKey(parsed, key) {
 				return true
 			}
 		}
@@ -180,15 +214,26 @@ func (s *Server) ipBanReason(ip string) string {
 	if ip == "" {
 		return ""
 	}
-	parsed := net.ParseIP(ip)
 	s.banIPMu.Lock()
 	defer s.banIPMu.Unlock()
+	if len(s.bannedIPs) == 0 {
+		return ""
+	}
 	if reason, ok := s.bannedIPs[ip]; ok {
 		return reason
 	}
-	if parsed != nil {
-		for key, reason := range s.bannedIPs {
-			if strings.Contains(key, "/") && ipMatchesBanKey(parsed, key) {
+	var parsed net.IP
+	parsedDone := false
+	for key, reason := range s.bannedIPs {
+		if strings.IndexByte(key, '/') >= 0 {
+			if !parsedDone {
+				parsed = net.ParseIP(ip)
+				parsedDone = true
+				if parsed == nil {
+					return ""
+				}
+			}
+			if ipMatchesBanKey(parsed, key) {
 				return reason
 			}
 		}
@@ -217,7 +262,7 @@ func (s *Server) handleBanIPCommand(player *session, action, argument string) {
 		return
 	}
 	reason := sanitizeBanIPReason(strings.Join(fields[1:], " "))
-	switch strings.ToLower(action) {
+	switch r1809LowerASCII(action) {
 	case "ban-ip":
 		s.banIPMu.Lock()
 		if s.bannedIPs == nil {
@@ -232,9 +277,9 @@ func (s *Server) handleBanIPCommand(player *session, action, argument string) {
 		s.banIPMu.Unlock()
 		if err := s.saveBanIPs(); err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("IP 封禁已应用，但保存失败：" + err.Error()))
-			return
+		} else {
+			player.tryWrite(protocol.EncodeSystemChat("已封禁 IP " + ip))
 		}
-		player.tryWrite(protocol.EncodeSystemChat("已封禁 IP " + ip))
 		for _, victim := range s.playerSnapshot() {
 			if victim == nil {
 				continue

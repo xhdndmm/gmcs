@@ -160,8 +160,32 @@ func r1201OutOfMobInteractRange(px, py, pz, mx, my, mz, maxHoriz, maxVert float6
 	if math.Abs(dx) > maxHoriz || math.Abs(dz) > maxHoriz {
 		return true
 	}
-	return math.Hypot(dx, dz) > maxHoriz
+	return dx*dx+dz*dz > maxHoriz*maxHoriz
 }
+
+type r1508MobArmorCache struct {
+	horseArmor    map[int32]bool
+	nautilusArmor map[int32]bool
+}
+
+var r1508MobArmorIDs = sync.OnceValue(func() r1508MobArmorCache {
+	c := r1508MobArmorCache{
+		horseArmor:    make(map[int32]bool, 8),
+		nautilusArmor: make(map[int32]bool, 8),
+	}
+	for _, name := range registry.ItemNames() {
+		if strings.HasSuffix(name, "_horse_armor") {
+			if id, ok := registry.ItemIDs[name]; ok {
+				c.horseArmor[id] = true
+			}
+		} else if strings.HasSuffix(name, "_nautilus_armor") {
+			if id, ok := registry.ItemIDs[name]; ok {
+				c.nautilusArmor[id] = true
+			}
+		}
+	}
+	return c
+})
 
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	if stack.IsEmpty() {
@@ -177,11 +201,9 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 		// 物品标签（16 种颜色的挽具），不是 SADDLE 槽。
 		return registry.ItemInTag("minecraft:harnesses", stack.ItemID)
 	case mobHorse, mobZombieHorse:
-		name, ok := registry.ItemName(stack.ItemID)
-		return ok && strings.HasSuffix(name, "_horse_armor")
+		return r1508MobArmorIDs().horseArmor[stack.ItemID]
 	case mobNautilus, mobZombieNautilus:
-		name, ok := registry.ItemName(stack.ItemID)
-		return ok && strings.HasSuffix(name, "_nautilus_armor")
+		return r1508MobArmorIDs().nautilusArmor[stack.ItemID]
 	}
 	return false
 }
@@ -210,6 +232,9 @@ func mobAcceptsBodyEquipment(m *mob, player *session) bool {
 // 槽的挽具，而不是 Saddle。
 // 返回 true 表示本次交互已被消费，不再走食物/繁殖逻辑。
 func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	if player.sneaking || player.mountedVehicle.Load() != 0 {
 		return false
 	}
@@ -273,20 +298,23 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 		case mobHorse, mobDonkey, mobMule, mobCamel, mobCamelHusk:
 			m.Tamed = true
 		}
-		id, dim, x, z := m.ID, m.Dim, m.X, m.Z
+		id, kind, dim, x, z := m.ID, m.Kind, m.Dim, m.X, m.Z
 		s.entityMu.Unlock()
 		if player.gameModeID() != uint8(config.GameModeCreative) {
-			held.Count--
-			if held.Count <= 0 {
-				held = item.Empty()
+			cur := player.inventory.Get(slot)
+			if isItemID(cur, mobInteractIDs().saddle) && cur.Count > 0 {
+				cur.Count--
+				if cur.Count <= 0 {
+					cur = item.Empty()
+				}
+				player.inventory.Set(slot, cur)
+				player.syncInventorySlot(slot)
 			}
-			player.inventory.Set(slot, held)
-			player.syncInventorySlot(slot)
 		}
 		// 猪鞍与鹦鹉螺鞍都走 EquipmentSlot.SADDLE（协议槽 7）的 Set Equipment
 		// 包（1.21.11 的鞍不再是实体元数据；猪索引 17 是 DATA_BOOST_TIME）。
 		// 快乐恶魂挽具由 body 装备分支发送 Set Equipment。
-		if m.Kind == mobPig || m.Kind == mobNautilus || m.Kind == mobZombieNautilus {
+		if kind == mobPig || kind == mobNautilus || kind == mobZombieNautilus {
 			if packet := mobSaddleEquipmentPacket(id); packet != nil {
 				s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
 			}
@@ -334,7 +362,7 @@ func (s *Server) tryPigInteraction(player *session, targetID int32) bool {
 
 // handleInteract 处理 Interact 包的交互动作（非攻击）。
 func (s *Server) handleInteract(player *session, details protocol.InteractDetails) {
-	if player.isDead() || details.Action == protocol.InteractActionAttack {
+	if s == nil || player == nil || player.isDead() || details.Action == protocol.InteractActionAttack {
 		return
 	}
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -739,12 +767,15 @@ func (s *Server) handleInteract(player *session, details protocol.InteractDetail
 				replaceHeldWithItem(bucket)
 			}
 		} else {
-			held.Count--
-			if held.Count <= 0 {
-				held = item.Empty()
+			cur := player.inventory.Get(handSlot)
+			if cur.ItemID == held.ItemID && cur.Count > 0 {
+				cur.Count--
+				if cur.Count <= 0 {
+					cur = item.Empty()
+				}
+				player.inventory.Set(handSlot, cur)
+				player.syncInventorySlot(handSlot)
 			}
-			player.inventory.Set(handSlot, held)
-			player.syncInventorySlot(handSlot)
 		}
 	}
 	x, y, z, dim := m.X, m.Y, m.Z, m.Dim
@@ -853,7 +884,7 @@ func (s *Server) tryArmorStandInteraction(player *session, details protocol.Inte
 		return true
 	}
 	clickedY := m.Y + 1
-	if details.Action == protocol.InteractActionInteractAt {
+	if details.Action == protocol.InteractActionInteractAt && isFiniteFloat32(details.TargetY) {
 		clickedY = float64(details.TargetY)
 	}
 	handChanged := false
@@ -977,6 +1008,9 @@ type pendingZombieVillagerCure struct {
 // 并消耗一个金苹果。虚弱效果需要由玩家先用虚弱药水/药箭施加，此处不负责。
 // 返回 true 表示本次交互已被消费。
 func (s *Server) tryCureZombieVillager(player *session, details protocol.InteractDetails) bool {
+	if s == nil || player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
 	handSlot := player.selectedHotbarSlot()
 	if details.Hand == 1 {
 		handSlot = item.SlotOffhand
@@ -1003,12 +1037,14 @@ func (s *Server) tryCureZombieVillager(player *session, details protocol.Interac
 	// 原版 ItemStack.consume：生存模式消耗一个金苹果，创造模式不消耗。
 	if player.gameModeID() != uint8(config.GameModeCreative) {
 		held := player.inventory.Get(handSlot)
-		held.Count--
-		if held.Count <= 0 {
-			held = item.Empty()
+		if isItemID(held, ids.goldenApple) && held.Count > 0 {
+			held.Count--
+			if held.Count <= 0 {
+				held = item.Empty()
+			}
+			player.inventory.Set(handSlot, held)
+			player.syncInventorySlot(handSlot)
 		}
-		player.inventory.Set(handSlot, held)
-		player.syncInventorySlot(handSlot)
 	}
 	// 治愈开始播放 entity.zombie_villager.cure（原版由实体事件 16 在客户端
 	// 播放）：音量 1–2、音高 0.3–1.0，与客户端取随机范围的近似一致。
@@ -1294,7 +1330,7 @@ func (s *Server) tryTransferLeashToMob(player *session, details protocol.Interac
 			continue
 		}
 		dx, dz := other.X-target.X, other.Z-target.Z
-		if math.Abs(dx) > 10 || math.Abs(dz) > 10 || math.Hypot(dx, dz) > 10 {
+		if math.Abs(dx) > 10 || math.Abs(dz) > 10 || dx*dx+dz*dz > 100 {
 			continue
 		}
 		other.LeashHolder = target.UUID

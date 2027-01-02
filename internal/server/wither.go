@@ -65,15 +65,17 @@ func (s *Server) witherBreakTargets(w *world.World, m *mob) []pendingWitherBreak
 	n := 0
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	for dx := -1; dx <= 1; dx++ {
+		x := bx + dx
 		for dy := -1; dy <= 2; dy++ {
+			y := by + dy
+			if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight {
+				continue
+			}
 			for dz := -1; dz <= 1; dz++ {
 				if dx == 0 && dy == 0 && dz == 0 {
 					continue
 				}
-				x, y, z := bx+dx, by+dy, bz+dz
-				if y <= world.WorldMinY || y >= world.WorldMinY+world.WorldHeight {
-					continue
-				}
+				z := bz + dz
 				state := w.BlockAtNoLoad(x, y, z)
 				if state == world.AirBlock || !breakable[state] {
 					continue

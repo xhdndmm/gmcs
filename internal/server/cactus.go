@@ -30,17 +30,31 @@ var cactusRangeCached = sync.OnceValues(func() (registry.BlockStateRange, bool) 
 	return r, true
 })
 
+type r1907CactusRange struct {
+	start uint16
+	end   uint16
+	ok    bool
+}
+
+var r1907CactusRangeCached = sync.OnceValue(func() r1907CactusRange {
+	r, ok := cactusRangeCached()
+	if !ok {
+		return r1907CactusRange{}
+	}
+	return r1907CactusRange{start: r.Start, end: r.End, ok: true}
+})
+
 // cactusAge 返回仙人掌状态 age（0–15）。仙人掌不在属性状态表中，按
 // reports/blocks.json 的 16 个 age 状态（默认 age=0、连续递增）派生。
 func cactusAge(state uint16) (int, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	r, ok := cactusRangeCached()
-	if !ok || state < r.Start || state > r.End {
+	r := r1907CactusRangeCached()
+	if !r.ok || state < r.start || state > r.end {
 		return 0, false
 	}
-	return int(state - r.Start), true
+	return int(state - r.start), true
 }
 
 // cactusStateWithAge 返回指定 age 的仙人掌状态。
@@ -48,11 +62,11 @@ func cactusStateWithAge(age int) (uint16, bool) {
 	if age < 0 || age > 15 {
 		return 0, false
 	}
-	r, ok := cactusRangeCached()
-	if !ok {
+	r := r1907CactusRangeCached()
+	if !r.ok {
 		return 0, false
 	}
-	return r.Start + uint16(age), true
+	return r.start + uint16(age), true
 }
 
 func r1306CactusColumnHeightAtMost(w *world.World, x, y, z int, r registry.BlockStateRange, limit int) int {
@@ -82,11 +96,11 @@ func r1306CactusColumnHeightAtMost(w *world.World, x, y, z int, r registry.Block
 
 // cactusColumnHeight 返回 (x,y,z) 所在仙人掌列的总高度（向下计数）。
 func cactusColumnHeight(w *world.World, x, y, z int) int {
-	r, ok := cactusRangeCached()
-	if !ok {
+	r := r1907CactusRangeCached()
+	if !r.ok {
 		return 0
 	}
-	return r1306CactusColumnHeightAtMost(w, x, y, z, r, world.WorldHeight)
+	return r1306CactusColumnHeightAtMost(w, x, y, z, registry.BlockStateRange{Start: r.start, End: r.end}, world.WorldHeight)
 }
 
 // cactusRandomTick 推进一次仙人掌随机刻。
@@ -94,12 +108,11 @@ func (s *Server) cactusRandomTick(w *world.World, dim world.Dimension, x, y, z i
 	if state == world.AirBlock {
 		return false
 	}
-	r, ok := cactusRangeCached()
-	if !ok || state < r.Start || state > r.End {
+	r := r1907CactusRangeCached()
+	if !r.ok || state < r.start || state > r.end {
 		return false
 	}
-	age := int(state - r.Start)
-	if age < 15 {
+	if int(state-r.start) < 15 {
 		next := state + 1
 		if !w.SetBlockLoaded(x, y, z, next) {
 			return false
@@ -107,10 +120,10 @@ func (s *Server) cactusRandomTick(w *world.World, dim world.Dimension, x, y, z i
 		s.broadcastBlockUpdate(dim, x, y, z, int32(next))
 		return true
 	}
-	if r1306CactusColumnHeightAtMost(w, x, y, z, r, 3) >= 3 {
+	if r1306CactusColumnHeightAtMost(w, x, y, z, registry.BlockStateRange{Start: r.start, End: r.end}, 3) >= 3 {
 		return false
 	}
-	base := r.Start
+	base := r.start
 	if w.BlockAtNoLoad(x, y+1, z) != world.AirBlock {
 		return false
 	}

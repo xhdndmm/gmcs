@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
@@ -267,6 +268,19 @@ type xpOrbPickup struct {
 	x, y, z  float64
 }
 
+type r1406OrbMove struct {
+	id         int32
+	dim        world.Dimension
+	x, y, z    float64
+	vx, vy, vz float64
+	grounded   bool
+}
+
+var r1406OrbMovesPool = sync.Pool{New: func() any {
+	s := make([]r1406OrbMove, 0, 64)
+	return &s
+}}
+
 // tickXPOrbs 推进全部经验球：物理、追踪、合并、拾取与生命周期。
 // 拾取的经验在锁外结算（发送 Set Experience / Take Item Entity 包）。
 // 由 tick() 每帧调用。
@@ -276,12 +290,22 @@ func (s *Server) tickXPOrbs(players []*session) {
 	}
 	// 复用临时切片：入口截断、退出时写回（容量保留供下一帧使用）。
 	scratch := &s.tickScratch
-	moves := scratch.orbMoves[:0]
+	movesPtr := r1406OrbMovesPool.Get().(*[]r1406OrbMove)
+	moves := (*movesPtr)[:0]
 	removals := scratch.orbRemovals[:0]
 	pickups := scratch.orbPickups[:0]
 	insides := scratch.orbInsides[:0]
 	mergeIndexBuilt := false
+	defer func() {
+		*movesPtr = moves
+		r1406OrbMovesPool.Put(movesPtr)
+	}()
 
+	var (
+		lastDim    world.Dimension
+		lastW      *world.World
+		hasLastDim bool
+	)
 	s.entityMu.Lock()
 	if len(s.xpOrbs) == 0 {
 		s.entityMu.Unlock()
@@ -304,7 +328,15 @@ func (s *Server) tickXPOrbs(players []*session) {
 		if orb.PickupCooldown > 0 {
 			orb.PickupCooldown--
 		}
-		w := s.worldFor(orb.Dim)
+		var w *world.World
+		if hasLastDim && orb.Dim == lastDim {
+			w = lastW
+		} else {
+			w = s.worldFor(orb.Dim)
+			lastDim = orb.Dim
+			lastW = w
+			hasLastDim = true
+		}
 		if w == nil || !w.ChunkLoaded(int(math.Floor(orb.X)), int(math.Floor(orb.Z))) {
 			continue // 区块未加载时冻结
 		}
@@ -378,17 +410,22 @@ func (s *Server) tickXPOrbs(players []*session) {
 			continue
 		}
 		if orb.X != startX || orb.Y != startY || orb.Z != startZ {
-			moves = append(moves, pendingPacket{
-				dim:    orb.Dim,
-				packet: protocol.EncodeEntityPositionSync(orb.ID, orb.X, orb.Y, orb.Z, orb.VelX, orb.VelY, orb.VelZ, 0, 0, orb.Grounded),
-				x:      orb.X,
-				z:      orb.Z,
+			moves = append(moves, r1406OrbMove{
+				id: orb.ID, dim: orb.Dim,
+				x: orb.X, y: orb.Y, z: orb.Z,
+				vx: orb.VelX, vy: orb.VelY, vz: orb.VelZ,
+				grounded: orb.Grounded,
 			})
 			insides = append(insides, insideCheck{dim: orb.Dim, box: xpOrbBoxAt(orb.X, orb.Y, orb.Z), w: w})
 		}
 	}
-	// 拾取检查：每个存活玩家一帧内可拾取多个经验球（仅同维度）。
-	if len(s.xpOrbs) > 0 {
+	// 拾取检查：复用 2×2 空间分桶索引，将 O(players × orbs) 降至 O(players × local_orbs)。
+	if len(s.xpOrbs) > 0 && len(players) > 0 {
+		if !mergeIndexBuilt {
+			s.rebuildXPOrbMergeIndex()
+			mergeIndexBuilt = true
+		}
+		orbBuckets := s.tickScratch.orbBuckets
 		for _, player := range players {
 			if !player.isJoined() || player.isDead() {
 				continue
@@ -407,31 +444,47 @@ func (s *Server) tickXPOrbs(players []*session) {
 			box.MaxY += 0.5
 			box.MinZ -= 1.0
 			box.MaxZ += 1.0
-			for id, orb := range s.xpOrbs {
-				if orb.Dim != dim || orb.PickupCooldown > 0 {
-					continue
-				}
-				if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
-					orb.Y+xpOrbHeight <= box.MinY || orb.Y >= box.MaxY ||
-					orb.Z+xpOrbHalfWidth <= box.MinZ || orb.Z-xpOrbHalfWidth >= box.MaxZ {
-					continue
-				}
-				orb.Count--
-				orb.PickupCooldown = xpOrbPickupCooldownTicks
-				pickups = append(pickups, xpOrbPickup{
-					player: player, entityID: id, value: orb.Value, x: orb.X, y: orb.Y, z: orb.Z,
-				})
-				if orb.Count <= 0 {
-					delete(s.xpOrbs, id)
-					removals = append(removals, id)
+			bcx, bcz := entityBucketCoord(x), entityBucketCoord(z)
+			for dcx := -1; dcx <= 1; dcx++ {
+				for dcz := -1; dcz <= 1; dcz++ {
+					bucket := orbBuckets[entityBucketKey(dim, bcx+dcx, bcz+dcz)]
+					for _, orb := range bucket {
+						if orb.Dim != dim || orb.PickupCooldown > 0 {
+							continue
+						}
+						if orb.X+xpOrbHalfWidth <= box.MinX || orb.X-xpOrbHalfWidth >= box.MaxX ||
+							orb.Y+xpOrbHeight <= box.MinY || orb.Y >= box.MaxY ||
+							orb.Z+xpOrbHalfWidth <= box.MinZ || orb.Z-xpOrbHalfWidth >= box.MaxZ {
+							continue
+						}
+						id := orb.ID
+						if current, stillPresent := s.xpOrbs[id]; !stillPresent || current != orb {
+							continue
+						}
+						orb.Count--
+						orb.PickupCooldown = xpOrbPickupCooldownTicks
+						pickups = append(pickups, xpOrbPickup{
+							player: player, entityID: id, value: orb.Value, x: orb.X, y: orb.Y, z: orb.Z,
+						})
+						if orb.Count <= 0 {
+							delete(s.xpOrbs, id)
+							removals = append(removals, id)
+						}
+					}
 				}
 			}
 		}
 	}
 	s.entityMu.Unlock()
 
-	for _, move := range moves {
-		s.writeToNearbyPlayers(move.packet, move.dim, move.x, move.z, nil)
+	if len(moves) > 0 {
+		buf := packetBufferPool.Get().(*[]byte)
+		for _, move := range moves {
+			packet := protocol.AppendEntityPositionSync((*buf)[:0], move.id, move.x, move.y, move.z, move.vx, move.vy, move.vz, 0, 0, move.grounded)
+			*buf = packet
+			s.broadcastToNearby(move.dim, packet, move.x, move.z, players)
+		}
+		packetBufferPool.Put(buf)
 	}
 	// 实体进入方块（压力板）通知：仅在移动时检查（与原版一致，锁外执行）。
 	for _, inside := range insides {
@@ -439,8 +492,9 @@ func (s *Server) tickXPOrbs(players []*session) {
 	}
 	// 拾取动画必须在实体移除之前广播（否则客户端找不到实体，不播放音效与动画）。
 	for _, pickup := range pickups {
-		s.writeToNearbyPlayers(protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, 1),
-			pickup.player.dimensionID(), pickup.x, pickup.z, nil)
+		s.broadcastToNearby(pickup.player.dimensionID(),
+			protocol.EncodeCollect(pickup.entityID, pickup.player.entityID, 1),
+			pickup.x, pickup.z, players)
 	}
 	if len(removals) > 0 {
 		s.broadcastPacket(protocol.EncodeEntityDestroy(removals))
@@ -477,7 +531,6 @@ func (s *Server) tickXPOrbs(players []*session) {
 		bar, level, total := gain.player.addExperience(amount)
 		gain.player.tryWrite(protocol.EncodeSetExperience(bar, level, total))
 	}
-	scratch.orbMoves = moves
 	scratch.orbRemovals = removals
 	scratch.orbPickups = pickups
 	scratch.orbInsides = insides

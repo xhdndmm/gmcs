@@ -6,6 +6,7 @@ package server
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"gmcs/internal/world"
 )
@@ -38,8 +39,8 @@ type rareScanEntry struct {
 	matches [][3]int
 	// visitTick 是本条目最近一次被 scanRareChunkOnce 命中的游戏刻，
 	// 用于在同一 tick 内对同一区块只处理一次（铁傀儡扫描的 3×3 区块在
-	// 多名邻近玩家之间大量重叠）。
-	visitTick int64
+	// 多名邻近玩家之间大量重叠）。使用 atomic.Int64 允许在 RLock 下无写锁认领。
+	visitTick atomic.Int64
 }
 
 // rareScanCacheLimit 是扫描缓存的条目上限。每个条目约 80 字节（空结果），
@@ -62,12 +63,15 @@ type rareScanCache struct {
 //
 // match 必须与 kind 一一对应：缓存键只含 kind，不包含 match 函数本身。
 func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world.ChunkPos, match func(uint16) bool) [][3]int {
+	if s == nil || match == nil || kind >= rareScanKindCount {
+		return nil
+	}
 	w := s.worldFor(dim)
 	if w == nil {
 		return nil
 	}
 	chunk, loaded := w.ChunkAt(pos)
-	if !loaded {
+	if !loaded || chunk == nil {
 		return nil
 	}
 	revision := chunk.Revision()
@@ -86,7 +90,7 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 
 	cache.mu.Lock()
 	if cache.entries == nil {
-		cache.entries = make(map[rareScanKey]*rareScanEntry)
+		cache.entries = make(map[rareScanKey]*rareScanEntry, 64)
 	} else if len(cache.entries) >= rareScanCacheLimit {
 		clear(cache.entries)
 	}
@@ -104,12 +108,15 @@ func (s *Server) scanRareChunk(kind rareScanKind, dim world.Dimension, pos world
 // scanRareChunkOnce 与 scanRareChunk 相同，但同一 tick 内对同一
 // (kind, dim, pos) 只返回一次结果：已经被本 tick 处理过的区块返回 nil。
 func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos world.ChunkPos, match func(uint16) bool) [][3]int {
+	if s == nil || match == nil || kind >= rareScanKindCount {
+		return nil
+	}
 	tick := s.gameTicks.Load()
 	key := rareScanKey{kind: kind, dim: dim, pos: pos}
 	cache := &s.rareScans
 	cache.mu.RLock()
 	entry := cache.entries[key]
-	if entry != nil && entry.visitTick == tick {
+	if entry != nil && entry.visitTick.Load() == tick {
 		cache.mu.RUnlock()
 		return nil
 	}
@@ -120,30 +127,29 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 		return nil
 	}
 	chunk, loaded := w.ChunkAt(pos)
-	if !loaded {
+	if !loaded || chunk == nil {
 		return nil
 	}
 	revision := chunk.Revision()
 
-	cache.mu.Lock()
+	cache.mu.RLock()
 	entry = cache.entries[key]
 	if entry != nil && entry.chunk == chunk && entry.rev == revision {
-		if entry.visitTick == tick {
-			cache.mu.Unlock()
+		if entry.visitTick.Swap(tick) == tick {
+			cache.mu.RUnlock()
 			return nil
 		}
-		entry.visitTick = tick
 		matches := entry.matches
-		cache.mu.Unlock()
+		cache.mu.RUnlock()
 		return matches
 	}
-	cache.mu.Unlock()
+	cache.mu.RUnlock()
 
 	matches := w.ChunkBlockStatePositions(pos.X, pos.Z, match)
 
 	cache.mu.Lock()
 	if cache.entries == nil {
-		cache.entries = make(map[rareScanKey]*rareScanEntry)
+		cache.entries = make(map[rareScanKey]*rareScanEntry, 64)
 	} else if len(cache.entries) >= rareScanCacheLimit {
 		clear(cache.entries)
 	}
@@ -151,9 +157,11 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 		existing.chunk = chunk
 		existing.rev = revision
 		existing.matches = matches
-		existing.visitTick = tick
+		existing.visitTick.Store(tick)
 	} else {
-		cache.entries[key] = &rareScanEntry{chunk: chunk, rev: revision, matches: matches, visitTick: tick}
+		e := &rareScanEntry{chunk: chunk, rev: revision, matches: matches}
+		e.visitTick.Store(tick)
+		cache.entries[key] = e
 	}
 	cache.mu.Unlock()
 	return matches
@@ -162,6 +170,9 @@ func (s *Server) scanRareChunkOnce(kind rareScanKind, dim world.Dimension, pos w
 // forgetRareScan 丢弃一个区块的全部扫描缓存（区块卸载时调用；不调用也
 // 只是浪费少量内存，正确性由 chunk 指针比较保证）。
 func (s *Server) forgetRareScan(dim world.Dimension, pos world.ChunkPos) {
+	if s == nil {
+		return
+	}
 	cache := &s.rareScans
 	cache.mu.Lock()
 	if len(cache.entries) == 0 {

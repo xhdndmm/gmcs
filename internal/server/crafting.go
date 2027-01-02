@@ -223,9 +223,7 @@ func (b craftSlotBacking) gridWithWorking(working []item.Stack) []item.Stack {
 	if working != nil {
 		return working[1 : 1+b.gridCount()]
 	}
-	grid := make([]item.Stack, b.gridCount())
-	copy(grid, b.state.gridSnapshot())
-	return grid
+	return b.state.gridSnapshot()
 }
 
 // craftingResultOfGrid 按合成格内容（width×width，行主序）匹配配方并返回产物；
@@ -640,12 +638,7 @@ func (s *Server) openCraftingTable(player *session, x, y, z int) {
 
 // sendCraftContent 把合成窗口的全部槽位内容发送给玩家。
 func (s *Server) sendCraftContent(player *session, b craftSlotBacking) {
-	slots := make([][]byte, 0, b.SlotCount())
-	for i := 0; i < b.SlotCount(); i++ {
-		slots = append(slots, b.Get(i).AppendSlot(nil))
-	}
-	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+	_ = player.writePacket(r2108EncodeContainerContentPacket(player.windowID, player.windowState, b, player.getCursor()))
 }
 
 // closeCrafting 关闭工作台合成窗口：合成格内容归还到背包（放不下则掉落）。
@@ -960,8 +953,10 @@ func (s *Server) tickCrafter(w *world.World, dim world.Dimension, pos [3]int) {
 func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 	key := containerKey{dim: dim, x: x, y: y, z: z}
 	s.containerTransferMu.Lock()
-	var dropped []item.Stack
-	var viewers []*session
+	var droppedBuf [crafterSlots]item.Stack
+	dropped := droppedBuf[:0]
+	var viewersBuf [8]*session
+	viewers := viewersBuf[:0]
 	hasActive := false
 	s.containerMu.Lock()
 	if container := s.containers[key]; container != nil && container.crafter != nil {
@@ -983,16 +978,17 @@ func (s *Server) dropCrafterContents(dim world.Dimension, x, y, z int) {
 	s.containerMu.Unlock()
 	w := s.worldFor(dim)
 	if w != nil {
-		if !hasActive {
-			if entity, err := w.BlockEntityAt(x, y, z); err != nil {
-				slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
-			} else {
-				for _, slot := range entity.Items {
-					if !slot.IsEmpty() {
-						dropped = append(dropped, stackFromContainer(slot))
-					}
+		if entity, err := w.BlockEntityAt(x, y, z); err != nil {
+			slog.Error("读取合成器内容失败", "x", x, "y", y, "z", z, "error", err)
+		} else if !hasActive {
+			for _, slot := range entity.Items {
+				if !slot.IsEmpty() {
+					dropped = append(dropped, stackFromContainer(slot))
 				}
 			}
+		} else if len(entity.Items) > crafterOutputSlot && !entity.Items[crafterOutputSlot].IsEmpty() {
+			// 打开中的合成器窗口只持有 9 个输入槽，输出槽仍保存在方块实体中。
+			dropped = append(dropped, stackFromContainer(entity.Items[crafterOutputSlot]))
 		}
 		if err := w.RemoveBlockEntity(x, y, z); err != nil {
 			slog.Error("清除合成器方块实体失败", "x", x, "y", y, "z", z, "error", err)
@@ -1162,7 +1158,7 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		return
 	}
 	changed := false
-	items := make([]world.ContainerItem, crafterSlots)
+	var itemsBuf [crafterSlots]world.ContainerItem
 	for i := 0; i < crafterInputSlots; i++ {
 		existing := item.Empty()
 		if i < len(entity.Items) {
@@ -1171,17 +1167,19 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 		if !existing.Equal(inputs[i]) {
 			changed = true
 		}
-		items[i] = containerItemFromStack(inputs[i])
+		itemsBuf[i] = containerItemFromStack(inputs[i])
 	}
 	if !changed {
 		return
 	}
 	if len(entity.Items) > crafterOutputSlot {
-		items[crafterOutputSlot] = entity.Items[crafterOutputSlot]
+		itemsBuf[crafterOutputSlot] = entity.Items[crafterOutputSlot]
 	}
 	if entity.TypeID == 0 {
 		entity.TypeID = crafterBlockEntityTypeID()
 	}
+	items := make([]world.ContainerItem, crafterSlots)
+	copy(items, itemsBuf[:])
 	entity.Items = items
 	if err := w.SetBlockEntity(pos[0], pos[1], pos[2], entity); err != nil {
 		slog.Error("写回合成器窗口内容失败", "x", pos[0], "y", pos[1], "z", pos[2], "error", err)
@@ -1192,6 +1190,9 @@ func (s *Server) flushCrafterState(container *containerState, clearSlots bool) {
 // 校验当前打开的合成器窗口与槽位范围，禁用槽位时按原版规则要求槽位为空，
 // 更新 crafterState.disabled 位掩码并向所有观察者广播 Container Set Data。
 func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID int32, active bool) {
+	if player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if slotID < 0 || slotID >= crafterInputSlots {
 		return
 	}
@@ -1207,12 +1208,26 @@ func (s *Server) setCrafterSlotStateFromWindow(player *session, slotID, windowID
 		container.mu.Unlock()
 		return
 	}
+	dim, pos := container.dim, container.pos
+	if player.dimensionID() != dim || !player.withinContainerReach(pos[0], pos[1], pos[2]) {
+		container.mu.Unlock()
+		s.closeContainer(player, true)
+		return
+	}
+	if w := s.worldFor(dim); w == nil || !w.ChunkLoaded(pos[0], pos[2]) {
+		container.mu.Unlock()
+		s.closeContainer(player, true)
+		return
+	} else if blockName, ok := s.blockNameOf(w.BlockAtNoLoad(pos[0], pos[1], pos[2])); !ok || blockName != "minecraft:crafter" {
+		container.mu.Unlock()
+		s.closeContainer(player, true)
+		return
+	}
 	// 原版 CrafterBlockEntity.setSlotState：非空槽位不能设为禁用。
 	if !active && int(slotID) < len(container.slots) && !container.slots[slotID].IsEmpty() {
 		container.mu.Unlock()
 		return
 	}
-	dim, pos := container.dim, container.pos
 	var viewersBuf [8]*session
 	viewers := viewersBuf[:0]
 	if len(container.viewers) > len(viewersBuf) {

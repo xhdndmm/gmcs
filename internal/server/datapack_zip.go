@@ -6,13 +6,16 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 )
 
 const (
@@ -23,23 +26,58 @@ const (
 	minZipRatioCheckBytes    = 64 << 10 // 小于 64 KiB 的条目跳过压缩比拦截以防误报
 )
 
+const r1809MaxPooledZipBufCap = 256 << 10
+
+var r1809ZipReadBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 16<<10))
+	},
+}
+
 // isZipDatapackFile 报告目录项是否为 .zip 压缩数据包。
 func isZipDatapackFile(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), ".zip")
+	n := len(name)
+	if n < 4 {
+		return false
+	}
+	return name[n-4] == '.' &&
+		(name[n-3] == 'z' || name[n-3] == 'Z') &&
+		(name[n-2] == 'i' || name[n-2] == 'I') &&
+		(name[n-1] == 'p' || name[n-1] == 'P')
+}
+
+func r1809HasDotDotSegment(s string) bool {
+	for {
+		idx := strings.IndexByte(s, '/')
+		var seg string
+		if idx < 0 {
+			seg = s
+		} else {
+			seg = s[:idx]
+		}
+		if seg == ".." {
+			return true
+		}
+		if idx < 0 {
+			return false
+		}
+		s = s[idx+1:]
+	}
 }
 
 func isSafeZipEntryPath(rawName string) (string, bool) {
-	if rawName == "" || strings.ContainsRune(rawName, '\x00') {
+	if rawName == "" || strings.IndexByte(rawName, 0) >= 0 {
 		return "", false
 	}
-	normalized := strings.ReplaceAll(rawName, "\\", "/")
+	normalized := rawName
+	if strings.IndexByte(rawName, '\\') >= 0 {
+		normalized = strings.ReplaceAll(rawName, "\\", "/")
+	}
 	if strings.HasPrefix(normalized, "/") || (len(normalized) >= 2 && normalized[1] == ':') {
 		return "", false
 	}
-	for _, seg := range strings.Split(normalized, "/") {
-		if seg == ".." {
-			return "", false
-		}
+	if r1809HasDotDotSegment(normalized) {
+		return "", false
 	}
 	cleaned := path.Clean(normalized)
 	cleaned = strings.TrimPrefix(cleaned, "./")
@@ -69,7 +107,17 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 	defer reader.Close()
 
 	files := append([]*zip.File(nil), reader.File...)
-	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	slices.SortFunc(files, func(a, b *zip.File) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+
+	buf := r1809ZipReadBufPool.Get().(*bytes.Buffer)
+	defer func() {
+		buf.Reset()
+		if buf.Cap() <= r1809MaxPooledZipBufCap {
+			r1809ZipReadBufPool.Put(buf)
+		}
+	}()
 
 	var totalFiles int
 	var totalBytes int64
@@ -102,7 +150,11 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 		if err != nil {
 			return fmt.Errorf("读取 zip 条目 %s：%w", f.Name, err)
 		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, maxZipDatapackEntryBytes+1))
+		buf.Reset()
+		if f.UncompressedSize64 > 0 && f.UncompressedSize64 <= maxZipDatapackEntryBytes {
+			buf.Grow(int(f.UncompressedSize64))
+		}
+		_, readErr := buf.ReadFrom(io.LimitReader(rc, maxZipDatapackEntryBytes+1))
 		closeErr := rc.Close()
 		if readErr != nil {
 			return fmt.Errorf("读取 zip 条目 %s：%w", f.Name, readErr)
@@ -110,6 +162,7 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 		if closeErr != nil {
 			return closeErr
 		}
+		data := buf.Bytes()
 		if len(data) > maxZipDatapackEntryBytes {
 			return fmt.Errorf("zip 条目 %s 超过 %d 字节上限", f.Name, maxZipDatapackEntryBytes)
 		}
@@ -129,21 +182,29 @@ func walkZipDatapackFiles(zipPath string, fn func(slashPath string, data []byte)
 
 // splitDatapackResourcePath 解析 data/<namespace>/<kind>/<rest> 形式的数据包路径。
 func splitDatapackResourcePath(slashPath string) (namespace, kind, rest string, ok bool) {
-	if strings.ContainsRune(slashPath, '\x00') || strings.Contains(slashPath, "\\") {
+	if strings.IndexByte(slashPath, 0) >= 0 || strings.IndexByte(slashPath, '\\') >= 0 {
 		return "", "", "", false
 	}
-	parts := strings.SplitN(slashPath, "/", 4)
-	if len(parts) != 4 || parts[0] != "data" {
+	prefix, afterData, found := strings.Cut(slashPath, "/")
+	if !found || prefix != "data" {
 		return "", "", "", false
 	}
-	ns := strings.TrimSpace(parts[1])
-	if ns == "" || parts[2] == "" || parts[3] == "" {
+	rawNS, afterNS, found := strings.Cut(afterData, "/")
+	if !found {
 		return "", "", "", false
 	}
-	if ns == ".." || parts[2] == ".." || strings.Contains(parts[3], "..") {
+	kind, rest, found = strings.Cut(afterNS, "/")
+	if !found {
 		return "", "", "", false
 	}
-	return ns, parts[2], parts[3], true
+	ns := r1809TrimSpaceASCII(rawNS)
+	if ns == "" || kind == "" || rest == "" {
+		return "", "", "", false
+	}
+	if ns == ".." || kind == ".." || strings.Contains(rest, "..") {
+		return "", "", "", false
+	}
+	return ns, kind, rest, true
 }
 
 // readAdvancementZipPack 从 .zip 数据包加载 data/<ns>/advancement(s)/*.json。
@@ -177,12 +238,21 @@ func readFunctionZipPack(zipPath string, functions, rawTags map[string][]string)
 			}
 			id := ns + ":" + strings.TrimSuffix(rest, ".mcfunction")
 			var lines []string
-			for _, rawLine := range strings.Split(string(data), "\n") {
-				line := strings.TrimSpace(rawLine)
-				if line == "" || strings.HasPrefix(line, "#") {
+			rem := data
+			for len(rem) > 0 {
+				var rawLine []byte
+				if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+					rawLine = rem[:nl]
+					rem = rem[nl+1:]
+				} else {
+					rawLine = rem
+					rem = nil
+				}
+				line := bytes.TrimSpace(rawLine)
+				if len(line) == 0 || line[0] == '#' {
 					continue
 				}
-				lines = append(lines, line)
+				lines = append(lines, string(line))
 			}
 			functions[id] = lines
 		case "tags":
@@ -211,17 +281,26 @@ func readFunctionZipPack(zipPath string, functions, rawTags map[string][]string)
 				if err := json.Unmarshal(tagFile.Values, &rawList); err != nil {
 					return fmt.Errorf("%s/%s: %w", zipPath, slashPath, err)
 				}
+				values = make([]string, 0, len(rawList))
 				for _, itemRaw := range rawList {
-					var s string
-					if err := json.Unmarshal(itemRaw, &s); err == nil {
-						values = append(values, s)
+					itemTrim := r1809TrimJSONSpace(itemRaw)
+					if len(itemTrim) == 0 {
 						continue
 					}
-					var obj struct {
-						ID string `json:"id"`
+					if itemTrim[0] == '"' {
+						var s string
+						if err := json.Unmarshal(itemTrim, &s); err == nil {
+							values = append(values, s)
+						}
+						continue
 					}
-					if err := json.Unmarshal(itemRaw, &obj); err == nil && obj.ID != "" {
-						values = append(values, obj.ID)
+					if itemTrim[0] == '{' {
+						var obj struct {
+							ID string `json:"id"`
+						}
+						if err := json.Unmarshal(itemTrim, &obj); err == nil && obj.ID != "" {
+							values = append(values, obj.ID)
+						}
 					}
 				}
 			}

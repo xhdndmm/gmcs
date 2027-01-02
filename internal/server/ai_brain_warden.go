@@ -82,7 +82,8 @@ func wardenBrainTarget(ctx *aiContext) (*session, float64) {
 		}
 		return isFiniteFloat64(distance) && distance >= 0
 	}
-	if candidate(ctx.senses.nearest, ctx.senses.nearestDistance) && ctx.senses.nearestDistance <= ctx.stats.followRange {
+	nearestOK := candidate(ctx.senses.nearest, ctx.senses.nearestDistance)
+	if nearestOK && ctx.senses.nearestDistance <= ctx.stats.followRange {
 		return ctx.senses.nearest, ctx.senses.nearestDistance
 	}
 	if candidate(ctx.senses.attackerPlayer, ctx.senses.attackerDistance) && ctx.senses.attackerDistance <= ctx.stats.followRange {
@@ -91,7 +92,7 @@ func wardenBrainTarget(ctx *aiContext) (*session, float64) {
 	if candidate(ctx.senses.retained, ctx.senses.retainedDistance) && ctx.senses.retainedDistance <= ctx.stats.followRange {
 		return ctx.senses.retained, ctx.senses.retainedDistance
 	}
-	if candidate(ctx.senses.nearest, ctx.senses.nearestDistance) {
+	if nearestOK {
 		return ctx.senses.nearest, ctx.senses.nearestDistance
 	}
 	return nil, 0

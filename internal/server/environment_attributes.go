@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/world"
 )
@@ -738,10 +739,19 @@ func (s *Server) reloadEnvironmentAttributes() {
 	s.envAttrsMu.Unlock()
 }
 
+var (
+	r1508DefaultDimEnvConfigs = sync.OnceValue(func() map[string]dimensionTypeEnvConfig {
+		return defaultDimensionTypeEnvConfigs()
+	})
+	r1508DefaultBiomeEnvConfigs = sync.OnceValue(func() map[string]biomeEnvConfig {
+		return defaultBiomeEnvConfigs()
+	})
+)
+
 func (s *Server) dimensionEnvConfig(dim world.Dimension) dimensionTypeEnvConfig {
 	id := dimensionTypeIDFor(dim)
 	if s == nil {
-		return defaultDimensionTypeEnvConfigs()[id]
+		return r1508DefaultDimEnvConfigs()[id]
 	}
 	s.envAttrsMu.RLock()
 	if s.envAttrsLoaded {
@@ -750,7 +760,7 @@ func (s *Server) dimensionEnvConfig(dim world.Dimension) dimensionTypeEnvConfig 
 		if ok {
 			return cfg
 		}
-		return defaultDimensionTypeEnvConfigs()[id]
+		return r1508DefaultDimEnvConfigs()[id]
 	}
 	s.envAttrsMu.RUnlock()
 	s.ensureEnvironmentAttributesLoaded()
@@ -760,7 +770,7 @@ func (s *Server) dimensionEnvConfig(dim world.Dimension) dimensionTypeEnvConfig 
 	if ok {
 		return cfg
 	}
-	return defaultDimensionTypeEnvConfigs()[id]
+	return r1508DefaultDimEnvConfigs()[id]
 }
 
 func (s *Server) biomeEnvConfig(biomeID string) (biomeEnvConfig, bool) {
@@ -769,7 +779,7 @@ func (s *Server) biomeEnvConfig(biomeID string) (biomeEnvConfig, bool) {
 	}
 	norm := normalizeNamespacedID(biomeID)
 	if s == nil {
-		cfg, ok := defaultBiomeEnvConfigs()[norm]
+		cfg, ok := r1508DefaultBiomeEnvConfigs()[norm]
 		return cfg, ok
 	}
 	s.envAttrsMu.RLock()
@@ -875,13 +885,22 @@ func applyEnvFloatModifier(base, arg float64, modifier string) float64 {
 		return base
 	}
 	var out float64
-	switch strings.ToLower(strings.TrimSpace(modifier)) {
+	switch modifier {
 	case "add":
 		out = base + arg
 	case "multiply":
 		out = base * arg
-	default:
+	case "", "override":
 		out = arg
+	default:
+		switch strings.ToLower(strings.TrimSpace(modifier)) {
+		case "add":
+			out = base + arg
+		case "multiply":
+			out = base * arg
+		default:
+			out = arg
+		}
 	}
 	if !isFiniteFloat64(out) {
 		return base

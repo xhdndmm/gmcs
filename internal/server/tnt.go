@@ -85,7 +85,7 @@ func (s *Server) primeTntBlock(dim world.Dimension, w *world.World, x, y, z int)
 	if !s.tntsEnabled || w == nil || !s.rules.tntExplodesEnabled() {
 		return false
 	}
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	if !w.SetBlockLoaded(x, y, z, world.AirBlock) {
 		return false
 	}
 	s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
@@ -186,15 +186,17 @@ func (s *Server) tickTnts(players []*session) {
 		s.entityMu.Unlock()
 		return
 	}
+	const maxExplosionsPerTick = 16
 	var (
-		moves     []tntMove
-		blasts    []tntBlast
-		lastDim   world.Dimension
-		lastWorld *world.World
-		haveWorld bool
+		movesBuf   [16]tntMove
+		moves      = movesBuf[:0]
+		blastsBuf  [maxExplosionsPerTick]tntBlast
+		blastCount int
+		lastDim    world.Dimension
+		lastWorld  *world.World
+		haveWorld  bool
 	)
 	hasPlayers := len(players) > 0
-	const maxExplosionsPerTick = 16
 	for id, t := range s.tnts {
 		if t == nil ||
 			!finiteFloat(t.X) || !finiteFloat(t.Y) || !finiteFloat(t.Z) ||
@@ -204,12 +206,13 @@ func (s *Server) tickTnts(players []*session) {
 		}
 		t.Fuse--
 		if t.Fuse <= 0 {
-			if len(blasts) >= maxExplosionsPerTick {
+			if blastCount >= maxExplosionsPerTick {
 				t.Fuse = 1
 				continue
 			}
 			delete(s.tnts, id)
-			blasts = append(blasts, tntBlast{dim: t.Dim, x: t.X, y: t.Y, z: t.Z, id: id})
+			blastsBuf[blastCount] = tntBlast{dim: t.Dim, x: t.X, y: t.Y, z: t.Z, id: id}
+			blastCount++
 			continue
 		}
 		if !haveWorld || t.Dim != lastDim {
@@ -266,10 +269,12 @@ func (s *Server) tickTnts(players []*session) {
 		}
 	}
 	s.entityMu.Unlock()
-	for _, move := range moves {
+	for i := range moves {
+		move := &moves[i]
 		s.broadcastToNearby(move.dim, move.packet, move.x, move.z, players)
 	}
-	for _, blast := range blasts {
+	for i := 0; i < blastCount; i++ {
+		blast := blastsBuf[i]
 		s.broadcastToNearby(blast.dim, protocol.EncodeEntityDestroy([]int32{blast.id}), blast.x, blast.z, players)
 		s.explode(blast.dim, blast.x, blast.y+0.06125, blast.z, tntExplosionRadius, tntExplosionPower, "TNT", false)
 	}
@@ -313,7 +318,7 @@ func (s *Server) primeTntBlockFromExplosion(dim world.Dimension, w *world.World,
 	if !s.tntsEnabled || w == nil {
 		return false
 	}
-	if !w.SetBlock(x, y, z, world.AirBlock) {
+	if !w.SetBlockLoaded(x, y, z, world.AirBlock) {
 		return false
 	}
 	s.updateRedstoneAround(dim, x, y, z)

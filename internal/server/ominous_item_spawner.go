@@ -156,14 +156,20 @@ func (s *Server) tickOminousItemSpawners(players []*session) {
 	if s == nil {
 		return
 	}
-	var drops []ominousItemSpawnerDrop
+	var dropBuf [16]ominousItemSpawnerDrop
+	drops := dropBuf[:0]
 	s.entityMu.Lock()
+	if len(s.ominousItemSpawners) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	s.worldMu.RLock()
 	for id, spawner := range s.ominousItemSpawners {
 		if spawner == nil || !finitePosition(spawner.X, spawner.Y, spawner.Z) {
 			delete(s.ominousItemSpawners, id)
 			continue
 		}
-		if !s.ominousItemSpawnerChunkLoaded(spawner) {
+		if w := s.worlds[spawner.Dim]; w != nil && !w.ChunkLoaded(int(math.Floor(spawner.X)), int(math.Floor(spawner.Z))) {
 			continue
 		}
 		spawner.TicksLeft--
@@ -180,13 +186,16 @@ func (s *Server) tickOminousItemSpawners(players []*session) {
 			item: spawner.Item,
 		})
 	}
+	s.worldMu.RUnlock()
 	s.entityMu.Unlock()
+	var idBuf [1]int32
 	for _, drop := range drops {
 		// 先让物品出现、再移除生成器，客户端不会看到“生成器消失而物品未到”。
 		if !drop.item.IsEmpty() {
 			s.spawnItem(drop.dim, drop.item, drop.x, drop.y, drop.z, 0, 0, 0, itemPickupDelayMining)
 		}
-		s.broadcastToNearby(drop.dim, protocol.EncodeRemoveEntities([]int32{drop.id}),
+		idBuf[0] = drop.id
+		s.broadcastToNearby(drop.dim, protocol.EncodeRemoveEntities(idBuf[:]),
 			drop.x, drop.z, players)
 	}
 }

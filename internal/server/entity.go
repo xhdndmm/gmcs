@@ -2367,7 +2367,7 @@ func (s *Server) tickWorldTime(players []*session) {
 	}
 	packet := s.updateTimePacket()
 	for _, player := range players {
-		if player.isJoined() {
+		if player != nil && player.isJoined() {
 			player.tryWrite(packet)
 		}
 	}
@@ -2428,6 +2428,9 @@ func (t *mobTargetPlayer) wearsGoldArmor() bool {
 // nearestHostileMobLocked 查找铁傀儡附近最近的敌对生物。调用方持有
 // entityMu；排除苦力怕和傀儡，避免铁傀儡互相攻击或追击不自爆的苦力怕。
 func (s *Server) nearestHostileMobLocked(source *mob) *mob {
+	if s == nil || source == nil {
+		return nil
+	}
 	if source.HurtByMobTicks > 0 && source.HurtByMobID != 0 {
 		if preferred := s.mobs[source.HurtByMobID]; preferred != nil && !preferred.Dead &&
 			preferred.Dim == source.Dim && !mobKinds[preferred.Kind].passive {
@@ -2453,7 +2456,7 @@ func (s *Server) nearestHostileMobLocked(source *mob) *mob {
 	var best *mob
 	bestDistanceSq := math.MaxFloat64
 	for _, candidate := range candidates {
-		if candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
 		}
 		if mobKinds[candidate.Kind].passive || !s.mobQueryStillPresentLocked(candidate) {
@@ -2499,7 +2502,7 @@ func (s *Server) ironGolemTargetLocked(source *mob) *mob {
 // ironGolemVillageThreatRange 的最近敌对生物。调用方持有 entityMu。
 // 排除规则与 nearestHostileMobLocked 一致（苦力怕与傀儡不在攻击列表）。
 func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
-	if source == nil {
+	if s == nil || source == nil {
 		return nil
 	}
 	idx := s.ensureMobQueryIndexLocked()
@@ -2515,7 +2518,7 @@ func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
 	}
 	var villagers []*mob
 	for _, candidate := range villagerCandidates {
-		if !candidate.Dead && candidate.Kind == mobVillager && candidate.Dim == source.Dim &&
+		if candidate != nil && !candidate.Dead && candidate.Kind == mobVillager && candidate.Dim == source.Dim &&
 			s.mobQueryStillPresentLocked(candidate) {
 			villagers = append(villagers, candidate)
 		}
@@ -2539,7 +2542,7 @@ func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
 	var best *mob
 	bestDistanceSq := math.MaxFloat64
 	for _, candidate := range hostileCandidates {
-		if candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
 			continue
 		}
 		if mobKinds[candidate.Kind].passive || !s.mobQueryStillPresentLocked(candidate) {
@@ -2551,7 +2554,7 @@ func (s *Server) nearestVillageThreatLocked(source *mob) *mob {
 		}
 		dx, dz := candidate.X-source.X, candidate.Z-source.Z
 		distanceSq := dx*dx + dz*dz
-		if distanceSq > followRangeSq || distanceSq >= bestDistanceSq {
+		if !isFiniteFloat64(distanceSq) || distanceSq > followRangeSq || distanceSq >= bestDistanceSq {
 			continue
 		}
 		for _, villager := range villagers {
@@ -2710,7 +2713,12 @@ const (
 // 时归零（推力终止）；被方块挡住时速度清零，避免贴顶/贴底反复累积。
 // 调用方必须持有 entityMu（由 tickMobs 保证）。
 func mobBubbleColumnStep(w *world.World, m *mob) bool {
-	if w == nil || m == nil || m.Dead {
+	if w == nil || m == nil || m.Dead ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return false
+	}
+	if !isFiniteFloat64(m.BubbleColumnVelY) {
+		m.BubbleColumnVelY = 0
 		return false
 	}
 	inColumn, upward := bubbleColumnAt(w, m.X, m.Y, m.Z)
@@ -2730,7 +2738,7 @@ func mobBubbleColumnStep(w *world.World, m *mob) bool {
 	if dy != m.BubbleColumnVelY {
 		m.BubbleColumnVelY = 0
 	}
-	if dy == 0 {
+	if dy == 0 || !isFiniteFloat64(dy) {
 		return false
 	}
 	m.Y += dy
@@ -2741,6 +2749,9 @@ func mobBubbleColumnStep(w *world.World, m *mob) bool {
 // 列表；否则这些分支在主循环的公共移动同步之前 continue，客户端会看到
 // 生物停在原地。
 func appendMobMove(m *mob, w *world.World, moves *[]pendingMove, insides *[]insideCheck, heads *[]pendingMove) {
+	if m == nil || !isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
+		return
+	}
 	*moves = append(*moves, pendingMove{id: m.ID, dim: m.Dim, x: m.X, y: m.Y, z: m.Z, yaw: m.Yaw, pitch: m.Pitch})
 	*insides = append(*insides, insideCheck{dim: m.Dim, box: mobBox(m.X, m.Y, m.Z), w: w})
 	if absAngleDelta(m.Yaw, m.HeadYaw) >= mobHeadYawThreshold {
@@ -3358,7 +3369,7 @@ func (s *Server) tickMobs(players []*session) {
 		if m.Dead {
 			// 僵尸在破门过程中死亡/被移除时清除客户端的破坏进度动画。
 			doorBreakPackets = append(doorBreakPackets, s.resetZombieDoorBreakLocked(m)...)
-			for _, passenger := range []*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
+			for _, passenger := range [4]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
 				if passenger == nil {
 					continue
 				}
@@ -4141,7 +4152,7 @@ func (s *Server) tickMobs(players []*session) {
 		// 漂流条件之外；垂直位移由本函数直接写入 m.Y，AI 的地面吸附在柱内
 		// 不再改高度（见 mobGroundY）。
 		bubbleMoved := false
-		if feetState != world.AirBlock || m.BubbleColumnVelY != 0 {
+		if (feetState != world.AirBlock && r1704IsBubbleColumnState(r1704BubbleRanges(), feetState)) || m.BubbleColumnVelY != 0 {
 			bubbleMoved = mobBubbleColumnStep(mobWorld, m)
 		}
 		if bubbleMoved {
@@ -4645,6 +4656,9 @@ func (s *Server) tickMobs(players []*session) {
 	// 袭击队长击杀奖励：不祥之兆 I，120000 tick（原版 Raid 队长机制；
 	// ambient=false 与不祥旗帜/命令施加的不祥之兆保持一致）。
 	for _, player := range raidCaptainKills {
+		if player == nil || player.isDead() {
+			continue
+		}
 		if packet := player.applyEffect(registry.MobEffectBadOmen, raidCaptainBadOmenTicks, 0, false); packet != nil {
 			player.tryWrite(packet)
 		}
@@ -4654,6 +4668,9 @@ func (s *Server) tickMobs(players []*session) {
 	s.syncBossBars(players)
 
 	for _, dismount := range riderDismounts {
+		if dismount.player == nil || !isFiniteFloat64(dismount.x) || !isFiniteFloat64(dismount.y) || !isFiniteFloat64(dismount.z) {
+			continue
+		}
 		dismount.player.setPlayerPosition(dismount.x, dismount.y+0.7, dismount.z, dismount.yaw, 0)
 		dismount.player.resetMovementState()
 		dismount.player.resyncPosition()
@@ -4668,16 +4685,19 @@ func (s *Server) tickMobs(players []*session) {
 	for _, link := range traderLlamaLinks {
 		s.broadcastToNearby(link.dim, link.packet, link.x, link.z, players)
 	}
-	for _, rider := range camelRiders {
-		rider.player.setPlayerPosition(rider.x, rider.y, rider.z, rider.yaw, rider.pitch)
-		// 骑手实体也随座位同步给其他观测者；骑手自己的客户端已按座位预测。
-		s.writeToNearbyPlayers(
-			protocol.EncodeEntityPositionSync(rider.player.entityID, rider.x, rider.y, rider.z, 0, 0, 0, rider.yaw, rider.pitch, true),
-			rider.dim, rider.x, rider.z, rider.player)
-	}
-
 	// 池缓冲构造移动包：同一缓冲顺序复用，广播是同步写，完成即归还。
 	buf := packetBufferPool.Get().(*[]byte)
+	for _, rider := range camelRiders {
+		if rider.player == nil || !isFiniteFloat64(rider.x) || !isFiniteFloat64(rider.y) || !isFiniteFloat64(rider.z) {
+			continue
+		}
+		rider.player.setPlayerPosition(rider.x, rider.y, rider.z, rider.yaw, rider.pitch)
+		// 骑手实体也随座位同步给其他观测者；骑手自己的客户端已按座位预测。
+		packet := protocol.AppendEntityPositionSync((*buf)[:0],
+			rider.player.entityID, rider.x, rider.y, rider.z, 0, 0, 0, rider.yaw, rider.pitch, true)
+		*buf = packet
+		s.writeToNearbyPlayers(packet, rider.dim, rider.x, rider.z, rider.player)
+	}
 	for _, move := range moves {
 		packet := protocol.AppendEntityPositionSync((*buf)[:0],
 			move.id, move.x, move.y, move.z, 0, 0, 0, move.yaw, move.pitch, true)
@@ -4831,6 +4851,9 @@ func (s *Server) tickMobs(players []*session) {
 // 压缩帧惰性构造：范围内有多名玩家时才编码一次并共享同一份只读字节；
 // 无目标时不产生任何压缩与分配（无玩家场景的 tick 常见路径）。
 func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z float64, players []*session) {
+	if s == nil || len(packet) == 0 || !isFiniteFloat64(x) || !isFiniteFloat64(z) {
+		return
+	}
 	const limitSquared = mobMoveBroadcastRange * mobMoveBroadcastRange
 	var pf *protocol.PooledFrame
 	defer func() {
@@ -4843,6 +4866,9 @@ func (s *Server) broadcastToNearby(dim world.Dimension, packet []byte, x, z floa
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
+			continue
+		}
 		dx, dz := px-x, pz-z
 		if dx*dx+dz*dz > limitSquared {
 			continue
@@ -4976,6 +5002,9 @@ func (m *mob) clearPath() {
 }
 
 func (s *Server) findParentLocked(m *mob) *mob {
+	if s == nil || m == nil {
+		return nil
+	}
 	idx := s.ensureMobQueryIndexLocked()
 	var candidates []*mob
 	if idx != nil && int(m.Kind) < len(idx.kindBuckets) {
@@ -4990,7 +5019,7 @@ func (s *Server) findParentLocked(m *mob) *mob {
 	var best *mob
 	bestDistanceSq := 8.0 * 8.0
 	for _, candidate := range candidates {
-		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
+		if candidate == nil || candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
 			candidate.Dim != m.Dim || candidate.Baby || !s.mobQueryStillPresentLocked(candidate) {
 			continue
 		}
@@ -5006,6 +5035,9 @@ func (s *Server) findParentLocked(m *mob) *mob {
 // findBreedPartnerLocked 在已持有 entityMu 时寻找最近的同类求偶个体
 // （原版 Animal.canMate：同类、均处于求偶状态、非幼年，距离不超过 8 格）。
 func (s *Server) findBreedPartnerLocked(m *mob) *mob {
+	if s == nil || m == nil {
+		return nil
+	}
 	idx := s.ensureMobQueryIndexLocked()
 	var candidates []*mob
 	if idx != nil && int(m.Kind) < len(idx.kindBuckets) {
@@ -5020,7 +5052,7 @@ func (s *Server) findBreedPartnerLocked(m *mob) *mob {
 	var best *mob
 	bestDistanceSq := 8.0 * 8.0
 	for _, candidate := range candidates {
-		if candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
+		if candidate == nil || candidate == m || candidate.Dead || candidate.Kind != m.Kind ||
 			candidate.Dim != m.Dim || candidate.Baby || candidate.LoveTicks <= 0 ||
 			!s.mobQueryStillPresentLocked(candidate) {
 			continue
@@ -5106,6 +5138,9 @@ func isSnowBlockState(state uint16) bool {
 // 本仓库暂无该交互，故不涉及。调用点只有玩家放置方块（handleUseItemOn）；
 // /setblock 与发射器放置路径尚未接线，因此也不会触发。
 func (s *Server) trySpawnSnowGolemOnPumpkin(w *world.World, dim world.Dimension, x, y, z int, headState uint16) bool {
+	if s == nil || w == nil {
+		return false
+	}
 	headName, ok := s.blockNameOf(headState)
 	if !ok || !snowGolemHeadNames[headName] {
 		return false
@@ -5140,7 +5175,8 @@ func (s *Server) trySpawnSnowGolemOnPumpkin(w *world.World, dim world.Dimension,
 // 逐层升高）。
 func (s *Server) snowTrailAt(w *world.World, m *mob) (pendingSnowTrail, bool) {
 	var trail pendingSnowTrail
-	if w == nil {
+	if s == nil || w == nil || m == nil ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return trail, false
 	}
 	x, y, z := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))

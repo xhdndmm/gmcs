@@ -80,14 +80,16 @@ func (r *structureRuntime) buildNetherFossil(seed int64, originX, originZ int,
 			return nil
 		}
 		defer chunk.Release()
+		entries := blockInternSnap.Load().entries
 		for y > minY {
-			above := chunk.BlockAt(x, y, z)
+			aboveID := chunk.BlockIDAt(x, y, z)
 			y--
-			below := chunk.BlockAt(x, y, z)
-			if !above.IsAir() {
+			belowID := chunk.BlockIDAt(x, y, z)
+			if !entries[aboveID].isAir {
 				continue
 			}
-			if below.Name != "minecraft:soul_sand" && (below.IsAir() || below.HasFluid()) {
+			belowEntry := entries[belowID]
+			if belowEntry.block.Name != "minecraft:soul_sand" && (belowEntry.isAir || belowEntry.hasFluid) {
 				continue
 			}
 			break
@@ -147,7 +149,7 @@ func postProcessNetherFossil(chunk *GeneratedChunk, piece structurePiece, seed i
 	x := box.minX + random.nextIntBounded(box.maxX-box.minX+1)
 	z := box.minZ + random.nextIntBounded(box.maxZ-box.minZ+1)
 	y := box.minY
-	if !chunk.InRange(x, y, z) || !chunk.BlockAt(x, y, z).IsAir() {
+	if !chunk.InRange(x, y, z) || !blockEntryByID(chunk.BlockIDAt(x, y, z)).isAir {
 		return
 	}
 	rotation := templateRotation(random.nextIntBounded(4))
@@ -384,12 +386,17 @@ func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, 
 
 	var surfaceTop int
 	var columnTops [4]int
+	minY, height := 0, 128
+	if router != nil {
+		minY = router.setting.MinY
+		height = router.setting.Height
+	}
 	if setup.Placement == ruinedPortalInNether {
 		// 下界的 WORLD_SURFACE_WG 包含基岩顶盖，不能用于起点投影；原版
 		// IN_NETHER 也不使用地表高度，只在 32..100 内选 y 后向下扫描。这里
 		// 把角列视为实心（下界 32..100 基本连续），避免投影到天花板。
-		surfaceTop = router.setting.MinY
-		roof := router.setting.MinY + router.setting.Height - 1
+		surfaceTop = minY
+		roof := minY + height - 1
 		columnTops = [4]int{roof, roof, roof, roof}
 	} else {
 		centerX := x + size[0]/2
@@ -398,7 +405,7 @@ func (r *structureRuntime) buildRuinedPortalWithDefinition(seed int64, originX, 
 		columnTops = r.ruinedPortalColumnTops(router, heightmap, x, x+size[0]-1, z, z+size[2]-1)
 	}
 
-	y := ruinedPortalFindSuitableY(random, setup.Placement, airPocket, surfaceTop, size[1], router.setting.MinY, columnTops)
+	y := ruinedPortalFindSuitableY(random, setup.Placement, airPocket, surfaceTop, size[1], minY, columnTops)
 	piece := makePiece(r, name, template, x, y, z, rotation, mirror, "", random)
 	// 原版在 StructurePiecesBuilder 消费者里用起点位置的群系计算
 	// Properties.cold，再构造 RuinedPortalPiece；本步不消耗结构随机流。

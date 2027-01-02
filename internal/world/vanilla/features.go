@@ -293,6 +293,9 @@ func (p stateProvider) sample(random *legacyRandom) SurfaceBlock {
 		for _, entry := range p.entries {
 			total += entry.weight
 		}
+		if total <= 0 {
+			return state
+		}
 		value := random.nextIntBounded(total)
 		state = p.entries[len(p.entries)-1].state
 		for _, entry := range p.entries {
@@ -510,7 +513,11 @@ func (p intProvider) sampleWith(nextInt func(int) int, random *legacyRandom) int
 	case "constant":
 		return p.constant
 	case "minecraft:uniform":
-		return p.minimum + nextInt(p.maximum-p.minimum+1)
+		span := p.maximum - p.minimum + 1
+		if span <= 0 {
+			return p.minimum
+		}
+		return p.minimum + nextInt(span)
 	case "minecraft:weighted_list":
 		total := 0
 		for _, entry := range p.entries {
@@ -543,15 +550,30 @@ func (p intProvider) sampleWith(nextInt func(int) int, random *legacyRandom) int
 		}
 		return value
 	case "minecraft:biased_to_bottom":
-		value := p.minimum + nextInt(nextInt(p.maximum-p.minimum+1)+1)
+		span := p.maximum - p.minimum + 1
+		if span <= 0 {
+			return p.minimum
+		}
+		value := p.minimum + nextInt(nextInt(span)+1)
 		return value
 	case "minecraft:very_biased_to_bottom":
 		if p.maximum-p.minimum-p.inner+1 <= 0 {
 			return p.minimum
 		}
-		upper := p.minimum + p.inner + nextInt(p.maximum-(p.minimum+p.inner)+1)
+		upperSpan := p.maximum - (p.minimum + p.inner) + 1
+		if upperSpan <= 0 {
+			return p.minimum
+		}
+		upper := p.minimum + p.inner + nextInt(upperSpan)
+		if upper-p.minimum <= 0 {
+			return p.minimum
+		}
 		lower := p.minimum + nextInt(upper-p.minimum)
-		return p.minimum + nextInt(lower-1+p.inner-p.minimum+1)
+		finalSpan := lower - 1 + p.inner - p.minimum + 1
+		if finalSpan <= 0 {
+			return p.minimum
+		}
+		return p.minimum + nextInt(finalSpan)
 	case "minecraft:clamped_normal":
 		if random == nil {
 			return p.maximum
@@ -996,10 +1018,28 @@ func parseOreConfiguration(raw json.RawMessage) (*oreConfiguration, error) {
 	return configuration, nil
 }
 
+func r1701ProviderSimpleID(p stateProvider) (uint16, bool) {
+	if p.kind == "minecraft:simple_state_provider" && len(p.entries) > 0 && p.randomizedProperty == "" {
+		return internBlock(p.entries[0].state), true
+	}
+	return 0, false
+}
+
+func r1701FirstNonSpaceByte(raw []byte) byte {
+	for _, b := range raw {
+		if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+			return b
+		}
+	}
+	return 0
+}
+
 func parseFeatureSurfaceBlock(raw json.RawMessage) (SurfaceBlock, error) {
-	var name string
-	if err := json.Unmarshal(raw, &name); err == nil {
-		return SurfaceBlock{Name: qualify(name)}, nil
+	if r1701FirstNonSpaceByte(raw) == '"' {
+		var name string
+		if err := json.Unmarshal(raw, &name); err == nil {
+			return SurfaceBlock{Name: qualify(name)}, nil
+		}
 	}
 	var block SurfaceBlock
 	if err := json.Unmarshal(raw, &block); err != nil {

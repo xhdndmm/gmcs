@@ -267,95 +267,98 @@ func (s *Server) tickBee(w *world.World, m *mob) bool {
 	if math.IsNaN(m.X) || math.IsInf(m.X, 0) || math.IsNaN(m.Y) || math.IsInf(m.Y, 0) || math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
 		return false
 	}
-	if m.beeState().Stay > 0 {
-		m.beeState().Stay--
+	st := m.beeState()
+	if st.Stay > 0 {
+		st.Stay--
 		return true
 	}
-	if m.beeState().Cooldown > 0 {
-		m.beeState().Cooldown--
+	if st.Cooldown > 0 {
+		st.Cooldown--
 	}
 	// 携带花蜜时归巢；夜晚/降雨时即使没有花蜜也回巢（原版蜜蜂不会在
 	// 雨中或夜间继续外出采蜜）。归巢期间目标失效（例如蜂箱被破坏）时
 	// 重新搜索。
-	if returning := m.beeState().Nectar || s.beeShouldReturnToHive(m); returning {
-		if !s.beeTargetIsHive(w, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ) {
-			m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ = 0, 0, 0
-			if m.beeState().Cooldown > 0 {
+	if returning := st.Nectar || s.beeShouldReturnToHive(m); returning {
+		if !s.beeTargetIsHive(w, st.TargetX, st.TargetY, st.TargetZ) {
+			st.TargetX, st.TargetY, st.TargetZ = 0, 0, 0
+			if st.Cooldown > 0 {
 				// 上次没有找到蜂箱：按冷却重试，避免夜晚每 tick 扫描大量
 				// 方块（原版靠 POI 查询，gmcs 用冷却限制扫描）。
 				return false
 			}
 			if x, y, z, ok := s.findBeeHive(w, m.X, m.Y, m.Z); ok {
-				m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ = x, y, z
+				st.TargetX, st.TargetY, st.TargetZ = x, y, z
 			} else {
-				m.beeState().Cooldown = 80
+				st.Cooldown = 80
 				return false
 			}
 		}
-		dx, dy, dz := m.beeState().TargetX-m.X, m.beeState().TargetY-m.Y, m.beeState().TargetZ-m.Z
+		dx, dy, dz := st.TargetX-m.X, st.TargetY-m.Y, st.TargetZ-m.Z
 		if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 1.6 {
-			if m.beeState().Nectar {
+			if st.Nectar {
 				// 只有带回花蜜时才提升蜂箱 honey_level；夜间空手回巢
 				// 不应改变方块状态。
-				s.fillBeeHive(w, m.Dim, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ)
+				s.fillBeeHive(w, m.Dim, st.TargetX, st.TargetY, st.TargetZ)
 			}
-			m.beeState().Nectar = false
-			m.beeState().Stay = 100 + int(s.nextRandom()%100)
-			m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ = 0, 0, 0
+			st.Nectar = false
+			st.Stay = 100 + int(s.nextRandom()%100)
+			st.TargetX, st.TargetY, st.TargetZ = 0, 0, 0
 			return true
 		}
 		if w != nil {
-			return s.moveFlyingMobTowardWorld(w, m, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ, mobKinds[mobBee].walkSpeed)
+			return s.moveFlyingMobTowardWorld(w, m, st.TargetX, st.TargetY, st.TargetZ, mobKinds[mobBee].walkSpeed)
 		}
-		return s.moveFlyingMobToward(m, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ, mobKinds[mobBee].walkSpeed)
+		return s.moveFlyingMobToward(m, st.TargetX, st.TargetY, st.TargetZ, mobKinds[mobBee].walkSpeed)
 	}
 	// 白天/未降雨时，若目标仍是蜂箱（刚从蜂箱出来或天气转晴），
 	// 清掉归巢目标，避免把蜂箱误当成花朵采蜜。
-	if s.beeTargetIsHive(w, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ) {
-		m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ = 0, 0, 0
+	if s.beeTargetIsHive(w, st.TargetX, st.TargetY, st.TargetZ) {
+		st.TargetX, st.TargetY, st.TargetZ = 0, 0, 0
 	}
 	// 寻找花朵；没有目标时按冷却重新扫描。
-	if m.beeState().TargetX == 0 && m.beeState().TargetY == 0 && m.beeState().TargetZ == 0 {
-		if m.beeState().Cooldown > 0 {
+	if st.TargetX == 0 && st.TargetY == 0 && st.TargetZ == 0 {
+		if st.Cooldown > 0 {
 			return false
 		}
 		if x, y, z, ok := s.findBeeFlower(w, m.X, m.Y, m.Z); ok {
-			m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ = x, y, z
+			st.TargetX, st.TargetY, st.TargetZ = x, y, z
 		} else {
-			m.beeState().Cooldown = 100
+			st.Cooldown = 100
 			return false
 		}
 	}
-	dx, dy, dz := m.beeState().TargetX-m.X, m.beeState().TargetY-m.Y, m.beeState().TargetZ-m.Z
+	dx, dy, dz := st.TargetX-m.X, st.TargetY-m.Y, st.TargetZ-m.Z
 	if math.Sqrt(dx*dx+dy*dy+dz*dz) <= 1.2 {
-		m.beeState().Nectar = true
+		st.Nectar = true
 		s.pollinateNearbyCrops(w, m.Dim, m.X, m.Y, m.Z)
-		m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ = 0, 0, 0
+		st.TargetX, st.TargetY, st.TargetZ = 0, 0, 0
 		return true
 	}
 	if w != nil {
-		return s.moveFlyingMobTowardWorld(w, m, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ, mobKinds[mobBee].walkSpeed)
+		return s.moveFlyingMobTowardWorld(w, m, st.TargetX, st.TargetY, st.TargetZ, mobKinds[mobBee].walkSpeed)
 	}
-	return s.moveFlyingMobToward(m, m.beeState().TargetX, m.beeState().TargetY, m.beeState().TargetZ, mobKinds[mobBee].walkSpeed)
+	return s.moveFlyingMobToward(m, st.TargetX, st.TargetY, st.TargetZ, mobKinds[mobBee].walkSpeed)
 }
 
 // beeSting 记录一次蜇刺：蜜蜂失去螫针并开始死亡倒计时。
 // 蜇刺动作本身即触发（与目标是否受到伤害无关，创造/旁观玩家不会被
 // 选作目标，因此不会触发）。调用方必须持有 entityMu。
 func (m *mob) beeSting() {
-	m.beeState().Stung = true
-	m.beeState().StingTicks = beeStingerDeathTicks
+	st := m.beeState()
+	st.Stung = true
+	st.StingTicks = beeStingerDeathTicks
 }
 
 // tickBeeStinger 推进失去螫针后的死亡倒计时；倒计时结束时结算死亡，
 // 通过 env 在锁外广播死亡动画/音效并记录掉落（蜜蜂无物品掉落）。
 // 调用方必须持有 entityMu；ok 为 true 表示本 tick 死亡。
 func (s *Server) tickBeeStinger(m *mob) (env mobEnvironment, ok bool) {
-	if !m.beeState().Stung || m.Dead {
+	st := m.beeState()
+	if !st.Stung || m.Dead {
 		return env, false
 	}
-	if m.beeState().StingTicks > 0 {
-		m.beeState().StingTicks--
+	if st.StingTicks > 0 {
+		st.StingTicks--
 		return env, false
 	}
 	env.dim, env.kind = m.Dim, m.Kind

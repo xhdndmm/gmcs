@@ -102,16 +102,43 @@ func concreteStateForPowderState(state uint16) (uint16, bool) {
 	if state == world.AirBlock {
 		return 0, false
 	}
-	t := cachedConcreteTables()
+	t := r1907ConcreteStateTable()
 	if !t.hasPowderRange || state < t.minPowderState || state > t.maxPowderState {
 		return 0, false
 	}
-	idx := state - t.minPowderState
-	if !t.validByOffset[idx] {
+	cid := t.stateByOffset[state-t.minPowderState]
+	if cid == 0 {
 		return 0, false
 	}
-	return t.stateByOffset[idx], true
+	return cid, true
 }
+
+type r1907ConcreteTable struct {
+	minPowderState uint16
+	maxPowderState uint16
+	hasPowderRange bool
+	stateByOffset  []uint16
+}
+
+var r1907ConcreteStateTable = sync.OnceValue(func() r1907ConcreteTable {
+	t := cachedConcreteTables()
+	if !t.hasPowderRange {
+		return r1907ConcreteTable{}
+	}
+	size := len(t.stateByOffset)
+	flat := make([]uint16, size)
+	for i := 0; i < size; i++ {
+		if t.validByOffset[i] {
+			flat[i] = t.stateByOffset[i]
+		}
+	}
+	return r1907ConcreteTable{
+		minPowderState: t.minPowderState,
+		maxPowderState: t.maxPowderState,
+		hasPowderRange: true,
+		stateByOffset:  flat,
+	}
+})
 
 // concreteAdjacentWater 报告 6 邻接是否有水/waterlogged 方块。原版混凝土
 // 粉末放在水旁也会凝固；这里不细分 waterlogged 方块可流水方向。
@@ -121,10 +148,7 @@ func concreteAdjacentWater(w *world.World, x, y, z int) bool {
 	}
 	for _, d := range neighborOffsets6 {
 		state := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
-		if state == world.AirBlock {
-			continue
-		}
-		if isWaterState(state) || registry.IsWaterloggedState(state) {
+		if r1907IsWaterOrWaterlogged(state) {
 			return true
 		}
 	}

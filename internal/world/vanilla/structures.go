@@ -197,10 +197,12 @@ type structureRuntime struct {
 	pools map[string]*templatePool
 	// stepIndexes 按 1.21.11 内置 structure registry 顺序，记录每种结构在
 	// 所属 generation step 内的下标。该下标参与 FeaturePoolElement 的随机种子。
-	stepIndexes    map[string]int
-	poolMu         sync.RWMutex
-	processorMu    sync.RWMutex
-	processorCache map[string]*parsedProcessorList
+	stepIndexes          map[string]int
+	poolMu               sync.RWMutex
+	processorMu          sync.RWMutex
+	processorCache       map[string]*parsedProcessorList
+	r1504PoolHeightMu    sync.RWMutex
+	r1504PoolHeightCache map[string]int
 	// cache 只缓存最近展开的 structure start。结构 start 可能包含矿洞/要塞的
 	// 数千个方块，若按探索范围无限保留会持续占用内存；磁盘持久化仍负责
 	// 跨重启一致性，缓存只是热路径加速。
@@ -591,6 +593,24 @@ func isInlineStepStructure(entry chunkStructureEntry) bool {
 	return adapt == "" || adapt == "none"
 }
 
+var r2103StructRandomMapPool = sync.Pool{
+	New: func() any {
+		return make(map[string]*legacyRandom, 8)
+	},
+}
+
+func r2103AcquireStructRandoms() map[string]*legacyRandom {
+	return r2103StructRandomMapPool.Get().(map[string]*legacyRandom)
+}
+
+func r2103ReleaseStructRandoms(m map[string]*legacyRandom) {
+	if m == nil || len(m) > 64 {
+		return
+	}
+	clear(m)
+	r2103StructRandomMapPool.Put(m)
+}
+
 func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biomes *BiomeSource, skipTerrainAdaptation bool) {
 	if !r.structuresEnabled {
 		return
@@ -601,7 +621,8 @@ func (r *Router) applyStructuresExceptInlineSurface(chunk *GeneratedChunk, biome
 	}
 	decorationRandom := newFeatureWorldgenRandom()
 	decorationSeed := decorationRandom.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
-	structureRandoms := make(map[string]*legacyRandom)
+	structureRandoms := r2103AcquireStructRandoms()
+	defer r2103ReleaseStructRandoms(structureRandoms)
 	var world *featureWorld
 	for step := 0; step <= 10; step++ {
 		entries := byStep[step]
@@ -639,7 +660,8 @@ func (r *Router) applyStructures(chunk *GeneratedChunk, biomes *BiomeSource, ski
 	}
 	decorationRandom := newFeatureWorldgenRandom()
 	decorationSeed := decorationRandom.setDecorationSeed(r.seed, chunk.MinX, chunk.MinZ)
-	structureRandoms := make(map[string]*legacyRandom)
+	structureRandoms := r2103AcquireStructRandoms()
+	defer r2103ReleaseStructRandoms(structureRandoms)
 	var featureWorld *featureWorld
 	for setIndex, set := range runtime.sets {
 		if len(set.Structures) == 0 {
@@ -1250,10 +1272,10 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 
 			candidates = candidates[:0]
 			if depth != def.Size {
-				candidates = append(candidates, r.shuffledPoolElements(poolName, random)...)
+				candidates = r.r1504AppendShuffledPoolElements(candidates, poolName, random)
 			}
 			if normalPool.Fallback != "" && normalPool.Fallback != "minecraft:empty" {
-				candidates = append(candidates, r.shuffledPoolElements(normalPool.Fallback, random)...)
+				candidates = r.r1504AppendShuffledPoolElements(candidates, normalPool.Fallback, random)
 			}
 			if len(candidates) == 0 {
 				continue
@@ -1266,6 +1288,7 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 				if isEmptyPoolElement(targetElement) {
 					break
 				}
+				targetTemplate, _ := r.jigsawElementTemplate(targetElement)
 				rotations := shuffledRotations(random)
 				for _, targetRotation := range rotations {
 					targetJigsaws, initialBox, ok := r.jigsawElementGeometry(targetElement, targetRotation, random)
@@ -1287,7 +1310,6 @@ func (r *structureRuntime) expandJigsawStartAt(def structureDefinition, piece st
 							sourceFront[1] - targetLocal[1],
 							sourceFront[2] - targetLocal[2],
 						}
-						targetTemplate, _ := r.jigsawElementTemplate(targetElement)
 						targetBox := r.jigsawElementBox(targetElement, targetTemplate, candidatePosition, targetRotation)
 						horizontalOffset := sourceYOffset - targetLocal[1] + sourceDirection[1]
 						desiredBaseY := currentBox.minY + horizontalOffset

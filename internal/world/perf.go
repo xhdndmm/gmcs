@@ -91,6 +91,9 @@ func tuningForLevel(level PerformanceLevel, procs int) generationTuning {
 		tuning.PrefetchQueue = prefetchQueueLimit / 2
 		tuning.PrefetchWorkers = min(procs/2, AsyncPrefetchWorkers)
 	}
+	if tuning.PrefetchQueue < 1 {
+		tuning.PrefetchQueue = 1
+	}
 	if tuning.PrefetchWorkers < 1 {
 		tuning.PrefetchWorkers = 1
 	}

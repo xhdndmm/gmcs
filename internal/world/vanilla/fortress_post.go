@@ -4,9 +4,100 @@
 
 package vanilla
 
+import "sync"
+
 // fortress_post.go 实现下界要塞各片段的 postProcess 方块生成。坐标参数均为
 // piece 局部坐标，按 ffs.a/b 的方向映射到世界坐标；只写入当前区块内的方块，
 // 与原版 StructureStart.placeInChunk 的 chunk bounding box 裁剪一致。
+
+var (
+	r1702FortIDsOnce      sync.Once
+	r1702FortBricksID     uint16
+	r1702FortSoulSandID   uint16
+	r1702FortNetherWartID uint16
+	r1702FortSpawnerID    uint16
+	r1702FortGlowLichenID uint16
+	r1702FortSeagrassID   uint16
+	r1702FortTallSeaID    uint16
+	r1702FortSlabID       uint16
+	r1702FortFenceBaseID  uint16
+	r1702FortFenceRotIDs  [4][16]uint16
+	r1702FortStairsRotIDs [4][4]uint16
+	r1702FortChestIDs     [4]uint16
+)
+
+func r1702EnsureFortressIDs() {
+	r1702FortIDsOnce.Do(func() {
+		r1702FortBricksID = internBlock(fortBricksBlock)
+		r1702FortSoulSandID = internBlock(fortSoulSandBlock)
+		r1702FortNetherWartID = internBlock(fortNetherWartBlock)
+		r1702FortSpawnerID = internBlock(fortSpawnerBlock)
+		r1702FortGlowLichenID = internBlock(SurfaceBlock{Name: "minecraft:glow_lichen"})
+		r1702FortSeagrassID = internBlock(SurfaceBlock{Name: "minecraft:seagrass"})
+		r1702FortTallSeaID = internBlock(SurfaceBlock{Name: "minecraft:tall_seagrass"})
+		r1702FortSlabID = internBlock(SurfaceBlock{Name: "minecraft:nether_brick_slab"})
+		r1702FortFenceBaseID = internBlock(fortFenceStates[0])
+		for d := fortDir(0); d < 4; d++ {
+			for mask := 0; mask < 16; mask++ {
+				r1702FortFenceRotIDs[d][mask] = internBlock(shTransformState(fortFenceStates[mask], d))
+			}
+			for f := fortDir(0); f < 4; f++ {
+				r1702FortStairsRotIDs[d][f] = internBlock(shTransformState(fortStairsStates[f], d))
+			}
+			r1702FortChestIDs[d] = internBlock(fortChestFacingStates[d])
+		}
+	})
+}
+
+func r1702FortBlockIDAt(chunk *GeneratedChunk, world *featureWorld, x, y, z int) uint16 {
+	if world != nil {
+		return world.BlockIDAt(x, y, z)
+	}
+	return chunk.BlockIDAt(x, y, z)
+}
+
+func r1702FortSetBlockID(chunk *GeneratedChunk, world *featureWorld, x, y, z int, id uint16) {
+	if world != nil {
+		world.SetBlockID(x, y, z, id)
+		return
+	}
+	chunk.SetBlockID(x, y, z, id)
+}
+
+func r1702FortReplaceableForFoundationID(entries []internedBlock, id uint16) bool {
+	entry := entries[id]
+	if entry.isAir || entry.hasFluid {
+		return true
+	}
+	if id == r1702FortGlowLichenID || id == r1702FortSeagrassID || id == r1702FortTallSeaID {
+		return true
+	}
+	switch entry.block.Name {
+	case "minecraft:glow_lichen", "minecraft:seagrass", "minecraft:tall_seagrass":
+		return true
+	}
+	return false
+}
+
+func r1702FortSolidRenderID(entries []internedBlock, id uint16) bool {
+	entry := entries[id]
+	if entry.isAir || entry.hasFluid {
+		return false
+	}
+	if id == r1702FortBricksID || id == r1702FortSoulSandID {
+		return true
+	}
+	if id == r1702FortSpawnerID || id == r1702FortNetherWartID || id == r1702FortSlabID || id == r1702FortFenceBaseID {
+		return false
+	}
+	switch entry.block.Name {
+	case "minecraft:nether_brick_fence", "minecraft:nether_brick_stairs",
+		"minecraft:chest", "minecraft:nether_wart", "minecraft:spawner",
+		"minecraft:nether_brick_slab":
+		return false
+	}
+	return true
+}
 
 type fortressEmitter struct {
 	chunk *GeneratedChunk
@@ -26,13 +117,28 @@ func (e *fortressEmitter) setLocal(lx, ly, lz int, state SurfaceBlock) {
 	nfSetBlock(e.chunk, e.world, wx, wy, wz, shTransformState(state, e.data.dir))
 }
 
-func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock) {
+func (e *fortressEmitter) r1702SetLocalID(lx, ly, lz int, id uint16) {
+	wx, wy, wz := e.worldPos(lx, ly, lz)
+	c := e.chunk
+	if !c.InRange(wx, wy, wz) {
+		return
+	}
+	if e.world == nil {
+		if c.capture == nil && c.captureCompact == nil {
+			c.setBlockIDInRange(wx, wy, wz, id)
+			return
+		}
+		c.SetBlockID(wx, wy, wz, id)
+		return
+	}
+	e.world.SetBlockID(wx, wy, wz, id)
+}
+
+func (e *fortressEmitter) r1702ClipBox(x1, y1, z1, x2, y2, z2 int) (wx1, wy1, wz1, wx2, wy2, wz2, ox1, oy1, oz1, ox2, oy2, oz2 int, ok bool) {
 	b := e.data.box
-	dir := e.data.dir
-	wy1 := b.minY + y1
-	wy2 := b.minY + y2
-	var wx1, wx2, wz1, wz2 int
-	switch dir {
+	wy1 = b.minY + y1
+	wy2 = b.minY + y2
+	switch e.data.dir {
 	case fortNorth:
 		wx1, wx2 = b.minX+x1, b.minX+x2
 		wz1, wz2 = b.maxZ-z2, b.maxZ-z1
@@ -46,14 +152,23 @@ func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside S
 		wx1, wx2 = b.minX+z1, b.minX+z2
 		wz1, wz2 = b.minZ+x1, b.minZ+x2
 	}
+	ox1, oy1, oz1, ox2, oy2, oz2 = wx1, wy1, wz1, wx2, wy2, wz2
 	c := e.chunk
-	cMinX := c.ChunkX * 16
+	cMinX := c.MinX
 	cMaxX := cMinX + 15
-	cMinZ := c.ChunkZ * 16
+	if wx2 < cMinX || wx1 > cMaxX {
+		return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+	cMinZ := c.MinZ
 	cMaxZ := cMinZ + 15
+	if wz2 < cMinZ || wz1 > cMaxZ {
+		return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
 	cMinY := c.MinY
 	cMaxY := c.MinY + c.Height - 1
-	ox1, oy1, oz1, ox2, oy2, oz2 := wx1, wy1, wz1, wx2, wy2, wz2
+	if wy2 < cMinY || wy1 > cMaxY {
+		return 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
 	if wx1 < cMinX {
 		wx1 = cMinX
 	}
@@ -72,43 +187,98 @@ func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside S
 	if wz2 > cMaxZ {
 		wz2 = cMaxZ
 	}
-	if wx1 > wx2 || wy1 > wy2 || wz1 > wz2 {
+	return wx1, wy1, wz1, wx2, wy2, wz2, ox1, oy1, oz1, ox2, oy2, oz2, true
+}
+
+func (e *fortressEmitter) r1702FillBoxID(x1, y1, z1, x2, y2, z2 int, id uint16) {
+	wx1, wy1, wz1, wx2, wy2, wz2, _, _, _, _, _, _, ok := e.r1702ClipBox(x1, y1, z1, x2, y2, z2)
+	if !ok {
 		return
 	}
-	bState := shTransformState(boundary, dir)
-	same := boundary.Name == inside.Name && boundary.Properties == nil && inside.Properties == nil
+	c := e.chunk
 	w := e.world
-	if same {
-		if w == nil {
+	if w == nil {
+		if c.capture == nil && c.captureCompact == nil {
 			for y := wy1; y <= wy2; y++ {
 				for x := wx1; x <= wx2; x++ {
 					for z := wz1; z <= wz2; z++ {
-						c.SetBlock(x, y, z, bState)
+						c.setBlockIDInRange(x, y, z, id)
 					}
 				}
 			}
-		} else {
-			for y := wy1; y <= wy2; y++ {
-				for x := wx1; x <= wx2; x++ {
-					for z := wz1; z <= wz2; z++ {
-						w.SetBlock(x, y, z, bState)
-					}
+			return
+		}
+		for y := wy1; y <= wy2; y++ {
+			for x := wx1; x <= wx2; x++ {
+				for z := wz1; z <= wz2; z++ {
+					c.SetBlockID(x, y, z, id)
 				}
 			}
 		}
 		return
 	}
-	iState := shTransformState(inside, dir)
+	for y := wy1; y <= wy2; y++ {
+		for x := wx1; x <= wx2; x++ {
+			for z := wz1; z <= wz2; z++ {
+				w.SetBlockID(x, y, z, id)
+			}
+		}
+	}
+}
+
+func (e *fortressEmitter) fillBox(x1, y1, z1, x2, y2, z2 int, boundary, inside SurfaceBlock) {
+	wx1, wy1, wz1, wx2, wy2, wz2, ox1, oy1, oz1, ox2, oy2, oz2, ok := e.r1702ClipBox(x1, y1, z1, x2, y2, z2)
+	if !ok {
+		return
+	}
+	dir := e.data.dir
+	bID := internBlock(shTransformState(boundary, dir))
+	same := boundary.Name == inside.Name && boundary.Properties == nil && inside.Properties == nil
+	if same {
+		c := e.chunk
+		w := e.world
+		if w == nil {
+			if c.capture == nil && c.captureCompact == nil {
+				for y := wy1; y <= wy2; y++ {
+					for x := wx1; x <= wx2; x++ {
+						for z := wz1; z <= wz2; z++ {
+							c.setBlockIDInRange(x, y, z, bID)
+						}
+					}
+				}
+				return
+			}
+			for y := wy1; y <= wy2; y++ {
+				for x := wx1; x <= wx2; x++ {
+					for z := wz1; z <= wz2; z++ {
+						c.SetBlockID(x, y, z, bID)
+					}
+				}
+			}
+			return
+		}
+		for y := wy1; y <= wy2; y++ {
+			for x := wx1; x <= wx2; x++ {
+				for z := wz1; z <= wz2; z++ {
+					w.SetBlockID(x, y, z, bID)
+				}
+			}
+		}
+		return
+	}
+	iID := internBlock(shTransformState(inside, dir))
+	c := e.chunk
+	w := e.world
 	for y := wy1; y <= wy2; y++ {
 		yEdge := y == oy1 || y == oy2
 		for x := wx1; x <= wx2; x++ {
 			xyEdge := yEdge || x == ox1 || x == ox2
 			for z := wz1; z <= wz2; z++ {
-				state := iState
+				id := iID
 				if xyEdge || z == oz1 || z == oz2 {
-					state = bState
+					id = bID
 				}
-				nfSetBlock(c, w, x, y, z, state)
+				r1702FortSetBlockID(c, w, x, y, z, id)
 			}
 		}
 	}
@@ -126,26 +296,44 @@ func fortReplaceableForFoundation(state SurfaceBlock) bool {
 }
 
 func (e *fortressEmitter) down(lx, ly, lz int, state SurfaceBlock) {
+	r1702EnsureFortressIDs()
+	e.r1702DownID(lx, ly, lz, internBlock(state))
+}
+
+func (e *fortressEmitter) r1702DownID(lx, ly, lz int, id uint16) {
 	wx, wy, wz := e.worldPos(lx, ly, lz)
-	if !e.chunk.InRange(wx, wy, wz) {
+	c := e.chunk
+	if !c.InRange(wx, wy, wz) {
 		return
 	}
-	c := e.chunk
 	w := e.world
 	minY := c.MinY + 1
-	for wy > minY && fortReplaceableForFoundation(nfBlockAt(c, w, wx, wy, wz)) {
-		nfSetBlock(c, w, wx, wy, wz, state)
+	entries := blockInternSnap.Load().entries
+	if w == nil && c.capture == nil && c.captureCompact == nil {
+		for wy > minY && r1702FortReplaceableForFoundationID(entries, c.blocks[c.index(wx, wy, wz)]) {
+			c.setBlockIDInRange(wx, wy, wz, id)
+			wy--
+		}
+		return
+	}
+	for wy > minY && r1702FortReplaceableForFoundationID(entries, r1702FortBlockIDAt(c, w, wx, wy, wz)) {
+		r1702FortSetBlockID(c, w, wx, wy, wz, id)
 		wy--
 	}
 }
 
 func (e *fortressEmitter) chest(lx, ly, lz int) {
 	wx, wy, wz := e.worldPos(lx, ly, lz)
-	if !e.chunk.InRange(wx, wy, wz) || nfBlockAt(e.chunk, e.world, wx, wy, wz).Name == "minecraft:chest" {
+	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	state := fortChestStateInWorld(e.chunk, e.world, wx, wy, wz)
-	nfSetBlock(e.chunk, e.world, wx, wy, wz, state)
+	r1702EnsureFortressIDs()
+	entries := blockInternSnap.Load().entries
+	if entries[r1702FortBlockIDAt(e.chunk, e.world, wx, wy, wz)].block.Name == "minecraft:chest" {
+		return
+	}
+	chestID := r1702FortChestIDInWorld(e.chunk, e.world, entries, wx, wy, wz)
+	r1702FortSetBlockID(e.chunk, e.world, wx, wy, wz, chestID)
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:chest", LootTable: "minecraft:chests/nether_bridge",
 		Data: nbtCompound{"id": "minecraft:chest", "LootTable": "minecraft:chests/nether_bridge"},
@@ -157,7 +345,8 @@ func (e *fortressEmitter) spawner(lx, ly, lz int) {
 	if !e.chunk.InRange(wx, wy, wz) {
 		return
 	}
-	nfSetBlock(e.chunk, e.world, wx, wy, wz, fortSpawnerBlock)
+	r1702EnsureFortressIDs()
+	r1702FortSetBlockID(e.chunk, e.world, wx, wy, wz, r1702FortSpawnerID)
 	e.chunk.SetBlockEntity(wx, wy, wz, GeneratedBlockEntity{
 		Type: "minecraft:spawner", SpawnerEntity: "minecraft:blaze",
 		SpawnerDelay: 20, SpawnerMinDelay: 200, SpawnerMaxDelay: 800,
@@ -247,6 +436,46 @@ func fortChestState(chunk *GeneratedChunk, x, y, z int) SurfaceBlock {
 	return fortChestStateInWorld(chunk, nil, x, y, z)
 }
 
+func r1702FortChestIDInWorld(chunk *GeneratedChunk, world *featureWorld, entries []internedBlock, x, y, z int) uint16 {
+	dirs := [4]fortDir{fortNorth, fortEast, fortSouth, fortWest}
+	step := [4][3]int{{0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
+	solidDir := -1
+	for i, d := range dirs {
+		id := r1702FortBlockIDAt(chunk, world, x+step[i][0], y, z+step[i][2])
+		if entries[id].block.Name == "minecraft:chest" {
+			return r1702FortChestIDs[fortNorth]
+		}
+		if !r1702FortSolidRenderID(entries, id) {
+			continue
+		}
+		if solidDir == -1 {
+			solidDir = int(d)
+			continue
+		}
+		solidDir = -1
+		break
+	}
+	if solidDir != -1 {
+		return r1702FortChestIDs[fortDir(solidDir).opposite()&3]
+	}
+	facing := fortNorth
+	px, pz := x, z
+	if r1702FortSolidRenderID(entries, r1702FortBlockIDAt(chunk, world, px+step[facing][0], y, pz+step[facing][2])) {
+		facing = facing.opposite()
+		px += step[facing][0]
+		pz += step[facing][2]
+	}
+	if r1702FortSolidRenderID(entries, r1702FortBlockIDAt(chunk, world, px+step[facing][0], y, pz+step[facing][2])) {
+		facing = facing.clockwise()
+		px += step[facing][0]
+		pz += step[facing][2]
+	}
+	if r1702FortSolidRenderID(entries, r1702FortBlockIDAt(chunk, world, px+step[facing][0], y, pz+step[facing][2])) {
+		facing = facing.opposite()
+	}
+	return r1702FortChestIDs[facing&3]
+}
+
 func fortChestStateInWorld(chunk *GeneratedChunk, world *featureWorld, x, y, z int) SurfaceBlock {
 	// ffs.a(dvt, BlockPos, BlockState)：先按四个水平方向寻找唯一实心邻居，
 	// 否则根据默认朝向北及其后三个试探方向决定最终朝向。
@@ -298,73 +527,77 @@ func fortBoolString(b bool) string {
 
 // placeFortressPiece 在一个区块上执行指定要塞片段的 postProcess。
 func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece structurePiece) {
-	if piece.fortress == nil {
+	if chunk == nil || piece.fortress == nil {
 		return
 	}
 	data := *piece.fortress
 	e := &fortressEmitter{chunk: chunk, world: world, data: &data}
-	bricks := fortBricksState()
-	air := fortAirState
+	r1702EnsureFortressIDs()
+	dir := data.dir & 3
+	bricks := r1702FortBricksID
+	air := blockIDAir
+	fenceRot := &r1702FortFenceRotIDs[dir]
+	stairsRot := &r1702FortStairsRotIDs[dir]
 	switch data.kind {
 	case fortBridgeStraight: // fhu$c
-		e.fillBox(0, 3, 0, 4, 4, 18, bricks, bricks)
-		e.fillBox(1, 5, 0, 3, 7, 18, air, air)
-		e.fillBox(0, 5, 0, 0, 5, 18, bricks, bricks)
-		e.fillBox(4, 5, 0, 4, 5, 18, bricks, bricks)
-		e.fillBox(0, 2, 0, 4, 2, 5, bricks, bricks)
-		e.fillBox(0, 2, 13, 4, 2, 18, bricks, bricks)
-		e.fillBox(0, 0, 0, 4, 1, 3, bricks, bricks)
-		e.fillBox(0, 0, 15, 4, 1, 18, bricks, bricks)
+		e.r1702FillBoxID(0, 3, 0, 4, 4, 18, bricks)
+		e.r1702FillBoxID(1, 5, 0, 3, 7, 18, air)
+		e.r1702FillBoxID(0, 5, 0, 0, 5, 18, bricks)
+		e.r1702FillBoxID(4, 5, 0, 4, 5, 18, bricks)
+		e.r1702FillBoxID(0, 2, 0, 4, 2, 5, bricks)
+		e.r1702FillBoxID(0, 2, 13, 4, 2, 18, bricks)
+		e.r1702FillBoxID(0, 0, 0, 4, 1, 3, bricks)
+		e.r1702FillBoxID(0, 0, 15, 4, 1, 18, bricks)
 		for x := 0; x <= 4; x++ {
 			for z := 0; z <= 2; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(x, -1, 18-z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(x, -1, 18-z, bricks)
 			}
 		}
-		f9 := fortFenceState(1 | 4)
-		f10 := fortFenceState(1 | 4 | 2)
-		f11 := fortFenceState(1 | 4 | 8)
+		f9 := fenceRot[(1|4)&15]
+		f10 := fenceRot[(1|4|2)&15]
+		f11 := fenceRot[(1|4|8)&15]
 		_ = f9
-		e.fillBox(0, 1, 1, 0, 4, 1, f10, f10)
-		e.fillBox(0, 3, 4, 0, 4, 4, f10, f10)
-		e.fillBox(0, 3, 14, 0, 4, 14, f10, f10)
-		e.fillBox(0, 1, 17, 0, 4, 17, f10, f10)
-		e.fillBox(4, 1, 1, 4, 4, 1, f11, f11)
-		e.fillBox(4, 3, 4, 4, 4, 4, f11, f11)
-		e.fillBox(4, 3, 14, 4, 4, 14, f11, f11)
-		e.fillBox(4, 1, 17, 4, 4, 17, f11, f11)
+		e.r1702FillBoxID(0, 1, 1, 0, 4, 1, f10)
+		e.r1702FillBoxID(0, 3, 4, 0, 4, 4, f10)
+		e.r1702FillBoxID(0, 3, 14, 0, 4, 14, f10)
+		e.r1702FillBoxID(0, 1, 17, 0, 4, 17, f10)
+		e.r1702FillBoxID(4, 1, 1, 4, 4, 1, f11)
+		e.r1702FillBoxID(4, 3, 4, 4, 4, 4, f11)
+		e.r1702FillBoxID(4, 3, 14, 4, 4, 14, f11)
+		e.r1702FillBoxID(4, 1, 17, 4, 4, 17, f11)
 
 	case fortBridgeCrossing: // fhu$a / StartPiece
-		e.fillBox(7, 3, 0, 11, 4, 18, bricks, bricks)
-		e.fillBox(0, 3, 7, 18, 4, 11, bricks, bricks)
-		e.fillBox(8, 5, 0, 10, 7, 18, air, air)
-		e.fillBox(0, 5, 8, 18, 7, 10, air, air)
-		e.fillBox(7, 5, 0, 7, 5, 7, bricks, bricks)
-		e.fillBox(7, 5, 11, 7, 5, 18, bricks, bricks)
-		e.fillBox(11, 5, 0, 11, 5, 7, bricks, bricks)
-		e.fillBox(11, 5, 11, 11, 5, 18, bricks, bricks)
-		e.fillBox(0, 5, 7, 7, 5, 7, bricks, bricks)
-		e.fillBox(11, 5, 7, 18, 5, 7, bricks, bricks)
-		e.fillBox(0, 5, 11, 7, 5, 11, bricks, bricks)
-		e.fillBox(11, 5, 11, 18, 5, 11, bricks, bricks)
-		e.fillBox(7, 2, 0, 11, 2, 5, bricks, bricks)
-		e.fillBox(7, 2, 13, 11, 2, 18, bricks, bricks)
-		e.fillBox(7, 0, 0, 11, 1, 3, bricks, bricks)
-		e.fillBox(7, 0, 15, 11, 1, 18, bricks, bricks)
+		e.r1702FillBoxID(7, 3, 0, 11, 4, 18, bricks)
+		e.r1702FillBoxID(0, 3, 7, 18, 4, 11, bricks)
+		e.r1702FillBoxID(8, 5, 0, 10, 7, 18, air)
+		e.r1702FillBoxID(0, 5, 8, 18, 7, 10, air)
+		e.r1702FillBoxID(7, 5, 0, 7, 5, 7, bricks)
+		e.r1702FillBoxID(7, 5, 11, 7, 5, 18, bricks)
+		e.r1702FillBoxID(11, 5, 0, 11, 5, 7, bricks)
+		e.r1702FillBoxID(11, 5, 11, 11, 5, 18, bricks)
+		e.r1702FillBoxID(0, 5, 7, 7, 5, 7, bricks)
+		e.r1702FillBoxID(11, 5, 7, 18, 5, 7, bricks)
+		e.r1702FillBoxID(0, 5, 11, 7, 5, 11, bricks)
+		e.r1702FillBoxID(11, 5, 11, 18, 5, 11, bricks)
+		e.r1702FillBoxID(7, 2, 0, 11, 2, 5, bricks)
+		e.r1702FillBoxID(7, 2, 13, 11, 2, 18, bricks)
+		e.r1702FillBoxID(7, 0, 0, 11, 1, 3, bricks)
+		e.r1702FillBoxID(7, 0, 15, 11, 1, 18, bricks)
 		for x := 7; x <= 11; x++ {
 			for z := 0; z <= 2; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(x, -1, 18-z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(x, -1, 18-z, bricks)
 			}
 		}
-		e.fillBox(0, 2, 7, 5, 2, 11, bricks, bricks)
-		e.fillBox(13, 2, 7, 18, 2, 11, bricks, bricks)
-		e.fillBox(0, 0, 7, 3, 1, 11, bricks, bricks)
-		e.fillBox(15, 0, 7, 18, 1, 11, bricks, bricks)
+		e.r1702FillBoxID(0, 2, 7, 5, 2, 11, bricks)
+		e.r1702FillBoxID(13, 2, 7, 18, 2, 11, bricks)
+		e.r1702FillBoxID(0, 0, 7, 3, 1, 11, bricks)
+		e.r1702FillBoxID(15, 0, 7, 18, 1, 11, bricks)
 		for x := 0; x <= 2; x++ {
 			for z := 7; z <= 11; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(18-x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(18-x, -1, z, bricks)
 			}
 		}
 
@@ -373,412 +606,412 @@ func placeFortressPiece(chunk *GeneratedChunk, world *featureWorld, piece struct
 		for x := 0; x <= 4; x++ {
 			for y := 3; y <= 4; y++ {
 				z := r.nextIntBounded(8)
-				e.fillBox(x, y, 0, x, y, z, bricks, bricks)
+				e.r1702FillBoxID(x, y, 0, x, y, z, bricks)
 			}
 		}
 		z11 := r.nextIntBounded(8)
-		e.fillBox(0, 5, 0, 0, 5, z11, bricks, bricks)
+		e.r1702FillBoxID(0, 5, 0, 0, 5, z11, bricks)
 		z12 := r.nextIntBounded(8)
-		e.fillBox(4, 5, 0, 4, 5, z12, bricks, bricks)
+		e.r1702FillBoxID(4, 5, 0, 4, 5, z12, bricks)
 		for x := 0; x <= 4; x++ {
 			z := r.nextIntBounded(5)
-			e.fillBox(x, 2, 0, x, 2, z, bricks, bricks)
+			e.r1702FillBoxID(x, 2, 0, x, 2, z, bricks)
 		}
 		for x := 0; x <= 4; x++ {
 			for y := 0; y <= 1; y++ {
 				z := r.nextIntBounded(3)
-				e.fillBox(x, y, 0, x, y, z, bricks, bricks)
+				e.r1702FillBoxID(x, y, 0, x, y, z, bricks)
 			}
 		}
 
 	case fortRoomCrossing: // fhu$o
-		e.fillBox(0, 0, 0, 6, 1, 6, bricks, bricks)
-		e.fillBox(0, 2, 0, 6, 7, 6, air, air)
-		e.fillBox(0, 2, 0, 1, 6, 0, bricks, bricks)
-		e.fillBox(0, 2, 6, 1, 6, 6, bricks, bricks)
-		e.fillBox(5, 2, 0, 6, 6, 0, bricks, bricks)
-		e.fillBox(5, 2, 6, 6, 6, 6, bricks, bricks)
-		e.fillBox(0, 2, 0, 0, 6, 1, bricks, bricks)
-		e.fillBox(0, 2, 5, 0, 6, 6, bricks, bricks)
-		e.fillBox(6, 2, 0, 6, 6, 1, bricks, bricks)
-		e.fillBox(6, 2, 5, 6, 6, 6, bricks, bricks)
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
-		e.fillBox(2, 6, 0, 4, 6, 0, bricks, bricks)
-		e.fillBox(2, 5, 0, 4, 5, 0, f7, f7)
-		e.fillBox(2, 6, 6, 4, 6, 6, bricks, bricks)
-		e.fillBox(2, 5, 6, 4, 5, 6, f7, f7)
-		e.fillBox(0, 6, 2, 0, 6, 4, bricks, bricks)
-		e.fillBox(0, 5, 2, 0, 5, 4, f8, f8)
-		e.fillBox(6, 6, 2, 6, 6, 4, bricks, bricks)
-		e.fillBox(6, 5, 2, 6, 5, 4, f8, f8)
+		e.r1702FillBoxID(0, 0, 0, 6, 1, 6, bricks)
+		e.r1702FillBoxID(0, 2, 0, 6, 7, 6, air)
+		e.r1702FillBoxID(0, 2, 0, 1, 6, 0, bricks)
+		e.r1702FillBoxID(0, 2, 6, 1, 6, 6, bricks)
+		e.r1702FillBoxID(5, 2, 0, 6, 6, 0, bricks)
+		e.r1702FillBoxID(5, 2, 6, 6, 6, 6, bricks)
+		e.r1702FillBoxID(0, 2, 0, 0, 6, 1, bricks)
+		e.r1702FillBoxID(0, 2, 5, 0, 6, 6, bricks)
+		e.r1702FillBoxID(6, 2, 0, 6, 6, 1, bricks)
+		e.r1702FillBoxID(6, 2, 5, 6, 6, 6, bricks)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
+		e.r1702FillBoxID(2, 6, 0, 4, 6, 0, bricks)
+		e.r1702FillBoxID(2, 5, 0, 4, 5, 0, f7)
+		e.r1702FillBoxID(2, 6, 6, 4, 6, 6, bricks)
+		e.r1702FillBoxID(2, 5, 6, 4, 5, 6, f7)
+		e.r1702FillBoxID(0, 6, 2, 0, 6, 4, bricks)
+		e.r1702FillBoxID(0, 5, 2, 0, 5, 4, f8)
+		e.r1702FillBoxID(6, 6, 2, 6, 6, 4, bricks)
+		e.r1702FillBoxID(6, 5, 2, 6, 5, 4, f8)
 		for x := 0; x <= 6; x++ {
 			for z := 0; z <= 6; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortStairsRoom: // fhu$p
-		e.fillBox(0, 0, 0, 6, 1, 6, bricks, bricks)
-		e.fillBox(0, 2, 0, 6, 10, 6, air, air)
-		e.fillBox(0, 2, 0, 1, 8, 0, bricks, bricks)
-		e.fillBox(5, 2, 0, 6, 8, 0, bricks, bricks)
-		e.fillBox(0, 2, 1, 0, 8, 6, bricks, bricks)
-		e.fillBox(6, 2, 1, 6, 8, 6, bricks, bricks)
-		e.fillBox(1, 2, 6, 5, 8, 6, bricks, bricks)
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
-		e.fillBox(0, 3, 2, 0, 5, 4, f8, f8)
-		e.fillBox(6, 3, 2, 6, 5, 2, f8, f8)
-		e.fillBox(6, 3, 4, 6, 5, 4, f8, f8)
-		e.setLocal(5, 2, 5, bricks)
-		e.fillBox(4, 2, 5, 4, 3, 5, bricks, bricks)
-		e.fillBox(3, 2, 5, 3, 4, 5, bricks, bricks)
-		e.fillBox(2, 2, 5, 2, 5, 5, bricks, bricks)
-		e.fillBox(1, 2, 5, 1, 6, 5, bricks, bricks)
-		e.fillBox(1, 7, 1, 5, 7, 4, bricks, bricks)
-		e.fillBox(6, 8, 2, 6, 8, 4, air, air)
-		e.fillBox(2, 6, 0, 4, 8, 0, bricks, bricks)
-		e.fillBox(2, 5, 0, 4, 5, 0, f7, f7)
+		e.r1702FillBoxID(0, 0, 0, 6, 1, 6, bricks)
+		e.r1702FillBoxID(0, 2, 0, 6, 10, 6, air)
+		e.r1702FillBoxID(0, 2, 0, 1, 8, 0, bricks)
+		e.r1702FillBoxID(5, 2, 0, 6, 8, 0, bricks)
+		e.r1702FillBoxID(0, 2, 1, 0, 8, 6, bricks)
+		e.r1702FillBoxID(6, 2, 1, 6, 8, 6, bricks)
+		e.r1702FillBoxID(1, 2, 6, 5, 8, 6, bricks)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
+		e.r1702FillBoxID(0, 3, 2, 0, 5, 4, f8)
+		e.r1702FillBoxID(6, 3, 2, 6, 5, 2, f8)
+		e.r1702FillBoxID(6, 3, 4, 6, 5, 4, f8)
+		e.r1702SetLocalID(5, 2, 5, bricks)
+		e.r1702FillBoxID(4, 2, 5, 4, 3, 5, bricks)
+		e.r1702FillBoxID(3, 2, 5, 3, 4, 5, bricks)
+		e.r1702FillBoxID(2, 2, 5, 2, 5, 5, bricks)
+		e.r1702FillBoxID(1, 2, 5, 1, 6, 5, bricks)
+		e.r1702FillBoxID(1, 7, 1, 5, 7, 4, bricks)
+		e.r1702FillBoxID(6, 8, 2, 6, 8, 4, air)
+		e.r1702FillBoxID(2, 6, 0, 4, 8, 0, bricks)
+		e.r1702FillBoxID(2, 5, 0, 4, 5, 0, f7)
 		for x := 0; x <= 6; x++ {
 			for z := 0; z <= 6; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortMonsterThrone: // fhu$l
-		e.fillBox(0, 2, 0, 6, 7, 7, air, air)
-		e.fillBox(1, 0, 0, 5, 1, 7, bricks, bricks)
-		e.fillBox(1, 2, 1, 5, 2, 7, bricks, bricks)
-		e.fillBox(1, 3, 2, 5, 3, 7, bricks, bricks)
-		e.fillBox(1, 4, 3, 5, 4, 7, bricks, bricks)
-		e.fillBox(1, 2, 0, 1, 4, 2, bricks, bricks)
-		e.fillBox(5, 2, 0, 5, 4, 2, bricks, bricks)
-		e.fillBox(1, 5, 2, 1, 5, 3, bricks, bricks)
-		e.fillBox(5, 5, 2, 5, 5, 3, bricks, bricks)
-		e.fillBox(0, 5, 3, 0, 5, 8, bricks, bricks)
-		e.fillBox(6, 5, 3, 6, 5, 8, bricks, bricks)
-		e.fillBox(1, 5, 8, 5, 5, 8, bricks, bricks)
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
-		e.setLocal(1, 6, 3, fortFenceState(8))
-		e.setLocal(5, 6, 3, fortFenceState(2))
-		e.setLocal(0, 6, 3, fortFenceState(2|1))
-		e.setLocal(6, 6, 3, fortFenceState(8|1))
-		e.fillBox(0, 6, 4, 0, 6, 7, f8, f8)
-		e.fillBox(6, 6, 4, 6, 6, 7, f8, f8)
-		e.setLocal(0, 6, 8, fortFenceState(2|4))
-		e.setLocal(6, 6, 8, fortFenceState(8|4))
-		e.fillBox(1, 6, 8, 5, 6, 8, f7, f7)
-		e.setLocal(1, 7, 8, fortFenceState(2))
-		e.fillBox(2, 7, 8, 4, 7, 8, f7, f7)
-		e.setLocal(5, 7, 8, fortFenceState(8))
-		e.setLocal(2, 8, 8, fortFenceState(2))
-		e.setLocal(3, 8, 8, f7)
-		e.setLocal(4, 8, 8, fortFenceState(8))
+		e.r1702FillBoxID(0, 2, 0, 6, 7, 7, air)
+		e.r1702FillBoxID(1, 0, 0, 5, 1, 7, bricks)
+		e.r1702FillBoxID(1, 2, 1, 5, 2, 7, bricks)
+		e.r1702FillBoxID(1, 3, 2, 5, 3, 7, bricks)
+		e.r1702FillBoxID(1, 4, 3, 5, 4, 7, bricks)
+		e.r1702FillBoxID(1, 2, 0, 1, 4, 2, bricks)
+		e.r1702FillBoxID(5, 2, 0, 5, 4, 2, bricks)
+		e.r1702FillBoxID(1, 5, 2, 1, 5, 3, bricks)
+		e.r1702FillBoxID(5, 5, 2, 5, 5, 3, bricks)
+		e.r1702FillBoxID(0, 5, 3, 0, 5, 8, bricks)
+		e.r1702FillBoxID(6, 5, 3, 6, 5, 8, bricks)
+		e.r1702FillBoxID(1, 5, 8, 5, 5, 8, bricks)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
+		e.r1702SetLocalID(1, 6, 3, fenceRot[(8)&15])
+		e.r1702SetLocalID(5, 6, 3, fenceRot[(2)&15])
+		e.r1702SetLocalID(0, 6, 3, fenceRot[(2|1)&15])
+		e.r1702SetLocalID(6, 6, 3, fenceRot[(8|1)&15])
+		e.r1702FillBoxID(0, 6, 4, 0, 6, 7, f8)
+		e.r1702FillBoxID(6, 6, 4, 6, 6, 7, f8)
+		e.r1702SetLocalID(0, 6, 8, fenceRot[(2|4)&15])
+		e.r1702SetLocalID(6, 6, 8, fenceRot[(8|4)&15])
+		e.r1702FillBoxID(1, 6, 8, 5, 6, 8, f7)
+		e.r1702SetLocalID(1, 7, 8, fenceRot[(2)&15])
+		e.r1702FillBoxID(2, 7, 8, 4, 7, 8, f7)
+		e.r1702SetLocalID(5, 7, 8, fenceRot[(8)&15])
+		e.r1702SetLocalID(2, 8, 8, fenceRot[(2)&15])
+		e.r1702SetLocalID(3, 8, 8, f7)
+		e.r1702SetLocalID(4, 8, 8, fenceRot[(8)&15])
 		e.spawner(3, 5, 5)
 		for x := 0; x <= 6; x++ {
 			for z := 0; z <= 6; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleEntrance: // fhu$f
-		e.fillBox(0, 3, 0, 12, 4, 12, bricks, bricks)
-		e.fillBox(0, 5, 0, 12, 13, 12, air, air)
-		e.fillBox(0, 5, 0, 1, 12, 12, bricks, bricks)
-		e.fillBox(11, 5, 0, 12, 12, 12, bricks, bricks)
-		e.fillBox(2, 5, 11, 4, 12, 12, bricks, bricks)
-		e.fillBox(8, 5, 11, 10, 12, 12, bricks, bricks)
-		e.fillBox(5, 9, 11, 7, 12, 12, bricks, bricks)
-		e.fillBox(2, 5, 0, 4, 12, 1, bricks, bricks)
-		e.fillBox(8, 5, 0, 10, 12, 1, bricks, bricks)
-		e.fillBox(5, 9, 0, 7, 12, 1, bricks, bricks)
-		e.fillBox(2, 11, 2, 10, 12, 10, bricks, bricks)
-		emptyFence := fortFenceState(0)
-		e.fillBox(5, 8, 0, 7, 8, 0, emptyFence, emptyFence)
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
+		e.r1702FillBoxID(0, 3, 0, 12, 4, 12, bricks)
+		e.r1702FillBoxID(0, 5, 0, 12, 13, 12, air)
+		e.r1702FillBoxID(0, 5, 0, 1, 12, 12, bricks)
+		e.r1702FillBoxID(11, 5, 0, 12, 12, 12, bricks)
+		e.r1702FillBoxID(2, 5, 11, 4, 12, 12, bricks)
+		e.r1702FillBoxID(8, 5, 11, 10, 12, 12, bricks)
+		e.r1702FillBoxID(5, 9, 11, 7, 12, 12, bricks)
+		e.r1702FillBoxID(2, 5, 0, 4, 12, 1, bricks)
+		e.r1702FillBoxID(8, 5, 0, 10, 12, 1, bricks)
+		e.r1702FillBoxID(5, 9, 0, 7, 12, 1, bricks)
+		e.r1702FillBoxID(2, 11, 2, 10, 12, 10, bricks)
+		emptyFence := fenceRot[(0)&15]
+		e.r1702FillBoxID(5, 8, 0, 7, 8, 0, emptyFence)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
 		for i := 1; i <= 11; i += 2 {
-			e.fillBox(i, 10, 0, i, 11, 0, f7, f7)
-			e.fillBox(i, 10, 12, i, 11, 12, f7, f7)
-			e.fillBox(0, 10, i, 0, 11, i, f8, f8)
-			e.fillBox(12, 10, i, 12, 11, i, f8, f8)
-			e.setLocal(i, 13, 0, bricks)
-			e.setLocal(i, 13, 12, bricks)
-			e.setLocal(0, 13, i, bricks)
-			e.setLocal(12, 13, i, bricks)
+			e.r1702FillBoxID(i, 10, 0, i, 11, 0, f7)
+			e.r1702FillBoxID(i, 10, 12, i, 11, 12, f7)
+			e.r1702FillBoxID(0, 10, i, 0, 11, i, f8)
+			e.r1702FillBoxID(12, 10, i, 12, 11, i, f8)
+			e.r1702SetLocalID(i, 13, 0, bricks)
+			e.r1702SetLocalID(i, 13, 12, bricks)
+			e.r1702SetLocalID(0, 13, i, bricks)
+			e.r1702SetLocalID(12, 13, i, bricks)
 			if i == 11 {
 				continue
 			}
-			e.setLocal(i+1, 13, 0, f7)
-			e.setLocal(i+1, 13, 12, f7)
-			e.setLocal(0, 13, i+1, f8)
-			e.setLocal(12, 13, i+1, f8)
+			e.r1702SetLocalID(i+1, 13, 0, f7)
+			e.r1702SetLocalID(i+1, 13, 12, f7)
+			e.r1702SetLocalID(0, 13, i+1, f8)
+			e.r1702SetLocalID(12, 13, i+1, f8)
 		}
-		e.setLocal(0, 13, 0, fortFenceState(1|2))
-		e.setLocal(0, 13, 12, fortFenceState(4|2))
-		e.setLocal(12, 13, 12, fortFenceState(4|8))
-		e.setLocal(12, 13, 0, fortFenceState(1|8))
+		e.r1702SetLocalID(0, 13, 0, fenceRot[(1|2)&15])
+		e.r1702SetLocalID(0, 13, 12, fenceRot[(4|2)&15])
+		e.r1702SetLocalID(12, 13, 12, fenceRot[(4|8)&15])
+		e.r1702SetLocalID(12, 13, 0, fenceRot[(1|8)&15])
 		for i := 3; i <= 9; i += 2 {
-			fw := fortFenceState(1 | 4 | 8)
-			fe := fortFenceState(1 | 4 | 2)
-			e.fillBox(1, 7, i, 1, 8, i, fw, fw)
-			e.fillBox(11, 7, i, 11, 8, i, fe, fe)
+			fw := fenceRot[(1|4|8)&15]
+			fe := fenceRot[(1|4|2)&15]
+			e.r1702FillBoxID(1, 7, i, 1, 8, i, fw)
+			e.r1702FillBoxID(11, 7, i, 11, 8, i, fe)
 		}
-		e.fillBox(4, 2, 0, 8, 2, 12, bricks, bricks)
-		e.fillBox(0, 2, 4, 12, 2, 8, bricks, bricks)
-		e.fillBox(4, 0, 0, 8, 1, 3, bricks, bricks)
-		e.fillBox(4, 0, 9, 8, 1, 12, bricks, bricks)
-		e.fillBox(0, 0, 4, 3, 1, 8, bricks, bricks)
-		e.fillBox(9, 0, 4, 12, 1, 8, bricks, bricks)
+		e.r1702FillBoxID(4, 2, 0, 8, 2, 12, bricks)
+		e.r1702FillBoxID(0, 2, 4, 12, 2, 8, bricks)
+		e.r1702FillBoxID(4, 0, 0, 8, 1, 3, bricks)
+		e.r1702FillBoxID(4, 0, 9, 8, 1, 12, bricks)
+		e.r1702FillBoxID(0, 0, 4, 3, 1, 8, bricks)
+		e.r1702FillBoxID(9, 0, 4, 12, 1, 8, bricks)
 		for x := 4; x <= 8; x++ {
 			for z := 0; z <= 2; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(x, -1, 12-z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(x, -1, 12-z, bricks)
 			}
 		}
 		for x := 0; x <= 2; x++ {
 			for z := 4; z <= 8; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(12-x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(12-x, -1, z, bricks)
 			}
 		}
-		e.fillBox(5, 5, 5, 7, 5, 7, bricks, bricks)
-		e.fillBox(6, 1, 6, 6, 4, 6, air, air)
-		e.setLocal(6, 0, 6, bricks)
-		e.setLocal(6, 5, 6, fortLavaState())
+		e.r1702FillBoxID(5, 5, 5, 7, 5, 7, bricks)
+		e.r1702FillBoxID(6, 1, 6, 6, 4, 6, air)
+		e.r1702SetLocalID(6, 0, 6, bricks)
+		e.r1702SetLocalID(6, 5, 6, blockIDLava)
 
 	case fortCastleSmallCorridor: // fhu$i
-		e.fillBox(0, 0, 0, 4, 1, 4, bricks, bricks)
-		e.fillBox(0, 2, 0, 4, 5, 4, air, air)
-		f7 := fortFenceState(1 | 4)
-		e.fillBox(0, 2, 0, 0, 5, 4, bricks, bricks)
-		e.fillBox(4, 2, 0, 4, 5, 4, bricks, bricks)
-		e.fillBox(0, 3, 1, 0, 4, 1, f7, f7)
-		e.fillBox(0, 3, 3, 0, 4, 3, f7, f7)
-		e.fillBox(4, 3, 1, 4, 4, 1, f7, f7)
-		e.fillBox(4, 3, 3, 4, 4, 3, f7, f7)
-		e.fillBox(0, 6, 0, 4, 6, 4, bricks, bricks)
+		e.r1702FillBoxID(0, 0, 0, 4, 1, 4, bricks)
+		e.r1702FillBoxID(0, 2, 0, 4, 5, 4, air)
+		f7 := fenceRot[(1|4)&15]
+		e.r1702FillBoxID(0, 2, 0, 0, 5, 4, bricks)
+		e.r1702FillBoxID(4, 2, 0, 4, 5, 4, bricks)
+		e.r1702FillBoxID(0, 3, 1, 0, 4, 1, f7)
+		e.r1702FillBoxID(0, 3, 3, 0, 4, 3, f7)
+		e.r1702FillBoxID(4, 3, 1, 4, 4, 1, f7)
+		e.r1702FillBoxID(4, 3, 3, 4, 4, 3, f7)
+		e.r1702FillBoxID(0, 6, 0, 4, 6, 4, bricks)
 		for x := 0; x <= 4; x++ {
 			for z := 0; z <= 4; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleSmallCorridorRightTurn: // fhu$j
-		e.fillBox(0, 0, 0, 4, 1, 4, bricks, bricks)
-		e.fillBox(0, 2, 0, 4, 5, 4, air, air)
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
-		e.fillBox(0, 2, 0, 0, 5, 4, bricks, bricks)
-		e.fillBox(0, 3, 1, 0, 4, 1, f8, f8)
-		e.fillBox(0, 3, 3, 0, 4, 3, f8, f8)
-		e.fillBox(4, 2, 0, 4, 5, 0, bricks, bricks)
-		e.fillBox(1, 2, 4, 4, 5, 4, bricks, bricks)
-		e.fillBox(1, 3, 4, 1, 4, 4, f7, f7)
-		e.fillBox(3, 3, 4, 3, 4, 4, f7, f7)
+		e.r1702FillBoxID(0, 0, 0, 4, 1, 4, bricks)
+		e.r1702FillBoxID(0, 2, 0, 4, 5, 4, air)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
+		e.r1702FillBoxID(0, 2, 0, 0, 5, 4, bricks)
+		e.r1702FillBoxID(0, 3, 1, 0, 4, 1, f8)
+		e.r1702FillBoxID(0, 3, 3, 0, 4, 3, f8)
+		e.r1702FillBoxID(4, 2, 0, 4, 5, 0, bricks)
+		e.r1702FillBoxID(1, 2, 4, 4, 5, 4, bricks)
+		e.r1702FillBoxID(1, 3, 4, 1, 4, 4, f7)
+		e.r1702FillBoxID(3, 3, 4, 3, 4, 4, f7)
 		if data.hasChest {
 			e.chest(1, 2, 3)
 		}
-		e.fillBox(0, 6, 0, 4, 6, 4, bricks, bricks)
+		e.r1702FillBoxID(0, 6, 0, 4, 6, 4, bricks)
 		for x := 0; x <= 4; x++ {
 			for z := 0; z <= 4; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleSmallCorridorLeftTurn: // fhu$h
-		e.fillBox(0, 0, 0, 4, 1, 4, bricks, bricks)
-		e.fillBox(0, 2, 0, 4, 5, 4, air, air)
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
-		e.fillBox(4, 2, 0, 4, 5, 4, bricks, bricks)
-		e.fillBox(4, 3, 1, 4, 4, 1, f8, f8)
-		e.fillBox(4, 3, 3, 4, 4, 3, f8, f8)
-		e.fillBox(0, 2, 0, 0, 5, 0, bricks, bricks)
-		e.fillBox(0, 2, 4, 3, 5, 4, bricks, bricks)
-		e.fillBox(1, 3, 4, 1, 4, 4, f7, f7)
-		e.fillBox(3, 3, 4, 3, 4, 4, f7, f7)
+		e.r1702FillBoxID(0, 0, 0, 4, 1, 4, bricks)
+		e.r1702FillBoxID(0, 2, 0, 4, 5, 4, air)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
+		e.r1702FillBoxID(4, 2, 0, 4, 5, 4, bricks)
+		e.r1702FillBoxID(4, 3, 1, 4, 4, 1, f8)
+		e.r1702FillBoxID(4, 3, 3, 4, 4, 3, f8)
+		e.r1702FillBoxID(0, 2, 0, 0, 5, 0, bricks)
+		e.r1702FillBoxID(0, 2, 4, 3, 5, 4, bricks)
+		e.r1702FillBoxID(1, 3, 4, 1, 4, 4, f7)
+		e.r1702FillBoxID(3, 3, 4, 3, 4, 4, f7)
 		if data.hasChest {
 			e.chest(3, 2, 3)
 		}
-		e.fillBox(0, 6, 0, 4, 6, 4, bricks, bricks)
+		e.r1702FillBoxID(0, 6, 0, 4, 6, 4, bricks)
 		for x := 0; x <= 4; x++ {
 			for z := 0; z <= 4; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleCorridorStairs: // fhu$d
-		stairs := fortStairsState(fortSouth)
-		f8 := fortFenceState(1 | 4)
+		stairs := stairsRot[fortSouth]
+		f8 := fenceRot[(1|4)&15]
 		for y := 0; y <= 9; y++ {
 			y10 := max(1, 7-y)
 			y11 := min(max(y10+5, 14-y), 13)
 			z := y
-			e.fillBox(0, 0, z, 4, y10, z, bricks, bricks)
-			e.fillBox(1, y10+1, z, 3, y11-1, z, air, air)
+			e.r1702FillBoxID(0, 0, z, 4, y10, z, bricks)
+			e.r1702FillBoxID(1, y10+1, z, 3, y11-1, z, air)
 			if y <= 6 {
-				e.setLocal(1, y10+1, z, stairs)
-				e.setLocal(2, y10+1, z, stairs)
-				e.setLocal(3, y10+1, z, stairs)
+				e.r1702SetLocalID(1, y10+1, z, stairs)
+				e.r1702SetLocalID(2, y10+1, z, stairs)
+				e.r1702SetLocalID(3, y10+1, z, stairs)
 			}
-			e.fillBox(0, y11, z, 4, y11, z, bricks, bricks)
-			e.fillBox(0, y10+1, z, 0, y11-1, z, bricks, bricks)
-			e.fillBox(4, y10+1, z, 4, y11-1, z, bricks, bricks)
+			e.r1702FillBoxID(0, y11, z, 4, y11, z, bricks)
+			e.r1702FillBoxID(0, y10+1, z, 0, y11-1, z, bricks)
+			e.r1702FillBoxID(4, y10+1, z, 4, y11-1, z, bricks)
 			if y&1 == 0 {
-				e.fillBox(0, y10+2, z, 0, y10+3, z, f8, f8)
-				e.fillBox(4, y10+2, z, 4, y10+3, z, f8, f8)
+				e.r1702FillBoxID(0, y10+2, z, 0, y10+3, z, f8)
+				e.r1702FillBoxID(4, y10+2, z, 4, y10+3, z, f8)
 			}
 			for x := 0; x <= 4; x++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleCorridorTBalcony: // fhu$e
-		f7 := fortFenceState(1 | 4)
-		f8 := fortFenceState(8 | 2)
-		e.fillBox(0, 0, 0, 8, 1, 8, bricks, bricks)
-		e.fillBox(0, 2, 0, 8, 5, 8, air, air)
-		e.fillBox(0, 6, 0, 8, 6, 5, bricks, bricks)
-		e.fillBox(0, 2, 0, 2, 5, 0, bricks, bricks)
-		e.fillBox(6, 2, 0, 8, 5, 0, bricks, bricks)
-		e.fillBox(1, 3, 0, 1, 4, 0, f8, f8)
-		e.fillBox(7, 3, 0, 7, 4, 0, f8, f8)
-		e.fillBox(0, 2, 4, 8, 2, 8, bricks, bricks)
-		e.fillBox(1, 1, 4, 2, 2, 4, air, air)
-		e.fillBox(6, 1, 4, 7, 2, 4, air, air)
-		e.fillBox(1, 3, 8, 7, 3, 8, f8, f8)
-		e.setLocal(0, 3, 8, fortFenceState(2|4))
-		e.setLocal(8, 3, 8, fortFenceState(8|4))
-		e.fillBox(0, 3, 6, 0, 3, 7, f7, f7)
-		e.fillBox(8, 3, 6, 8, 3, 7, f7, f7)
-		e.fillBox(0, 3, 4, 0, 5, 5, bricks, bricks)
-		e.fillBox(8, 3, 4, 8, 5, 5, bricks, bricks)
-		e.fillBox(1, 3, 5, 2, 5, 5, bricks, bricks)
-		e.fillBox(6, 3, 5, 7, 5, 5, bricks, bricks)
-		e.fillBox(1, 4, 5, 1, 5, 5, f8, f8)
-		e.fillBox(7, 4, 5, 7, 5, 5, f8, f8)
+		f7 := fenceRot[(1|4)&15]
+		f8 := fenceRot[(8|2)&15]
+		e.r1702FillBoxID(0, 0, 0, 8, 1, 8, bricks)
+		e.r1702FillBoxID(0, 2, 0, 8, 5, 8, air)
+		e.r1702FillBoxID(0, 6, 0, 8, 6, 5, bricks)
+		e.r1702FillBoxID(0, 2, 0, 2, 5, 0, bricks)
+		e.r1702FillBoxID(6, 2, 0, 8, 5, 0, bricks)
+		e.r1702FillBoxID(1, 3, 0, 1, 4, 0, f8)
+		e.r1702FillBoxID(7, 3, 0, 7, 4, 0, f8)
+		e.r1702FillBoxID(0, 2, 4, 8, 2, 8, bricks)
+		e.r1702FillBoxID(1, 1, 4, 2, 2, 4, air)
+		e.r1702FillBoxID(6, 1, 4, 7, 2, 4, air)
+		e.r1702FillBoxID(1, 3, 8, 7, 3, 8, f8)
+		e.r1702SetLocalID(0, 3, 8, fenceRot[(2|4)&15])
+		e.r1702SetLocalID(8, 3, 8, fenceRot[(8|4)&15])
+		e.r1702FillBoxID(0, 3, 6, 0, 3, 7, f7)
+		e.r1702FillBoxID(8, 3, 6, 8, 3, 7, f7)
+		e.r1702FillBoxID(0, 3, 4, 0, 5, 5, bricks)
+		e.r1702FillBoxID(8, 3, 4, 8, 5, 5, bricks)
+		e.r1702FillBoxID(1, 3, 5, 2, 5, 5, bricks)
+		e.r1702FillBoxID(6, 3, 5, 7, 5, 5, bricks)
+		e.r1702FillBoxID(1, 4, 5, 1, 5, 5, f8)
+		e.r1702FillBoxID(7, 4, 5, 7, 5, 5, f8)
 		for z := 0; z <= 5; z++ {
 			for x := 0; x <= 8; x++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleSmallCorridorCrossing: // fhu$g
-		e.fillBox(0, 0, 0, 4, 1, 4, bricks, bricks)
-		e.fillBox(0, 2, 0, 4, 5, 4, air, air)
-		e.fillBox(0, 2, 0, 0, 5, 0, bricks, bricks)
-		e.fillBox(4, 2, 0, 4, 5, 0, bricks, bricks)
-		e.fillBox(0, 2, 4, 0, 5, 4, bricks, bricks)
-		e.fillBox(4, 2, 4, 4, 5, 4, bricks, bricks)
-		e.fillBox(0, 6, 0, 4, 6, 4, bricks, bricks)
+		e.r1702FillBoxID(0, 0, 0, 4, 1, 4, bricks)
+		e.r1702FillBoxID(0, 2, 0, 4, 5, 4, air)
+		e.r1702FillBoxID(0, 2, 0, 0, 5, 0, bricks)
+		e.r1702FillBoxID(4, 2, 0, 4, 5, 0, bricks)
+		e.r1702FillBoxID(0, 2, 4, 0, 5, 4, bricks)
+		e.r1702FillBoxID(4, 2, 4, 4, 5, 4, bricks)
+		e.r1702FillBoxID(0, 6, 0, 4, 6, 4, bricks)
 		for x := 0; x <= 4; x++ {
 			for z := 0; z <= 4; z++ {
-				e.down(x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
 			}
 		}
 
 	case fortCastleStalkRoom: // fhu$k
-		f7 := fortFenceState(8 | 2)
-		f8 := fortFenceState(1 | 4)
-		f9 := fortFenceState(1 | 4 | 8)
-		f10 := fortFenceState(1 | 4 | 2)
-		e.fillBox(0, 3, 0, 12, 4, 12, bricks, bricks)
-		e.fillBox(0, 5, 0, 12, 13, 12, air, air)
-		e.fillBox(0, 5, 0, 1, 12, 12, bricks, bricks)
-		e.fillBox(11, 5, 0, 12, 12, 12, bricks, bricks)
-		e.fillBox(2, 5, 11, 4, 12, 12, bricks, bricks)
-		e.fillBox(8, 5, 11, 10, 12, 12, bricks, bricks)
-		e.fillBox(5, 9, 11, 7, 12, 12, bricks, bricks)
-		e.fillBox(2, 5, 0, 4, 12, 1, bricks, bricks)
-		e.fillBox(8, 5, 0, 10, 12, 1, bricks, bricks)
-		e.fillBox(5, 9, 0, 7, 12, 1, bricks, bricks)
-		e.fillBox(2, 11, 2, 10, 12, 10, bricks, bricks)
+		f7 := fenceRot[(8|2)&15]
+		f8 := fenceRot[(1|4)&15]
+		f9 := fenceRot[(1|4|8)&15]
+		f10 := fenceRot[(1|4|2)&15]
+		e.r1702FillBoxID(0, 3, 0, 12, 4, 12, bricks)
+		e.r1702FillBoxID(0, 5, 0, 12, 13, 12, air)
+		e.r1702FillBoxID(0, 5, 0, 1, 12, 12, bricks)
+		e.r1702FillBoxID(11, 5, 0, 12, 12, 12, bricks)
+		e.r1702FillBoxID(2, 5, 11, 4, 12, 12, bricks)
+		e.r1702FillBoxID(8, 5, 11, 10, 12, 12, bricks)
+		e.r1702FillBoxID(5, 9, 11, 7, 12, 12, bricks)
+		e.r1702FillBoxID(2, 5, 0, 4, 12, 1, bricks)
+		e.r1702FillBoxID(8, 5, 0, 10, 12, 1, bricks)
+		e.r1702FillBoxID(5, 9, 0, 7, 12, 1, bricks)
+		e.r1702FillBoxID(2, 11, 2, 10, 12, 10, bricks)
 		for i := 1; i <= 11; i += 2 {
-			e.fillBox(i, 10, 0, i, 11, 0, f7, f7)
-			e.fillBox(i, 10, 12, i, 11, 12, f7, f7)
-			e.fillBox(0, 10, i, 0, 11, i, f8, f8)
-			e.fillBox(12, 10, i, 12, 11, i, f8, f8)
-			e.setLocal(i, 13, 0, bricks)
-			e.setLocal(i, 13, 12, bricks)
-			e.setLocal(0, 13, i, bricks)
-			e.setLocal(12, 13, i, bricks)
+			e.r1702FillBoxID(i, 10, 0, i, 11, 0, f7)
+			e.r1702FillBoxID(i, 10, 12, i, 11, 12, f7)
+			e.r1702FillBoxID(0, 10, i, 0, 11, i, f8)
+			e.r1702FillBoxID(12, 10, i, 12, 11, i, f8)
+			e.r1702SetLocalID(i, 13, 0, bricks)
+			e.r1702SetLocalID(i, 13, 12, bricks)
+			e.r1702SetLocalID(0, 13, i, bricks)
+			e.r1702SetLocalID(12, 13, i, bricks)
 			if i == 11 {
 				continue
 			}
-			e.setLocal(i+1, 13, 0, f7)
-			e.setLocal(i+1, 13, 12, f7)
-			e.setLocal(0, 13, i+1, f8)
-			e.setLocal(12, 13, i+1, f8)
+			e.r1702SetLocalID(i+1, 13, 0, f7)
+			e.r1702SetLocalID(i+1, 13, 12, f7)
+			e.r1702SetLocalID(0, 13, i+1, f8)
+			e.r1702SetLocalID(12, 13, i+1, f8)
 		}
-		e.setLocal(0, 13, 0, fortFenceState(1|2))
-		e.setLocal(0, 13, 12, fortFenceState(4|2))
-		e.setLocal(12, 13, 12, fortFenceState(4|8))
-		e.setLocal(12, 13, 0, fortFenceState(1|8))
+		e.r1702SetLocalID(0, 13, 0, fenceRot[(1|2)&15])
+		e.r1702SetLocalID(0, 13, 12, fenceRot[(4|2)&15])
+		e.r1702SetLocalID(12, 13, 12, fenceRot[(4|8)&15])
+		e.r1702SetLocalID(12, 13, 0, fenceRot[(1|8)&15])
 		for i := 3; i <= 9; i += 2 {
-			e.fillBox(1, 7, i, 1, 8, i, f9, f9)
-			e.fillBox(11, 7, i, 11, 8, i, f10, f10)
+			e.r1702FillBoxID(1, 7, i, 1, 8, i, f9)
+			e.r1702FillBoxID(11, 7, i, 11, 8, i, f10)
 		}
-		stairsN := fortStairsState(fortNorth)
+		stairsN := stairsRot[fortNorth]
 		for i := 0; i <= 6; i++ {
 			j := i + 4
 			for x := 5; x <= 7; x++ {
-				e.setLocal(x, 5+i, j, stairsN)
+				e.r1702SetLocalID(x, 5+i, j, stairsN)
 			}
 			if j >= 5 && j <= 8 {
-				e.fillBox(5, 5, j, 7, i+4, j, bricks, bricks)
+				e.r1702FillBoxID(5, 5, j, 7, i+4, j, bricks)
 			} else if j >= 9 && j <= 10 {
-				e.fillBox(5, 8, j, 7, i+4, j, bricks, bricks)
+				e.r1702FillBoxID(5, 8, j, 7, i+4, j, bricks)
 			}
 			if i < 1 {
 				continue
 			}
-			e.fillBox(5, 6+i, j, 7, 9+i, j, air, air)
+			e.r1702FillBoxID(5, 6+i, j, 7, 9+i, j, air)
 		}
 		for x := 5; x <= 7; x++ {
-			e.setLocal(x, 12, 11, stairsN)
+			e.r1702SetLocalID(x, 12, 11, stairsN)
 		}
-		e.fillBox(5, 6, 7, 5, 7, 7, f10, f10)
-		e.fillBox(7, 6, 7, 7, 7, 7, f9, f9)
-		e.fillBox(5, 13, 12, 7, 13, 12, air, air)
-		e.fillBox(2, 5, 2, 3, 5, 3, bricks, bricks)
-		e.fillBox(2, 5, 9, 3, 5, 10, bricks, bricks)
-		e.fillBox(2, 5, 4, 2, 5, 8, bricks, bricks)
-		e.fillBox(9, 5, 2, 10, 5, 3, bricks, bricks)
-		e.fillBox(9, 5, 9, 10, 5, 10, bricks, bricks)
-		e.fillBox(10, 5, 4, 10, 5, 8, bricks, bricks)
-		stairsE := fortStairsState(fortEast)
-		stairsW := fortStairsState(fortWest)
+		e.r1702FillBoxID(5, 6, 7, 5, 7, 7, f10)
+		e.r1702FillBoxID(7, 6, 7, 7, 7, 7, f9)
+		e.r1702FillBoxID(5, 13, 12, 7, 13, 12, air)
+		e.r1702FillBoxID(2, 5, 2, 3, 5, 3, bricks)
+		e.r1702FillBoxID(2, 5, 9, 3, 5, 10, bricks)
+		e.r1702FillBoxID(2, 5, 4, 2, 5, 8, bricks)
+		e.r1702FillBoxID(9, 5, 2, 10, 5, 3, bricks)
+		e.r1702FillBoxID(9, 5, 9, 10, 5, 10, bricks)
+		e.r1702FillBoxID(10, 5, 4, 10, 5, 8, bricks)
+		stairsE := stairsRot[fortEast]
+		stairsW := stairsRot[fortWest]
 		for _, pos := range [4][2]int{{4, 2}, {4, 3}, {4, 9}, {4, 10}} {
-			e.setLocal(pos[0], 5, pos[1], stairsW)
+			e.r1702SetLocalID(pos[0], 5, pos[1], stairsW)
 		}
 		for _, pos := range [4][2]int{{8, 2}, {8, 3}, {8, 9}, {8, 10}} {
-			e.setLocal(pos[0], 5, pos[1], stairsE)
+			e.r1702SetLocalID(pos[0], 5, pos[1], stairsE)
 		}
-		soul := fortSoulSandState()
-		wart := fortNetherWartState()
-		e.fillBox(3, 4, 4, 4, 4, 8, soul, soul)
-		e.fillBox(8, 4, 4, 9, 4, 8, soul, soul)
-		e.fillBox(3, 5, 4, 4, 5, 8, wart, wart)
-		e.fillBox(8, 5, 4, 9, 5, 8, wart, wart)
-		e.fillBox(4, 2, 0, 8, 2, 12, bricks, bricks)
-		e.fillBox(0, 2, 4, 12, 2, 8, bricks, bricks)
-		e.fillBox(4, 0, 0, 8, 1, 3, bricks, bricks)
-		e.fillBox(4, 0, 9, 8, 1, 12, bricks, bricks)
-		e.fillBox(0, 0, 4, 3, 1, 8, bricks, bricks)
-		e.fillBox(9, 0, 4, 12, 1, 8, bricks, bricks)
+		soul := r1702FortSoulSandID
+		wart := r1702FortNetherWartID
+		e.r1702FillBoxID(3, 4, 4, 4, 4, 8, soul)
+		e.r1702FillBoxID(8, 4, 4, 9, 4, 8, soul)
+		e.r1702FillBoxID(3, 5, 4, 4, 5, 8, wart)
+		e.r1702FillBoxID(8, 5, 4, 9, 5, 8, wart)
+		e.r1702FillBoxID(4, 2, 0, 8, 2, 12, bricks)
+		e.r1702FillBoxID(0, 2, 4, 12, 2, 8, bricks)
+		e.r1702FillBoxID(4, 0, 0, 8, 1, 3, bricks)
+		e.r1702FillBoxID(4, 0, 9, 8, 1, 12, bricks)
+		e.r1702FillBoxID(0, 0, 4, 3, 1, 8, bricks)
+		e.r1702FillBoxID(9, 0, 4, 12, 1, 8, bricks)
 		for x := 4; x <= 8; x++ {
 			for z := 0; z <= 2; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(x, -1, 12-z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(x, -1, 12-z, bricks)
 			}
 		}
 		for x := 0; x <= 2; x++ {
 			for z := 4; z <= 8; z++ {
-				e.down(x, -1, z, bricks)
-				e.down(12-x, -1, z, bricks)
+				e.r1702DownID(x, -1, z, bricks)
+				e.r1702DownID(12-x, -1, z, bricks)
 			}
 		}
 	}

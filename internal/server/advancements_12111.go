@@ -5,9 +5,9 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
-	"sort"
+	"slices"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
@@ -38,13 +38,48 @@ var vanilla12111AdvancementJSONs = map[string]string{
 	"minecraft:nether/distract_piglin":                 "{\"criteria\":{\"distract_piglin\":{\"conditions\":{\"entity\":[{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"flags\":{\"is_baby\":false},\"type\":\"minecraft:piglin\"}}],\"item\":{\"items\":\"#minecraft:piglin_loved\"},\"player\":[{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"head\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}},{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"chest\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}},{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"legs\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}},{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"feet\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}}]},\"trigger\":\"minecraft:thrown_item_picked_up_by_entity\"},\"distract_piglin_directly\":{\"conditions\":{\"entity\":[{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"flags\":{\"is_baby\":false},\"type\":\"minecraft:piglin\"}}],\"item\":{\"items\":\"minecraft:gold_ingot\"},\"player\":[{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"head\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}},{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"chest\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}},{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"legs\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}},{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"equipment\":{\"feet\":{\"items\":\"#minecraft:piglin_safe_armor\"}}}}}]},\"trigger\":\"minecraft:player_interacted_with_entity\"}},\"display\":{\"description\":{\"translate\":\"advancements.nether.distract_piglin.description\"},\"icon\":{\"count\":1,\"id\":\"minecraft:gold_ingot\"},\"title\":{\"translate\":\"advancements.nether.distract_piglin.title\"}},\"parent\":\"minecraft:nether/root\",\"requirements\":[[\"distract_piglin\"],[\"distract_piglin_directly\"]],\"sends_telemetry_event\":true}",
 }
 
+type r1809EffectsCond struct {
+	Effects map[string]json.RawMessage `json:"effects"`
+}
+
+var r1809EffectsCondPool = sync.Pool{
+	New: func() any {
+		return &r1809EffectsCond{
+			Effects: make(map[string]json.RawMessage, 34),
+		}
+	},
+}
+
+func r1809TrimJSONSpace(b []byte) []byte {
+	start := 0
+	end := len(b)
+	for start < end {
+		switch b[start] {
+		case ' ', '\t', '\r', '\n':
+			start++
+		default:
+			goto trimEnd
+		}
+	}
+trimEnd:
+	for end > start {
+		switch b[end-1] {
+		case ' ', '\t', '\r', '\n':
+			end--
+		default:
+			return b[start:end]
+		}
+	}
+	return b[start:end]
+}
+
 // registerVanilla12111Advancements 将 1.21.11 更新的内置进度批量注册到服务器。
 func (s *Server) registerVanilla12111Advancements() error {
 	ids := make([]string, 0, len(vanilla12111AdvancementJSONs))
 	for id := range vanilla12111AdvancementJSONs {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		if err := s.registerAdvancementJSON(id, []byte(vanilla12111AdvancementJSONs[id])); err != nil {
 			return err
@@ -69,23 +104,27 @@ func isEmptyAdvancementJSON(trimmed []byte) bool {
 }
 
 func advancementEffectsChangedConditionsMatch(raw json.RawMessage, player *session) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
-	var cond struct {
-		Effects map[string]json.RawMessage `json:"effects"`
-	}
-	if err := json.Unmarshal(trimmed, &cond); err != nil {
+	cond := r1809EffectsCondPool.Get().(*r1809EffectsCond)
+	if err := json.Unmarshal(trimmed, cond); err != nil {
+		clear(cond.Effects)
+		r1809EffectsCondPool.Put(cond)
 		return false
 	}
+	matched := true
 	for effectName := range cond.Effects {
 		effectID, ok := registry.StaticEntryID("minecraft:mob_effect", normalizeAdvancementID(effectName))
 		if !ok || !player.hasEffect(effectID) {
-			return false
+			matched = false
+			break
 		}
 	}
-	return true
+	clear(cond.Effects)
+	r1809EffectsCondPool.Put(cond)
+	return matched
 }
 
 // advancementTriggerBredAnimals 在玩家繁殖动物产出幼体后求值 minecraft:bred_animals
@@ -100,7 +139,7 @@ func advancementTriggerBredAnimals(server *Server, player *session, parentName, 
 }
 
 func advancementBredAnimalsConditionsMatch(raw json.RawMessage, parentName, partnerName, childName string) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
@@ -136,7 +175,7 @@ func advancementTriggerPlayerHurtEntity(server *Server, player *session, victimN
 }
 
 func advancementPlayerHurtEntityConditionsMatch(raw json.RawMessage, victimName, directEntityName string, isProjectile bool) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
@@ -159,7 +198,7 @@ func advancementPlayerHurtEntityConditionsMatch(raw json.RawMessage, victimName,
 		return false
 	}
 	if cond.Damage != nil {
-		if len(bytes.TrimSpace(cond.Damage.Type.DirectEntity)) > 0 {
+		if len(r1809TrimJSONSpace(cond.Damage.Type.DirectEntity)) > 0 {
 			if directEntityName == "" || !advancementEntityPredicateMatches(cond.Damage.Type.DirectEntity, directEntityName) {
 				return false
 			}
@@ -196,7 +235,7 @@ func advancementTriggerPlayerInteractedWithEntity(server *Server, player *sessio
 }
 
 func advancementEntityItemConditionsMatch(raw json.RawMessage, entityName string, isBaby bool, stack item.Stack) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
@@ -218,7 +257,7 @@ func advancementEntityItemConditionsMatch(raw json.RawMessage, entityName string
 
 // advancementEntityPredicateMatchesWithFlags 扩展实体谓词匹配，额外支持 flags.is_baby。
 func advancementEntityPredicateMatchesWithFlags(raw json.RawMessage, entityName string, isBaby bool) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if len(trimmed) == 0 || (len(trimmed) == 4 && string(trimmed) == "null") {
 		return true
 	}

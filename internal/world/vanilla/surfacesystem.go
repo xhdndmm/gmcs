@@ -284,8 +284,14 @@ func (s *SurfaceSystem) surfaceDepth(x, z int) float64 {
 
 // band 等价原版 SurfaceSystem.getBand(x, y, z)。
 func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
-	offset := int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
 	n := len(s.clayBands)
+	if n == 0 {
+		return SurfaceBlock{Name: "minecraft:terracotta"}
+	}
+	offset := 0
+	if s.noiseClayBandsOffset != nil {
+		offset = int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
+	}
 	index := (y + offset + n) % n
 	if index < 0 {
 		index += n
@@ -294,6 +300,9 @@ func (s *SurfaceSystem) band(x, y, z int) SurfaceBlock {
 }
 
 func (s *SurfaceSystem) bandID(x, y, z int) uint16 {
+	if s == nil || s.noiseClayBandsOffset == nil {
+		return 0
+	}
 	offset := int(math.Floor(s.noiseClayBandsOffset.Value(float64(x), 0, float64(z))*4 + 0.5))
 	n := len(s.clayBandIDs)
 	if n == 0 {
@@ -599,8 +608,9 @@ func (c *surfaceContext) steep() bool {
 	localZ := c.blockZ & 15
 	zMinus := max(localZ-1, 0)
 	zPlus := min(localZ+1, 15)
-	zMinusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zMinus)
-	zPlusHeight := c.chunk.HeightAt(c.chunk.MinX+localX, c.chunk.MinZ+zPlus)
+	heights := &c.chunk.heights
+	zMinusHeight := heights[zMinus*16+localX]
+	zPlusHeight := heights[zPlus*16+localX]
 	if zPlusHeight >= zMinusHeight+4 {
 		c.steepVal = true
 		c.hasSteep = true
@@ -608,8 +618,9 @@ func (c *surfaceContext) steep() bool {
 	}
 	xMinus := max(localX-1, 0)
 	xPlus := min(localX+1, 15)
-	xMinusHeight := c.chunk.HeightAt(c.chunk.MinX+xMinus, c.chunk.MinZ+localZ)
-	xPlusHeight := c.chunk.HeightAt(c.chunk.MinX+xPlus, c.chunk.MinZ+localZ)
+	rowBase := localZ * 16
+	xMinusHeight := heights[rowBase+xMinus]
+	xPlusHeight := heights[rowBase+xPlus]
 	c.steepVal = xMinusHeight >= xPlusHeight+4
 	c.hasSteep = true
 	return c.steepVal

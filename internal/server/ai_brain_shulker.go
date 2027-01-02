@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 
 	"gmcs/internal/protocol"
@@ -41,6 +42,11 @@ func init() {
 	})
 }
 
+const (
+	r1905ShulkerRange   = 16.0
+	r1905ShulkerRangeSq = r1905ShulkerRange * r1905ShulkerRange
+)
+
 // senseShulker 扫描 16 格内最近、可在 16 格内被潜影贝视线命中的可攻击玩家。
 func senseShulker(ctx *aiContext) {
 	if ctx == nil || ctx.m == nil {
@@ -49,20 +55,27 @@ func senseShulker(ctx *aiContext) {
 	m := ctx.m
 	mx, eyeY, mz := m.X, m.Y+mobEyeHeight, m.Z
 	dim := m.Dim
+	w := ctx.w
+	targets := ctx.targets
 	best := math.MaxFloat64
 	var target *session
-	for i := range ctx.targets {
-		t := &ctx.targets[i]
+	for i := range targets {
+		t := &targets[i]
 		if t.player == nil || !t.attackable || t.player.isDead() ||
-			t.player.dimensionID() != dim {
+			t.player.dimensionID() != dim || t.player.gameModeID() == uint8(config.GameModeSpectator) ||
+			!isFiniteFloat64(t.x) || !isFiniteFloat64(t.y) || !isFiniteFloat64(t.z) ||
+			!isFiniteFloat64(mx) || !isFiniteFloat64(mz) {
 			continue
 		}
 		dx, dz := t.x-mx, t.z-mz
-		distSq := dx*dx + dz*dz
-		if distSq > 16*16 || distSq >= best {
+		if dx > r1905ShulkerRange || dx < -r1905ShulkerRange || dz > r1905ShulkerRange || dz < -r1905ShulkerRange {
 			continue
 		}
-		if !attackPathClear(ctx.w, mx, eyeY, mz,
+		distSq := dx*dx + dz*dz
+		if distSq > r1905ShulkerRangeSq || distSq >= best {
+			continue
+		}
+		if !attackPathClear(w, mx, eyeY, mz,
 			t.x, t.y+mobEyeHeight, t.z) {
 			continue
 		}
@@ -81,10 +94,14 @@ func senseShulker(ctx *aiContext) {
 }
 
 func shulkerFightCanUse(ctx *aiContext) bool {
-	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil
+	return ctx != nil && ctx.m != nil && ctx.senses.nearest != nil &&
+		ctx.senses.nearest.gameModeID() != uint8(config.GameModeSpectator)
 }
 
 func shulkerSetPeek(ctx *aiContext, peek byte) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if peek > 100 {
 		peek = 100
@@ -100,7 +117,13 @@ func shulkerSetPeek(ctx *aiContext, peek byte) {
 }
 
 func shulkerFightTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
+	if m.ShulkerPeek > 100 {
+		m.ShulkerPeek = 100
+	}
 	if m.ShulkerPeek < 100 {
 		shulkerSetPeek(ctx, m.ShulkerPeek+1)
 	}
@@ -110,20 +133,22 @@ func shulkerFightTick(ctx *aiContext) {
 	}
 	nearest := ctx.senses.nearest
 	if nearest != nil {
+		mx, my, mz := m.X, m.Y, m.Z
+		eyeY := my + mobEyeHeight
 		px, py, pz, _, _ := nearest.playerPosition()
-		clear := !teleported && ctx.senses.nearestDistance <= 16
+		clear := !teleported && ctx.senses.nearestDistance <= r1905ShulkerRange
 		if !clear {
-			clear = attackPathClear(ctx.w, m.X, m.Y+mobEyeHeight, m.Z, px, py+mobEyeHeight, pz)
+			clear = attackPathClear(ctx.w, mx, eyeY, mz, px, py+mobEyeHeight, pz)
 		}
 		if clear {
-			m.Yaw = float32(math.Atan2(-(px-m.X), pz-m.Z) * 180 / math.Pi)
+			m.Yaw = float32(math.Atan2(-(px-mx), pz-mz) * 180 / math.Pi)
 			if m.ShootCooldown > 0 {
 				m.ShootCooldown--
 			}
 			if m.ShootCooldown <= 0 {
 				m.ShootCooldown = skeletonShootCooldown
 				ctx.q.shulkerShots = append(ctx.q.shulkerShots, pendingShulkerShot{
-					dim: m.Dim, x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
+					dim: m.Dim, x: mx, y: eyeY, z: mz,
 					target: nearest,
 				})
 			}
@@ -135,6 +160,9 @@ func shulkerFightTick(ctx *aiContext) {
 }
 
 func shulkerIdleTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
 	m := ctx.m
 	if m.ShulkerPeek > 0 {
 		shulkerSetPeek(ctx, m.ShulkerPeek-1)

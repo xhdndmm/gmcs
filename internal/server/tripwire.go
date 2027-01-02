@@ -202,6 +202,27 @@ func tripwireBox(x, y, z int) world.Box {
 	}
 }
 
+type r1704TripwireDirInfo struct {
+	dx, dz     int
+	bit        uint8
+	oppBit     uint8
+	facingIdx  uint8
+	oppFaceIdx uint8
+}
+
+// north(0), south(1), west(2), east(3) — matching horizontalFacingIndex
+var r1704TripwireDirs = [4]r1704TripwireDirInfo{
+	{dx: 0, dz: -1, bit: twBitNorth, oppBit: twBitSouth, facingIdx: 0, oppFaceIdx: 1},
+	{dx: 0, dz: 1, bit: twBitSouth, oppBit: twBitNorth, facingIdx: 1, oppFaceIdx: 0},
+	{dx: -1, dz: 0, bit: twBitWest, oppBit: twBitEast, facingIdx: 2, oppFaceIdx: 3},
+	{dx: 1, dz: 0, bit: twBitEast, oppBit: twBitWest, facingIdx: 3, oppFaceIdx: 2},
+}
+
+var r1704TripwireAxisIdx = [2][2]uint8{
+	{0, 1}, // north, south
+	{2, 3}, // west, east
+}
+
 // tripwireLineAt 从任意绊线方块出发寻找一条两端都有正确朝向钩子的线路。
 // 若方块在交叉点同时属于两条有效线路，会合并两条线路的方块与钩子；
 // 任一条有效线路即可通电。没有完整钩子对时返回 nil。
@@ -218,67 +239,94 @@ func (s *Server) tripwireLineAt(w *world.World, pos [3]int) *tripwireLine {
 	if !ok {
 		return nil
 	}
-	var line tripwireLine
-	var seenWire map[[3]int]bool
-	var seenHook map[[3]int]bool
+	var wiresBuf [tripwireMaxLength*2 + 2][3]int
+	var wireCount int
+	var hooksBuf [4][3]int
+	var hookCount int
 	addWire := func(cell [3]int) {
-		if seenWire == nil {
-			seenWire = make(map[[3]int]bool, 16)
+		for i := 0; i < wireCount; i++ {
+			if wiresBuf[i] == cell {
+				return
+			}
 		}
-		if !seenWire[cell] {
-			seenWire[cell] = true
-			line.wires = append(line.wires, cell)
+		if wireCount < len(wiresBuf) {
+			wiresBuf[wireCount] = cell
+			wireCount++
 		}
 	}
 	addHook := func(cell [3]int) {
-		if seenHook == nil {
-			seenHook = make(map[[3]int]bool, 4)
+		for i := 0; i < hookCount; i++ {
+			if hooksBuf[i] == cell {
+				return
+			}
 		}
-		if !seenHook[cell] {
-			seenHook[cell] = true
-			line.hooks = append(line.hooks, cell)
+		if hookCount < len(hooksBuf) {
+			hooksBuf[hookCount] = cell
+			hookCount++
 		}
 	}
 	valid := false
-	for _, axis := range tripwireAxes {
-		negBit := dirBitOf(axis.negative)
-		posBit := dirBitOf(axis.positive)
-		if (bits&negBit) == 0 && (bits&posBit) == 0 {
+	for _, pair := range r1704TripwireAxisIdx {
+		negDir := r1704TripwireDirs[pair[0]]
+		posDir := r1704TripwireDirs[pair[1]]
+		if (bits&negDir.bit) == 0 && (bits&posDir.bit) == 0 {
 			continue
 		}
-		wires, hooks, ok := s.tripwireAxisAtBits(w, tb, pos, bits, axis, negBit, posBit)
+		var axWires [tripwireMaxLength*2 + 1][3]int
+		var axHooks [2][3]int
+		nWires, ok := s.r1704TripwireAxisAtBits(w, tb, pos, bits, negDir, posDir, &axWires, &axHooks)
 		if !ok {
 			continue
 		}
 		valid = true
-		for _, cell := range wires {
-			addWire(cell)
-		}
-		for _, cell := range hooks {
-			addHook(cell)
+		if wireCount == 0 {
+			copy(wiresBuf[:nWires], axWires[:nWires])
+			wireCount = nWires
+			hooksBuf[0] = axHooks[0]
+			hooksBuf[1] = axHooks[1]
+			hookCount = 2
+		} else {
+			for i := 0; i < nWires; i++ {
+				addWire(axWires[i])
+			}
+			addHook(axHooks[0])
+			addHook(axHooks[1])
 		}
 	}
 	if !valid {
 		return nil
 	}
-	return &line
+	line := &tripwireLine{
+		wires: make([][3]int, wireCount),
+		hooks: make([][3]int, hookCount),
+	}
+	copy(line.wires, wiresBuf[:wireCount])
+	copy(line.hooks, hooksBuf[:hookCount])
+	return line
 }
 
-// tripwireAxisAtBits 沿一条轴展开线路。返回的线路索引按 negative→positive 顺序。
-func (s *Server) tripwireAxisAtBits(w *world.World, tb *tripwireTablesData, pos [3]int, startBits uint8, axis tripwireAxis, negBit, posBit uint8) ([][3]int, [][3]int, bool) {
-	// 向 negative 方向扩展。每一步要求当前格与下一格都在对应方向相连。
+// r1704TripwireAxisAtBits 沿一条轴展开线路，使用调用方栈缓冲避免堆分配。
+func (s *Server) r1704TripwireAxisAtBits(
+	w *world.World,
+	tb *tripwireTablesData,
+	pos [3]int,
+	startBits uint8,
+	negDir, posDir r1704TripwireDirInfo,
+	outWires *[tripwireMaxLength*2 + 1][3]int,
+	outHooks *[2][3]int,
+) (int, bool) {
 	var negative [tripwireMaxLength][3]int
 	negLen := 0
 	cur := pos
 	curBits := startBits
 	for i := 0; i < tripwireMaxLength; i++ {
-		if (curBits & negBit) == 0 {
+		if (curBits & negDir.bit) == 0 {
 			break
 		}
-		next := offsetDir(cur, axis.negative)
+		next := [3]int{cur[0] + negDir.dx, cur[1], cur[2] + negDir.dz}
 		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
 		bits, ok := tb.wireBitsOf(nextState)
-		if !ok || (bits&posBit) == 0 {
+		if !ok || (bits&posDir.bit) == 0 {
 			break
 		}
 		negative[negLen] = next
@@ -287,19 +335,18 @@ func (s *Server) tripwireAxisAtBits(w *world.World, tb *tripwireTablesData, pos 
 		curBits = bits
 	}
 	negativeEnd := cur
-	// 向 positive 方向扩展。
 	var positive [tripwireMaxLength][3]int
 	posLen := 0
 	cur = pos
 	curBits = startBits
 	for i := 0; i < tripwireMaxLength; i++ {
-		if (curBits & posBit) == 0 {
+		if (curBits & posDir.bit) == 0 {
 			break
 		}
-		next := offsetDir(cur, axis.positive)
+		next := [3]int{cur[0] + posDir.dx, cur[1], cur[2] + posDir.dz}
 		nextState := w.BlockAtNoLoad(next[0], next[1], next[2])
 		bits, ok := tb.wireBitsOf(nextState)
-		if !ok || (bits&negBit) == 0 {
+		if !ok || (bits&negDir.bit) == 0 {
 			break
 		}
 		positive[posLen] = next
@@ -309,36 +356,43 @@ func (s *Server) tripwireAxisAtBits(w *world.World, tb *tripwireTablesData, pos 
 	}
 	positiveEnd := cur
 	if negLen+posLen+1 < 2 {
-		return nil, nil, false
+		return 0, false
 	}
-	// 两端方块必须分别连接到朝向线内的绊线钩。
-	negativeHookPos := offsetDir(negativeEnd, axis.negative)
-	positiveHookPos := offsetDir(positiveEnd, axis.positive)
-	negativeHook, negativeOK := s.tripwireHookFacing(w, negativeHookPos, oppositeDir(axis.negative))
-	positiveHook, positiveOK := s.tripwireHookFacing(w, positiveHookPos, oppositeDir(axis.positive))
-	if !negativeOK || !positiveOK {
-		return nil, nil, false
+	negHookPos := [3]int{negativeEnd[0] + negDir.dx, negativeEnd[1], negativeEnd[2] + negDir.dz}
+	posHookPos := [3]int{positiveEnd[0] + posDir.dx, positiveEnd[1], positiveEnd[2] + posDir.dz}
+	if !s.r1704TripwireHookFacingIdx(w, tb, negHookPos, negDir.oppFaceIdx) ||
+		!s.r1704TripwireHookFacingIdx(w, tb, posHookPos, posDir.oppFaceIdx) {
+		return 0, false
 	}
-	wires := make([][3]int, 0, negLen+posLen+1)
+	idx := 0
 	for i := negLen - 1; i >= 0; i-- {
-		wires = append(wires, negative[i])
+		outWires[idx] = negative[i]
+		idx++
 	}
-	wires = append(wires, pos)
-	wires = append(wires, positive[:posLen]...)
-	return wires, [][3]int{negativeHook, positiveHook}, true
+	outWires[idx] = pos
+	idx++
+	copy(outWires[idx:], positive[:posLen])
+	idx += posLen
+	outHooks[0] = negHookPos
+	outHooks[1] = posHookPos
+	return idx, true
+}
+
+func (s *Server) r1704TripwireHookFacingIdx(w *world.World, tb *tripwireTablesData, pos [3]int, facingIdx uint8) bool {
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+	f, _, _, ok := tb.hookInfoOf(state)
+	return ok && f == facingIdx
 }
 
 // tripwireHookFacing 报告 pos 是否为 facing 指定的绊线钩。
 func (s *Server) tripwireHookFacing(w *world.World, pos [3]int, facing string) ([3]int, bool) {
-	if _, ok := world.SectionIndex(pos[1]); !ok {
-		return pos, false
+	if s.r1704TripwireHookFacingIdx(w, tripwireTables(), pos, uint8(horizontalFacingIndex(facing))) {
+		return pos, true
 	}
-	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	f, _, _, ok := tripwireTables().hookInfoOf(state)
-	if !ok || int(f) != horizontalFacingIndex(facing) {
-		return pos, false
-	}
-	return pos, true
+	return pos, false
 }
 
 // updateTripwireAt 重算一条线路的通电状态；由实体进入与计划刻调用。
@@ -431,32 +485,28 @@ func (s *Server) updateTripwireConnections(w *world.World, dim world.Dimension, 
 		}
 	}
 	// 先更新本格：绊线按邻居决定连接；钩子按 facing 前方的绊线决定 attached。
-	dirs := [4]string{"north", "south", "west", "east"}
 	if isCurWire {
 		nextBits := curWireBits
-		for _, dir := range dirs {
-			cell := offsetDir(pos, dir)
-			nState := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+		for _, d := range r1704TripwireDirs {
+			nState := w.BlockAtNoLoad(pos[0]+d.dx, pos[1], pos[2]+d.dz)
 			_, connect := tb.wireBitsOf(nState)
 			if !connect {
-				if nf, _, _, ok := tb.hookInfoOf(nState); ok && int(nf) == horizontalFacingIndex(oppositeDir(dir)) {
+				if nf, _, _, ok := tb.hookInfoOf(nState); ok && nf == d.oppFaceIdx {
 					connect = true
 				}
 			}
-			bit := dirBitOf(dir)
 			if connect {
-				nextBits |= bit
+				nextBits |= d.bit
 			} else {
-				nextBits &^= bit
+				nextBits &^= d.bit
 			}
 		}
 		if nextBits != curWireBits {
 			s.setTripwireState(w, pos[0], pos[1], pos[2], curState, tb.wireByBit[nextBits])
 		}
 	} else if isCurHook {
-		facingDir := horizontalFacings[curHookFacing]
-		cell := offsetDir(pos, facingDir)
-		nState := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+		fd := r1704TripwireDirs[curHookFacing&3]
+		nState := w.BlockAtNoLoad(pos[0]+fd.dx, pos[1], pos[2]+fd.dz)
 		_, attached := tb.wireBitsOf(nState)
 		if attached != curHookAttached {
 			var attU8, powU8 uint8
@@ -470,26 +520,25 @@ func (s *Server) updateTripwireConnections(w *world.World, dim world.Dimension, 
 		}
 	}
 	// 再更新邻居：让已有绊线/钩子连接到新方块。
-	for _, dir := range dirs {
-		cell := offsetDir(pos, dir)
-		nState := w.BlockAtNoLoad(cell[0], cell[1], cell[2])
+	for _, d := range r1704TripwireDirs {
+		nx, ny, nz := pos[0]+d.dx, pos[1], pos[2]+d.dz
+		nState := w.BlockAtNoLoad(nx, ny, nz)
 		if nState == world.AirBlock {
 			continue
 		}
 		if nBits, ok := tb.wireBitsOf(nState); ok {
 			connect := isCurWire
-			if isCurHook && int(curHookFacing) == horizontalFacingIndex(dir) {
+			if isCurHook && curHookFacing == d.facingIdx {
 				connect = true
 			}
-			propBit := dirBitOf(oppositeDir(dir))
 			nextBits := nBits
 			if connect {
-				nextBits |= propBit
+				nextBits |= d.oppBit
 			} else {
-				nextBits &^= propBit
+				nextBits &^= d.oppBit
 			}
 			if nextBits != nBits {
-				s.setTripwireState(w, cell[0], cell[1], cell[2], nState, tb.wireByBit[nextBits])
+				s.setTripwireState(w, nx, ny, nz, nState, tb.wireByBit[nextBits])
 			}
 			continue
 		}
@@ -499,7 +548,7 @@ func (s *Server) updateTripwireConnections(w *world.World, dim world.Dimension, 
 				if nPowered {
 					powU8 = 1
 				}
-				s.setTripwireState(w, cell[0], cell[1], cell[2], nState, tb.hookByBit[nf][1][powU8])
+				s.setTripwireState(w, nx, ny, nz, nState, tb.hookByBit[nf][1][powU8])
 			}
 		}
 	}

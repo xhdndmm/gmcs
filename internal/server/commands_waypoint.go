@@ -54,19 +54,20 @@ func (s *Server) handleWaypointCommand(player *session, source commandSource, ar
 	if player == nil {
 		return commandFailure()
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) == 0 {
 		player.tryWrite(protocol.EncodeSystemChat(waypointUsage))
 		return commandFailure()
 	}
 	switch {
-	case r1102EqualFoldASCII(fields[0], "list"):
+	case r1810EqualFoldASCII(fields[0], "list"):
 		if len(fields) != 1 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/waypoint list"))
 			return commandFailure()
 		}
 		return s.handleWaypointList(player, source)
-	case r1102EqualFoldASCII(fields[0], "modify"):
+	case r1810EqualFoldASCII(fields[0], "modify"):
 		return s.handleWaypointModify(player, source, fields[1:])
 	default:
 		player.tryWrite(protocol.EncodeSystemChat(waypointUsage))
@@ -104,6 +105,7 @@ func (s *Server) handleWaypointList(player *session, source commandSource) comma
 		}
 		s.waypointMu.Unlock()
 		if len(extraUUIDs) > 0 {
+			var idBuf [24]byte
 			s.entityMu.Lock()
 			for _, m := range s.mobs {
 				if m == nil || m.Dead || m.Dim != source.dim {
@@ -112,7 +114,9 @@ func (s *Server) handleWaypointList(player *session, source commandSource) comma
 				if _, ok := extraUUIDs[m.UUID]; ok {
 					name := m.CustomName
 					if name == "" {
-						name = "entity#" + strconv.FormatInt(int64(m.ID), 10)
+						b := append(idBuf[:0], "entity#"...)
+						b = strconv.AppendInt(b, int64(m.ID), 10)
+						name = string(b)
 					}
 					names = append(names, name)
 				}
@@ -171,8 +175,8 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 	cfg := s.waypointIcons[target.uuid]
 
 	switch {
-	case r1102EqualFoldASCII(prop, "color"):
-		mode := toLowerASCIIFast(args[2])
+	case r1810EqualFoldASCII(prop, "color"):
+		mode := r1810ToLowerASCII(args[2])
 		switch {
 		case mode == "reset" && len(args) == 3:
 			cfg.HasColor = false
@@ -226,10 +230,10 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			return commandFailure()
 		}
 
-	case r1102EqualFoldASCII(prop, "style"):
+	case r1810EqualFoldASCII(prop, "style"):
 		action := args[2]
 		switch {
-		case r1102EqualFoldASCII(action, "reset") && len(args) == 3:
+		case r1810EqualFoldASCII(action, "reset") && len(args) == 3:
 			cfg.Style = ""
 			s.saveWaypointConfigLocked(target.uuid, cfg)
 			s.waypointMu.Unlock()
@@ -238,7 +242,7 @@ func (s *Server) handleWaypointModify(player *session, source commandSource, arg
 			}
 			player.tryWrite(protocol.EncodeSystemChat("已重置 " + target.name + " 的路径点样式"))
 			return commandSuccess(1)
-		case r1102EqualFoldASCII(action, "set") && len(args) == 4:
+		case r1810EqualFoldASCII(action, "set") && len(args) == 4:
 			styleID, ok := normalizeStopwatchID(args[3])
 			if !ok {
 				s.waypointMu.Unlock()
@@ -280,7 +284,7 @@ func (s *Server) saveWaypointConfigLocked(id [16]byte, cfg waypointIconConfig) {
 }
 
 func parseWaypointHexColor(raw string) (int32, bool) {
-	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	s := strings.TrimPrefix(r1810TrimSpaceASCII(raw), "#")
 	if len(s) != 6 {
 		return 0, false
 	}

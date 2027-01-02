@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -504,7 +505,10 @@ type Server struct {
 	farmBoxesValid   bool
 
 	// rsaKey 用于正版登录的加密握手（仅在线模式生成）。
-	rsaKey *rsa.PrivateKey
+	rsaKey          *rsa.PrivateKey
+	r1605PubKeyOnce sync.Once
+	r1605PubKeyDER  []byte
+	r1605PubKeyErr  error
 	// httpClient 用于访问会话服务器。
 	httpClient *http.Client
 	// profileAPIURL 是 /fetchprofile 按玩家名查询档案的服务基地址
@@ -534,6 +538,9 @@ type spawnPoint struct {
 // 避免不进入这些维度的服务器/测试承担启动成本）。无法创建时回退主世界。
 // 首次创建维度时加载该维度的实体数据。
 func (s *Server) worldFor(dim world.Dimension) *world.World {
+	if s == nil {
+		return nil
+	}
 	// 快路径：已创建的维度直接返回（tick 热路径每个实体每帧调用一次）。
 	// 走无锁快照，避免每实体一次 RWMutex；快照在创建/替换维度时重建。
 	if cache := s.worldsCache.Load(); cache != nil && int(dim) < len(cache) {
@@ -1187,7 +1194,9 @@ func (s *Server) registerPlayer(player *session) []*session {
 		old.kickWithComponent("multiplayer.disconnect.duplicate_login")
 		if !old.waitDone(5 * time.Second) {
 			slog.Warn("等待旧会话退出超时，强制关闭", "name", old.name, "uuid", uuidString(old.uuid))
-			_ = old.conn.Close()
+			if old.conn != nil {
+				_ = old.conn.Close()
+			}
 			_ = old.waitDone(time.Second)
 		}
 	}
@@ -1208,4 +1217,11 @@ func (s *Server) publishPlayersSnapshotLocked() {
 		snapshot = append(snapshot, player)
 	}
 	s.playersSnap.Store(&snapshot)
+}
+
+func (s *Server) r1605RSAPublicKeyDER() ([]byte, error) {
+	s.r1605PubKeyOnce.Do(func() {
+		s.r1605PubKeyDER, s.r1605PubKeyErr = x509.MarshalPKIXPublicKey(&s.rsaKey.PublicKey)
+	})
+	return s.r1605PubKeyDER, s.r1605PubKeyErr
 }

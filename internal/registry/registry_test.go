@@ -175,19 +175,6 @@ func TestAllTags(t *testing.T) {
 		"minecraft:timeline": {
 			"minecraft:in_overworld",
 		},
-		"minecraft:worldgen/structure": {
-			"minecraft:village",
-			"minecraft:eye_of_ender_located",
-			"minecraft:dolphin_located",
-			"minecraft:on_trial_chambers_maps",
-		},
-		"minecraft:worldgen/world_preset": {
-			"minecraft:normal",
-			"minecraft:extended",
-		},
-		"minecraft:worldgen/flat_level_generator_preset": {
-			"minecraft:visible",
-		},
 		// 以下为 enchantment 本地数据（Known Packs）解析时引用的静态注册表标签。
 		"minecraft:item": {
 			"minecraft:enchantable/head_armor",
@@ -213,6 +200,11 @@ func TestAllTags(t *testing.T) {
 			if !have[tag] {
 				t.Errorf("missing required tag %s in registry %s", tag, registryName)
 			}
+		}
+	}
+	for name := range nonSyncedWorldgenRegistrySizes {
+		if len(seenTags[name]) > 0 {
+			t.Errorf("Update Tags must not contain non-synced registry %s", name)
 		}
 	}
 }

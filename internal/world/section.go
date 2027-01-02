@@ -140,40 +140,45 @@ func (st *sectionStorage) paletteFlags(flags []uint16) uint16 {
 
 // at 返回第 i 个方块状态。
 func (st *sectionStorage) at(i int) uint16 {
-	if i < 0 || i >= SectionVolume {
+	if uint(i) >= SectionVolume {
 		return AirBlock
 	}
-	switch st.bits {
-	case 0:
+	bits := st.bits
+	if bits == 0 {
 		return st.uniform
-	case 16:
-		return uint16(st.wordAt(i))
-	default:
-		idx := st.wordAt(i)
-		if idx < 0 || idx >= len(st.palette) {
-			return AirBlock
-		}
-		return st.palette[idx]
 	}
+	position := i * int(bits)
+	wordIdx := position >> 6
+	if uint(wordIdx) >= uint(len(st.data)) {
+		return AirBlock
+	}
+	raw := (st.data[wordIdx] >> uint(position&63)) & (uint64(1)<<uint(bits) - 1)
+	if bits == 16 {
+		return uint16(raw)
+	}
+	if int(raw) >= len(st.palette) {
+		return AirBlock
+	}
+	return st.palette[raw]
 }
 
 // wordAt 提取第 i 个打包条目（调色板索引或直接状态）。
 func (st *sectionStorage) wordAt(i int) int {
-	if i < 0 || i >= SectionVolume || st.bits == 0 {
+	if uint(i) >= SectionVolume || st.bits == 0 {
 		return 0
 	}
 	bits := int(st.bits)
 	position := i * bits
 	wordIdx := position >> 6
-	if wordIdx < 0 || wordIdx >= len(st.data) {
+	if uint(wordIdx) >= uint(len(st.data)) {
 		return 0
 	}
-	return int(st.data[wordIdx]>>uint(position&63)) & (1<<uint(bits) - 1)
+	return int((st.data[wordIdx] >> uint(position&63)) & (uint64(1)<<uint(bits) - 1))
 }
 
 // set 写入第 i 个方块状态；调用方保证 value 是有效状态且与 at(i) 不同。
 func (st *sectionStorage) set(i int, value uint16) {
-	if i < 0 || i >= SectionVolume {
+	if uint(i) >= SectionVolume {
 		return
 	}
 	switch st.bits {
@@ -213,17 +218,17 @@ func (st *sectionStorage) set(i int, value uint16) {
 
 // setWord 覆盖第 i 个打包条目。
 func (st *sectionStorage) setWord(i, value int) {
-	if i < 0 || i >= SectionVolume || st.bits == 0 {
+	if uint(i) >= SectionVolume || st.bits == 0 {
 		return
 	}
 	bits := int(st.bits)
 	position := i * bits
 	wordIdx := position >> 6
-	if wordIdx < 0 || wordIdx >= len(st.data) {
+	if uint(wordIdx) >= uint(len(st.data)) {
 		return
 	}
 	shift := uint(position & 63)
-	mask := uint64(1<<uint(bits)-1) << shift
+	mask := (uint64(1)<<uint(bits) - 1) << shift
 	st.data[wordIdx] = st.data[wordIdx]&^mask | uint64(value)<<shift
 }
 

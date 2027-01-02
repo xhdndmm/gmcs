@@ -5,6 +5,7 @@
 package server
 
 import (
+	"gmcs/internal/config"
 	"math"
 	"sync"
 
@@ -59,10 +60,21 @@ type merchantOffer struct {
 func cloneMerchantOffers(offers []merchantOffer) []merchantOffer {
 	result := make([]merchantOffer, len(offers))
 	copy(result, offers)
+	buyBCount := 0
 	for i := range result {
 		if result[i].BuyB != nil {
-			copy := *result[i].BuyB
-			result[i].BuyB = &copy
+			buyBCount++
+		}
+	}
+	if buyBCount > 0 {
+		buyBs := make([]item.Stack, buyBCount)
+		j := 0
+		for i := range result {
+			if result[i].BuyB != nil {
+				buyBs[j] = *result[i].BuyB
+				result[i].BuyB = &buyBs[j]
+				j++
+			}
 		}
 	}
 	return result
@@ -98,7 +110,7 @@ func (m *merchantState) selectedOfferLocked() *merchantOffer {
 		return nil
 	}
 	offer := &m.offers[m.selected]
-	if offer.Uses >= offer.MaxUses {
+	if offer.MaxUses <= 0 || offer.Uses >= offer.MaxUses {
 		return nil
 	}
 	return offer
@@ -378,6 +390,53 @@ func appendMerchantItemCost(dst []byte, stack item.Stack) []byte {
 	return protocol.AppendVarInt(dst, 0) // expected components 数量
 }
 
+// r1507EncodeMerchantOffers serializes merchant offers into a slice of byte
+// slices backed by one contiguous buffer, avoiding per-offer heap allocations.
+func r1507EncodeMerchantOffers(offers []merchantOffer, heroLevel, reputation int32) [][]byte {
+	n := len(offers)
+	if n == 0 {
+		return nil
+	}
+	var ranges [16][2]int
+	var rangeSlice [][2]int
+	if n <= len(ranges) {
+		rangeSlice = ranges[:n]
+	} else {
+		rangeSlice = make([][2]int, n)
+	}
+	buf := make([]byte, 0, n*40)
+	for i := range offers {
+		start := len(buf)
+		buf = appendMerchantOfferWithReputation(buf, offers[i], heroLevel, reputation)
+		rangeSlice[i] = [2]int{start, len(buf)}
+	}
+	encoded := make([][]byte, n)
+	for i, r := range rangeSlice {
+		encoded[i] = buf[r[0]:r[1]]
+	}
+	return encoded
+}
+
+// r2108EncodeMerchantOffersPacket encodes merchant offers using the shared slot scratch pool.
+func r2108EncodeMerchantOffersPacket(windowID int32, offers []merchantOffer, heroLevel, reputation, level, xp int32, canRestock bool) []byte {
+	n := len(offers)
+	if n == 0 {
+		return protocol.EncodeMerchantOffers(windowID, nil, level, xp, false, canRestock)
+	}
+	sc := r2010AcquireSlotEncodeScratch(n)
+	for i := range offers {
+		start := len(sc.buf)
+		sc.buf = appendMerchantOfferWithReputation(sc.buf, offers[i], heroLevel, reputation)
+		sc.ranges[i] = [2]int{start, len(sc.buf)}
+	}
+	for i, r := range sc.ranges {
+		sc.slots[i] = sc.buf[r[0]:r[1]]
+	}
+	pkt := protocol.EncodeMerchantOffers(windowID, sc.slots, level, xp, false, canRestock)
+	r2010ReleaseSlotEncodeScratch(sc)
+	return pkt
+}
+
 // sendMerchantOffers 把窗口报价按 merchantHeroLevelForKind 计算的实际
 // 村庄英雄等级调整后发给客户端（流浪商人恒为 0）。交易结算使用同一套
 // merchantAdjustedBuy，因此客户端显示的数量与实际扣除一致；同时把当前
@@ -387,20 +446,14 @@ func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
 	kind := state.kind
 	state.mu.Unlock()
 	heroLevel := merchantHeroLevelForKind(player, kind)
-	state.mu.Lock()
-	state.heroLevel = heroLevel
-	reputation := state.reputation
-	offers := cloneMerchantOffers(state.offers)
-	level, xp := state.level, state.xp
-	state.mu.Unlock()
-	encoded := make([][]byte, 0, len(offers))
-	for _, offer := range offers {
-		encoded = append(encoded, appendMerchantOfferWithReputation(nil, offer, heroLevel, reputation))
-	}
 	// 流浪商人的 Merchant.canRestock 保持默认 false（反编译 dvk.gV）：
 	// 报价售罄后不会补货；村民仍可补货。
 	canRestock := kind == mobVillager
-	player.tryWrite(protocol.EncodeMerchantOffers(player.windowID, encoded, level, xp, false, canRestock))
+	state.mu.Lock()
+	state.heroLevel = heroLevel
+	pkt := r2108EncodeMerchantOffersPacket(player.windowID, state.offers, heroLevel, state.reputation, state.level, state.xp, canRestock)
+	state.mu.Unlock()
+	player.tryWrite(pkt)
 }
 
 // merchantSyncPrices 在玩家村庄英雄等级与窗口记录不一致时重发报价包，
@@ -918,9 +971,12 @@ func (s *Server) reacquireVillagerJobSite(m *mob, w *world.World) bool {
 	cx, cy, cz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
 	r := int(villagerJobSiteClaimRange)
 	s.entityMu.Lock()
-	occupied := make(map[[3]int]struct{})
+	var occupied map[[3]int]struct{}
 	for _, other := range s.mobs {
 		if other != nil && !other.Dead && other.Kind == mobVillager && other.Dim == m.Dim && other.HasJobSite {
+			if occupied == nil {
+				occupied = make(map[[3]int]struct{})
+			}
 			occupied[other.JobSite] = struct{}{}
 		}
 	}
@@ -939,10 +995,16 @@ func (s *Server) reacquireVillagerJobSite(m *mob, w *world.World) bool {
 		}
 		for dz := -r; dz <= r; dz++ {
 			for dx := -r; dx <= r; dx++ {
+				distSq := float64(dx*dx + dy*dy + dz*dz)
+				if distSq >= bestDistSq {
+					continue
+				}
 				x, z := cx+dx, cz+dz
 				pos := [3]int{x, y, z}
-				if _, taken := occupied[pos]; taken {
-					continue
+				if occupied != nil {
+					if _, taken := occupied[pos]; taken {
+						continue
+					}
 				}
 				state := w.BlockAtNoLoad(x, y, z)
 				name, ok := s.blockNameOf(state)
@@ -956,13 +1018,10 @@ func (s *Server) reacquireVillagerJobSite(m *mob, w *world.World) bool {
 				if prof != villagerProfessionUnemployed && prof != siteProf {
 					continue
 				}
-				distSq := float64(dx*dx + dy*dy + dz*dz)
-				if distSq < bestDistSq {
-					bestDistSq = distSq
-					bestPos = pos
-					bestProf = siteProf
-					found = true
-				}
+				bestDistSq = distSq
+				bestPos = pos
+				bestProf = siteProf
+				found = true
 			}
 		}
 	}
@@ -1120,8 +1179,9 @@ func (s *Server) handleSelectTrade(player *session, index int32) {
 	output := state.OutputFor(container.slots)
 	container.slots[merchantResultSlot] = output
 	container.mu.Unlock()
+	var slotBuf [64]byte
 	player.tryWrite(protocol.EncodeSetContainerSlot(player.windowID, player.windowState,
-		merchantResultSlot, output.AppendSlot(nil)))
+		merchantResultSlot, output.AppendSlot(slotBuf[:0])))
 }
 
 // merchantResultClick 结算从结果槽取出物品。输入不足、售罄或光标不兼容时
@@ -1143,6 +1203,23 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	if !merchantInputsMatch(*offer, buy, working) {
 		state.mu.Unlock()
 		return cursor
+	}
+	liveTradeXP := int32(-1)
+	if state.kind != mobWanderingTrader && state.mobID != 0 {
+		s.entityMu.Lock()
+		if m := s.mobs[state.mobID]; m != nil {
+			liveTradeXP = m.TradeXP
+			if int(state.selected) < len(m.TradeOffers) {
+				live := &m.TradeOffers[state.selected]
+				if live.MaxUses <= 0 || live.Uses >= live.MaxUses {
+					s.entityMu.Unlock()
+					state.mu.Unlock()
+					return cursor
+				}
+				live.Uses++
+			}
+		}
+		s.entityMu.Unlock()
 	}
 	result := offer.Sell
 	if click.Mode == protocol.ClickModePickup {
@@ -1174,7 +1251,17 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 	offer.updateDemand()
 	xpReward := s.merchantTradeXP(*offer)
 	if state.kind != mobWanderingTrader {
-		state.xp += xpReward
+		if liveTradeXP > state.xp {
+			state.xp = liveTradeXP
+		}
+		if state.xp > math.MaxInt32-xpReward {
+			state.xp = math.MaxInt32
+		} else {
+			state.xp += xpReward
+		}
+		if state.xp < 0 {
+			state.xp = 0
+		}
 		if level := merchantLevelForXP(state.xp); level > state.level {
 			oldLevel := state.level
 			state.level = level
@@ -1228,8 +1315,9 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 		}
 	} else {
 		remaining, changed := player.inventory.Add(result)
+		var slotBuf [64]byte
 		for _, slot := range changed {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(slotBuf[:0])))
 		}
 		if remaining > 0 {
 			drop := result
@@ -1246,20 +1334,30 @@ func (s *Server) merchantResultClick(player *session, backing merchantSlotBackin
 
 // merchantStillValid 检查窗口对应的商人仍存在、存活且在交互距离内。
 func (s *Server) merchantStillValid(player *session, state *merchantState) bool {
-	mobID, dim, x, y, z := state.target()
-	px, py, pz, _, _ := player.playerPosition()
-	if math.Hypot(px-x, pz-z) > 8 || math.Abs(py-y) > 5 {
+	if s == nil || player == nil || state == nil || player.isDead() ||
+		player.gameModeID() == uint8(config.GameModeSpectator) {
+		return false
+	}
+	mobID, dim, _, _, _ := state.target()
+	px, _, pz, _, _ := player.playerPosition()
+	if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
 		return false
 	}
 	s.entityMu.Lock()
 	m := s.mobs[mobID]
-	valid := m != nil && !m.Dead && m.Dim == dim && m.Dim == player.dimensionID()
+	var mx, mz float64
+	valid := m != nil && !m.Dead && m.Dim == dim && m.Dim == player.dimensionID() &&
+		isFiniteFloat64(m.X) && isFiniteFloat64(m.Z)
+	if valid {
+		mx, mz = m.X, m.Z
+	}
 	s.entityMu.Unlock()
 	if !valid {
 		return false
 	}
-	// 村庄英雄效果可能在窗口打开期间获得或失效：等级变化时重发报价包，
-	// 让客户端显示的购买数量与结算一致。
+	if math.Hypot(px-mx, pz-mz) > 8 {
+		return false
+	}
 	s.merchantSyncPrices(player, state)
 	return true
 }
@@ -1276,6 +1374,11 @@ func (s *Server) storeMerchantState(state *merchantState) {
 	state.mu.Unlock()
 	s.entityMu.Lock()
 	if m := s.mobs[mobID]; m != nil {
+		for i := range offers {
+			if i < len(m.TradeOffers) && m.TradeOffers[i].Uses > offers[i].Uses {
+				offers[i].Uses = m.TradeOffers[i].Uses
+			}
+		}
 		m.TradeOffers = offers
 		m.TradeLevel = level
 		m.TradeXP = xp
@@ -1297,13 +1400,14 @@ func (s *Server) closeMerchant(player *session, container *containerState) {
 		container.slots[i] = item.Empty()
 	}
 	container.mu.Unlock()
+	var slotBuf [64]byte
 	for _, stack := range inputs {
 		if stack.IsEmpty() {
 			continue
 		}
 		remaining, changed := player.inventory.Add(stack)
 		for _, slot := range changed {
-			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(nil)))
+			player.tryWrite(protocol.EncodeSetPlayerInventory(int32(slot), player.inventory.Get(slot).AppendSlot(slotBuf[:0])))
 		}
 		if remaining > 0 {
 			stack.Count = remaining

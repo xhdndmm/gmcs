@@ -166,14 +166,14 @@ type worldEventManager struct {
 	// （每 trialChamberScanInterval tick 一次）。
 	trialChamberScanCounter int
 	// raids 是进行中的袭击（受 raidMu 保护，持久化到 raids.json）。
-	raidMu  sync.Mutex
-	raids   map[int32]*raidState
-	raidSeq int32
-	// dragonFight 状态持久化（level.json 的 dragon_fight 字段）。
-	dragonFightMu          sync.Mutex
+	raidMu                 sync.Mutex
+	raids                  map[int32]*raidState
+	raidSeq                int32
 	dragonKilled           bool
 	dragonPreviouslyKilled bool
-	dragonGateways         []int
+	// dragonFight 状态持久化（level.json 的 dragon_fight 字段）。
+	dragonFightMu  sync.Mutex
+	dragonGateways []int
 	// patrols 是活动巡逻队与巡逻生成冷却（受 patrolMu 保护；内存态，
 	// 不持久化，见 patrol.go）。
 	patrolMu       sync.Mutex

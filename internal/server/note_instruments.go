@@ -6,6 +6,12 @@
 
 package server
 
+import (
+	"sync"
+
+	"gmcs/internal/registry"
+)
+
 var noteBlockInstruments = map[string]string{
 	"minecraft:acacia_button":                       "harp",
 	"minecraft:acacia_door":                         "bass",
@@ -1211,3 +1217,59 @@ var noteInstrumentIDByName = func() map[string]uint8 {
 	}
 	return m
 }()
+
+// r1509NoteInstrumentIDByBlockNameCache maps block namespace names directly to
+// uint8 instrument IDs in a single hash lookup (built lazily on first use).
+var r1509NoteInstrumentIDByBlockNameCache = sync.OnceValue(func() map[string]uint8 {
+	m := make(map[string]uint8, len(noteBlockInstruments))
+	for blockName, instName := range noteBlockInstruments {
+		if id, ok := noteInstrumentIDByName[instName]; ok {
+			m[blockName] = id
+		}
+	}
+	return m
+})
+
+// r1509NoteInstrumentByBlockStateCache is a flat O(1) lookup slice indexed by
+// global block state ID, eliminating binary search and map lookups on hot paths.
+var r1509NoteInstrumentByBlockStateCache = sync.OnceValue(func() []uint8 {
+	byName := r1509NoteInstrumentIDByBlockNameCache()
+	maxState := 0
+	for s := 0; s <= 0xFFFF; s++ {
+		if _, ok := registry.BlockNameByState(uint16(s)); ok {
+			maxState = s
+		}
+	}
+	table := make([]uint8, maxState+1)
+	for s := 0; s <= maxState; s++ {
+		if name, ok := registry.BlockNameByState(uint16(s)); ok {
+			table[s] = byName[name]
+		}
+	}
+	return table
+})
+
+// r1509NoteInstrumentID returns the instrument ID for state in O(1) time.
+func r1509NoteInstrumentID(state uint16) uint8 {
+	table := r1509NoteInstrumentByBlockStateCache()
+	if int(state) < len(table) {
+		return table[state]
+	}
+	return noteInstrumentHarp
+}
+
+// r1509NoteInstrumentName returns the instrument name for state in O(1) time.
+func r1509NoteInstrumentName(state uint16) string {
+	id := r1509NoteInstrumentID(state)
+	if id < noteInstrumentCount {
+		return noteInstrumentNames[id]
+	}
+	return "harp"
+}
+
+// r1509NoteInstrumentIDFromName resolves a block namespace name to its
+// instrument ID in a single map lookup.
+func r1509NoteInstrumentIDFromName(blockName string) (uint8, bool) {
+	id, ok := r1509NoteInstrumentIDByBlockNameCache()[blockName]
+	return id, ok
+}

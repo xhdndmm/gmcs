@@ -4,7 +4,12 @@
 
 package world
 
+import "math"
+
 func abs(value int) int {
+	if value == math.MinInt {
+		return math.MaxInt
+	}
 	if value < 0 {
 		return -value
 	}

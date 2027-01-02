@@ -216,27 +216,30 @@ func (s Stack) WithoutComponent(id int32) Stack {
 	if len(s.Components) == 0 {
 		return s
 	}
-	found := false
-	for _, entry := range s.Components {
-		if entry.ID == id {
-			found = true
-			break
+	idx := -1
+	normalized := len(s.Components) <= 64
+	var prev int32
+	for i, entry := range s.Components {
+		if entry.ID <= 0 || len(entry.Data) > maxRawComponentSize || (i > 0 && entry.ID <= prev) {
+			normalized = false
+		}
+		prev = entry.ID
+		if entry.ID == id && idx < 0 {
+			idx = i
 		}
 	}
-	if !found {
+	if idx < 0 {
 		return s
 	}
 	clone := s
-	if componentsNormalized(s.Components) {
-		out := make([]RawComponent, 0, len(s.Components)-1)
-		for _, entry := range s.Components {
-			if entry.ID != id {
-				out = append(out, entry)
-			}
+	if normalized {
+		if len(s.Components) == 1 {
+			clone.Components = nil
+			return clone
 		}
-		if len(out) == 0 {
-			out = nil
-		}
+		out := make([]RawComponent, len(s.Components)-1)
+		copy(out, s.Components[:idx])
+		copy(out[idx:], s.Components[idx+1:])
 		clone.Components = out
 		return clone
 	}

@@ -86,6 +86,9 @@ type brewingTables struct {
 	ingSlotByItem []uint8
 	// potionMixTable[fromPotion][ingSlot-1] = toPotion+1；0 表示无对应配方（热路径查询）。
 	potionMixTable [brewingPotionCount][]uint8
+	// r1601PotionMixFlat / r1601PotionMixStride 为单次连续扁平索引视图。
+	r1601PotionMixFlat   []uint8
+	r1601PotionMixStride int
 	// potionMixes 保留完整药水配方映射（供包内测试校验条目数；热路径查询走 potionMixTable）。
 	potionMixes map[uint64]int32
 	// containerMixes 为全部容器配方（原版固定 2 条）。
@@ -236,6 +239,8 @@ var brewingTableData = sync.OnceValue(func() *brewingTables {
 	numSlots := len(ingSlot)
 	if numSlots > 0 {
 		flat := make([]uint8, brewingPotionCount*numSlots)
+		tables.r1601PotionMixFlat = flat
+		tables.r1601PotionMixStride = numSlots
 		for p := 0; p < brewingPotionCount; p++ {
 			tables.potionMixTable[p] = flat[p*numSlots : (p+1)*numSlots]
 		}
@@ -252,8 +257,11 @@ var brewingTableData = sync.OnceValue(func() *brewingTables {
 // BrewingIsIngredient 报告物品是否可用作酿造材料
 // （原版 PotionBrewing.isIngredient：药水材料或容器材料）。
 func BrewingIsIngredient(itemID int32) bool {
+	if itemID < 0 {
+		return false
+	}
 	tables := brewingTableData()
-	return itemID >= 0 && int(itemID) < len(tables.ingSlotByItem) && tables.ingSlotByItem[itemID] != 0
+	return uint(itemID) < uint(len(tables.ingSlotByItem)) && tables.ingSlotByItem[itemID] != 0
 }
 
 // BrewingIsContainerItem 报告物品是否是药水容器
@@ -269,7 +277,21 @@ func BrewingIsContainerItem(itemID int32) bool {
 // BrewingContainerMix 查找容器配方：输入瓶子物品 + 材料 → 目标瓶子物品
 // （药水种类保留）。未命中返回 (0, false)。
 func BrewingContainerMix(inputItem, ingredientItem int32) (int32, bool) {
+	if inputItem < 0 || ingredientItem < 0 {
+		return 0, false
+	}
 	tables := brewingTableData()
+	if tables.containerMixCount == 2 {
+		m0 := tables.containerMixes[0]
+		if m0.from == inputItem && m0.ing == ingredientItem {
+			return m0.to, true
+		}
+		m1 := tables.containerMixes[1]
+		if m1.from == inputItem && m1.ing == ingredientItem {
+			return m1.to, true
+		}
+		return 0, false
+	}
 	for i := 0; i < tables.containerMixCount; i++ {
 		m := tables.containerMixes[i]
 		if m.from == inputItem && m.ing == ingredientItem {
@@ -282,18 +304,18 @@ func BrewingContainerMix(inputItem, ingredientItem int32) (int32, bool) {
 // BrewingPotionMix 查找药水配方：输入药水 + 材料 → 目标药水。
 // 未命中返回 (0, false)。
 func BrewingPotionMix(inputPotion, ingredientItem int32) (int32, bool) {
-	if inputPotion < 0 || inputPotion >= brewingPotionCount || ingredientItem < 0 {
+	if uint(inputPotion) >= brewingPotionCount || ingredientItem < 0 {
 		return 0, false
 	}
 	tables := brewingTableData()
-	if int(ingredientItem) >= len(tables.ingSlotByItem) {
+	if uint(ingredientItem) >= uint(len(tables.ingSlotByItem)) {
 		return 0, false
 	}
 	slot := tables.ingSlotByItem[ingredientItem]
 	if slot == 0 {
 		return 0, false
 	}
-	to := tables.potionMixTable[inputPotion][slot-1]
+	to := tables.r1601PotionMixFlat[int(inputPotion)*tables.r1601PotionMixStride+int(slot-1)]
 	if to == 0 {
 		return 0, false
 	}
@@ -303,19 +325,36 @@ func BrewingPotionMix(inputPotion, ingredientItem int32) (int32, bool) {
 // BrewingHasMix 报告（瓶子物品 + 药水 + 材料）是否存在任一种酿造配方
 // （原版 PotionBrewing.hasMix，材料顺序）。
 func BrewingHasMix(inputItem, inputPotion, ingredientItem int32) bool {
-	tables := brewingTableData()
-	for i := 0; i < tables.containerMixCount; i++ {
-		m := tables.containerMixes[i]
-		if m.from == inputItem && m.ing == ingredientItem {
-			return true
-		}
+	if ingredientItem < 0 {
+		return false
 	}
-	if inputPotion < 0 || inputPotion >= brewingPotionCount || ingredientItem < 0 || int(ingredientItem) >= len(tables.ingSlotByItem) {
+	tables := brewingTableData()
+	if uint(ingredientItem) >= uint(len(tables.ingSlotByItem)) {
 		return false
 	}
 	slot := tables.ingSlotByItem[ingredientItem]
 	if slot == 0 {
 		return false
 	}
-	return tables.potionMixTable[inputPotion][slot-1] != 0
+	if tables.containerMixCount == 2 {
+		m0 := tables.containerMixes[0]
+		if m0.from == inputItem && m0.ing == ingredientItem {
+			return true
+		}
+		m1 := tables.containerMixes[1]
+		if m1.from == inputItem && m1.ing == ingredientItem {
+			return true
+		}
+	} else {
+		for i := 0; i < tables.containerMixCount; i++ {
+			m := tables.containerMixes[i]
+			if m.from == inputItem && m.ing == ingredientItem {
+				return true
+			}
+		}
+	}
+	if uint(inputPotion) >= brewingPotionCount {
+		return false
+	}
+	return tables.r1601PotionMixFlat[int(inputPotion)*tables.r1601PotionMixStride+int(slot-1)] != 0
 }

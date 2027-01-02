@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gmcs/internal/world"
 )
@@ -110,16 +111,18 @@ func parseTimelineJSON(id string, raw []byte) (timelineDefinition, error) {
 			if err := json.Unmarshal(rawVal, &f); err == nil {
 				sorted[i].hasFloat = true
 				sorted[i].floatVal = f
-			}
-			var b bool
-			if err := json.Unmarshal(rawVal, &b); err == nil {
-				sorted[i].hasBool = true
-				sorted[i].boolVal = b
-			}
-			var s string
-			if err := json.Unmarshal(rawVal, &s); err == nil {
-				sorted[i].hasStr = true
-				sorted[i].strVal = s
+			} else {
+				var b bool
+				if err := json.Unmarshal(rawVal, &b); err == nil {
+					sorted[i].hasBool = true
+					sorted[i].boolVal = b
+				} else {
+					var s string
+					if err := json.Unmarshal(rawVal, &s); err == nil {
+						sorted[i].hasStr = true
+						sorted[i].strVal = s
+					}
+				}
 			}
 		}
 		track.Keyframes = sorted
@@ -130,6 +133,11 @@ func parseTimelineJSON(id string, raw []byte) (timelineDefinition, error) {
 	def.Tracks = normalizedTracks
 	return def, nil
 }
+
+var (
+	r1410DefaultTimelinesOnce sync.Once
+	r1410DefaultTimelines     map[string]timelineDefinition
+)
 
 // defaultVanillaTimelines 返回 1.21.11 内置的 4 条原版时间轴定义。
 func defaultVanillaTimelines() map[string]timelineDefinition {
@@ -242,11 +250,18 @@ func defaultVanillaTimelines() map[string]timelineDefinition {
 			}
 		}`,
 	}
-	out := make(map[string]timelineDefinition, len(builtins))
-	for id, raw := range builtins {
-		if def, err := parseTimelineJSON(id, []byte(raw)); err == nil {
-			out[id] = def
+	r1410DefaultTimelinesOnce.Do(func() {
+		parsed := make(map[string]timelineDefinition, len(builtins))
+		for id, raw := range builtins {
+			if def, err := parseTimelineJSON(id, []byte(raw)); err == nil {
+				parsed[id] = def
+			}
 		}
+		r1410DefaultTimelines = parsed
+	})
+	out := make(map[string]timelineDefinition, len(r1410DefaultTimelines))
+	for id, def := range r1410DefaultTimelines {
+		out[id] = def
 	}
 	return out
 }

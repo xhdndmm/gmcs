@@ -111,6 +111,7 @@ func (s *Server) broadcastPlayerMove(player *session) {
 	dim := player.dimensionID()
 	buf := packetBufferPool.Get().(*[]byte)
 	movePacket := protocol.AppendEntityPositionSync((*buf)[:0], player.entityID, x, y, z, 0, 0, 0, yaw, pitch, true)
+	*buf = movePacket
 	s.writeToNearbyPlayers(movePacket, dim, x, z, player)
 	// 身体旋转已经包含在位置同步包里；头部旋转只在偏航角变化时补发。
 	// 直走时偏航角通常不变，跳过重复的 Head Rotation 包可明显减少

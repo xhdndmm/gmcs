@@ -230,13 +230,13 @@ func (s Stack) WithAttackRange(ar AttackRange) Stack {
 		ar.MinCreativeRange > ar.MaxCreativeRange {
 		return s
 	}
-	buf := make([]byte, 0, 24)
-	buf = appendFloat32BE(buf, ar.MinRange)
-	buf = appendFloat32BE(buf, ar.MaxRange)
-	buf = appendFloat32BE(buf, ar.MinCreativeRange)
-	buf = appendFloat32BE(buf, ar.MaxCreativeRange)
-	buf = appendFloat32BE(buf, ar.HitboxMargin)
-	buf = appendFloat32BE(buf, ar.MobFactor)
+	buf := make([]byte, 24)
+	binary.BigEndian.PutUint32(buf[0:4], math.Float32bits(ar.MinRange))
+	binary.BigEndian.PutUint32(buf[4:8], math.Float32bits(ar.MaxRange))
+	binary.BigEndian.PutUint32(buf[8:12], math.Float32bits(ar.MinCreativeRange))
+	binary.BigEndian.PutUint32(buf[12:16], math.Float32bits(ar.MaxCreativeRange))
+	binary.BigEndian.PutUint32(buf[16:20], math.Float32bits(ar.HitboxMargin))
+	binary.BigEndian.PutUint32(buf[20:24], math.Float32bits(ar.MobFactor))
 	return s.WithComponent(ComponentAttackRange, buf)
 }
 
@@ -546,18 +546,14 @@ func (s Stack) WithUseEffects(ue UseEffects) Stack {
 	if !validFloatRange(ue.SpeedMultiplier, 0, 1) {
 		return s
 	}
-	buf := make([]byte, 0, 6)
+	buf := make([]byte, 6)
 	if ue.CanSprint {
-		buf = append(buf, 1)
-	} else {
-		buf = append(buf, 0)
+		buf[0] = 1
 	}
 	if ue.InteractVibrations {
-		buf = append(buf, 1)
-	} else {
-		buf = append(buf, 0)
+		buf[1] = 1
 	}
-	buf = appendFloat32BE(buf, ue.SpeedMultiplier)
+	binary.BigEndian.PutUint32(buf[2:6], math.Float32bits(ue.SpeedMultiplier))
 	return s.WithComponent(ComponentUseEffects, buf)
 }
 

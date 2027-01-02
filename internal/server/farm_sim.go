@@ -6,7 +6,7 @@ package server
 
 import (
 	"math"
-	"sort"
+	"slices"
 
 	"gmcs/internal/world"
 )
@@ -21,11 +21,20 @@ type farmSimBox struct {
 // farmSimRefreshTicks 是模拟范围包围盒的重建间隔。玩家跨区块的频率远高于
 // 此值；缓存 10 tick（0.5 s）只会让最外圈约 2–3 个方块的随机刻稍晚/稍早
 // 发生，不影响随机刻的概率与总量。精确的抽样点判定仍使用实时玩家坐标。
-const farmSimRefreshTicks = 10
+const (
+	farmSimRefreshTicks    = 10
+	maxFarmSimRadiusChunks = 32
+)
 
 // farmSimBoxes 返回玩家模拟范围的合并包围盒。结果缓存在 Server 上，
 // 最多每 farmSimRefreshTicks 重建一次（tick 单线程调用，无需加锁）。
 func (s *Server) farmSimBoxes(players []*session, limit float64) []farmSimBox {
+	if s == nil {
+		return nil
+	}
+	if s == nil {
+		return nil
+	}
 	tick := s.gameTicks.Load()
 	if s.farmBoxesValid && tick-s.farmBoxesTick < farmSimRefreshTicks {
 		return s.farmBoxes
@@ -39,15 +48,23 @@ func (s *Server) farmSimBoxes(players []*session, limit float64) []farmSimBox {
 		s.farmBoxesScratch = boxes
 		return nil
 	}
-	radiusChunks := int(math.Ceil((limit + 12) / 16))
-	if radiusChunks < 1 {
-		radiusChunks = 1
+	radiusChunks := 1
+	if isFiniteFloat64(limit) && limit > 0 {
+		raw := math.Ceil((limit + 12) / 16)
+		if raw > float64(maxFarmSimRadiusChunks) {
+			radiusChunks = maxFarmSimRadiusChunks
+		} else if raw > 1 {
+			radiusChunks = int(raw)
+		}
 	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() {
 			continue
 		}
 		px, _, pz, _, _ := player.playerPosition()
+		if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
+			continue
+		}
 		cx := int(math.Floor(px)) >> 4
 		cz := int(math.Floor(pz)) >> 4
 		boxes = append(boxes, farmSimBox{
@@ -74,6 +91,28 @@ func farmSimBoxLess(a, b farmSimBox) bool {
 	return a.minCZ < b.minCZ
 }
 
+func r1907FarmSimBoxCmp(a, b farmSimBox) int {
+	if a.dim != b.dim {
+		if a.dim < b.dim {
+			return -1
+		}
+		return 1
+	}
+	if a.minCX != b.minCX {
+		if a.minCX < b.minCX {
+			return -1
+		}
+		return 1
+	}
+	if a.minCZ != b.minCZ {
+		if a.minCZ < b.minCZ {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // mergeFarmSimBoxes 把同维度相交（或相邻）的包围盒合并，减少每 section 的
 // 包含判断次数。玩家聚在一起时通常只会得到 1 个盒子。
 func mergeFarmSimBoxes(boxes []farmSimBox) []farmSimBox {
@@ -91,9 +130,7 @@ func mergeFarmSimBoxes(boxes []farmSimBox) []farmSimBox {
 			boxes[j+1] = cur
 		}
 	} else {
-		sort.Slice(boxes, func(i, j int) bool {
-			return farmSimBoxLess(boxes[i], boxes[j])
-		})
+		slices.SortFunc(boxes, r1907FarmSimBoxCmp)
 	}
 	merged := boxes[:1]
 	for _, box := range boxes[1:] {
@@ -116,6 +153,9 @@ func farmSimBoxContains(boxes []farmSimBox, dim world.Dimension, cx, cz int) boo
 	if boxes == nil {
 		// 无玩家：保持旧的确定性路径（全部推进）。
 		return true
+	}
+	if len(boxes) == 0 {
+		return false
 	}
 	for _, box := range boxes {
 		if box.dim != dim {

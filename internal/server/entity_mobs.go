@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -21,9 +22,37 @@ import (
 
 // mobDoorAt 查找 (x,z) 列上靠近 fromY 的门，返回门下格坐标与状态。
 func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	if w == nil || !finiteFloat(fromY) {
+		return [3]int{}, 0, "", false
+	}
 	start := int(math.Floor(fromY)) + 2
-	for y := start; y >= start-4 && y >= world.WorldMinY; y-- {
-		state := w.BlockAtNoLoad(x, y, z)
+	loopLow := start - 4
+	if loopLow < world.WorldMinY {
+		loopLow = world.WorldMinY
+	}
+	if start < loopLow {
+		return [3]int{}, 0, "", false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return [3]int{}, 0, "", false
+	}
+	readLow := loopLow - 1
+	if readLow < world.WorldMinY {
+		readLow = world.WorldMinY
+	}
+	var colBuf [6]uint16
+	need := start - readLow + 1
+	n := chunk.CopyColumn(x&15, readLow, start, z&15, colBuf[:need])
+	for y := start; y >= loopLow; y-- {
+		idx := y - readLow
+		if idx >= n {
+			continue
+		}
+		state := colBuf[idx]
+		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagDoor == 0 {
+			continue
+		}
 		name, ok := s.blockNameOf(state)
 		if !ok || !isDoorState(state) {
 			continue
@@ -31,7 +60,17 @@ func (s *Server) mobDoorAt(w *world.World, x, z int, fromY float64) ([3]int, uin
 		half, _ := doorHalfOf(name, state)
 		if half == 1 {
 			y--
-			state = w.BlockAtNoLoad(x, y, z)
+			if y < world.WorldMinY {
+				return [3]int{}, 0, "", false
+			}
+			belowIdx := y - readLow
+			if belowIdx < 0 || belowIdx >= n {
+				return [3]int{}, 0, "", false
+			}
+			state = colBuf[belowIdx]
+			if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagDoor == 0 {
+				return [3]int{}, 0, "", false
+			}
 		}
 		if name, ok = s.blockNameOf(state); !ok || !isDoorState(state) {
 			return [3]int{}, 0, "", false
@@ -109,33 +148,49 @@ func (s *Server) advanceMobDoorClose(w *world.World, m *mob) {
 // 调用方必须持有 entityMu。
 func (s *Server) closeMobDoor(w *world.World, m *mob, pos [3]int) {
 	state := w.BlockAtNoLoad(pos[0], pos[1], pos[2])
-	name, ok := s.blockNameOf(state)
-	if !ok {
+	f := aiStateFlagOf(state)
+	if f&(aiStateFlagDoor|aiStateFlagFenceGate) == 0 {
 		return
 	}
-	if _, door := registry.PlacementDoors[name]; door {
+	if f&aiStateFlagDoor != 0 {
 		s.setDoorOpen(w, m.Dim, pos, state, false)
 		return
 	}
-	if _, gate := registry.PlacementFenceGates[name]; gate {
-		s.setFenceGateOpen(w, m.Dim, pos, state, false)
-	}
+	s.setFenceGateOpen(w, m.Dim, pos, state, false)
 }
 
 // mobFenceGateAt 查找 (x,z) 列上脚部附近的栅栏门，返回门坐标、状态与方块名。
 // 栅栏门是单格方块（碰撞盒 1.5 格高），因此只检查脚部上下各 1 格。
 func (s *Server) mobFenceGateAt(w *world.World, x, z int, fromY float64) ([3]int, uint16, string, bool) {
+	if w == nil || !finiteFloat(fromY) {
+		return [3]int{}, 0, "", false
+	}
 	start := int(math.Floor(fromY)) + 1
-	for y := start; y >= start-2 && y >= world.WorldMinY; y-- {
-		state := w.BlockAtNoLoad(x, y, z)
-		if state == world.AirBlock {
+	low := start - 2
+	if low < world.WorldMinY {
+		low = world.WorldMinY
+	}
+	if start < low {
+		return [3]int{}, 0, "", false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return [3]int{}, 0, "", false
+	}
+	var colBuf [3]uint16
+	need := start - low + 1
+	n := chunk.CopyColumn(x&15, low, start, z&15, colBuf[:need])
+	for y := start; y >= low; y-- {
+		idx := y - low
+		if idx >= n {
+			continue
+		}
+		state := colBuf[idx]
+		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagFenceGate == 0 {
 			continue
 		}
 		name, ok := s.blockNameOf(state)
 		if !ok {
-			continue
-		}
-		if _, gate := registry.PlacementFenceGates[name]; !gate {
 			continue
 		}
 		return [3]int{x, y, z}, state, name, true
@@ -168,20 +223,53 @@ func fenceGateIsOpenState(name string, state uint16) bool {
 // 格），返回坐标、状态与方块名。低于脚部的活板门不在此范围（如果生物正
 // 站在关闭的上半格活板门上，它已经是地面而不是障碍）。
 func (s *Server) mobTrapdoorAt(w *world.World, x, z int, fromY float64, height int) ([3]int, uint16, string, bool) {
+	if w == nil || !finiteFloat(fromY) {
+		return [3]int{}, 0, "", false
+	}
 	feet := int(math.Floor(fromY))
 	if height <= 0 {
 		height = 1
 	}
-	for y := feet + height - 1; y >= feet && y >= world.WorldMinY; y-- {
+	top := feet + height - 1
+	low := feet
+	if low < world.WorldMinY {
+		low = world.WorldMinY
+	}
+	if top < low {
+		return [3]int{}, 0, "", false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return [3]int{}, 0, "", false
+	}
+	need := top - low + 1
+	var colBuf [8]uint16
+	if need <= len(colBuf) {
+		n := chunk.CopyColumn(x&15, low, top, z&15, colBuf[:need])
+		for y := top; y >= low; y-- {
+			idx := y - low
+			if idx >= n {
+				continue
+			}
+			state := colBuf[idx]
+			if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagTrapdoor == 0 {
+				continue
+			}
+			name, ok := s.blockNameOf(state)
+			if !ok {
+				continue
+			}
+			return [3]int{x, y, z}, state, name, true
+		}
+		return [3]int{}, 0, "", false
+	}
+	for y := top; y >= low; y-- {
 		state := w.BlockAtNoLoad(x, y, z)
-		if state == world.AirBlock {
+		if state == world.AirBlock || aiStateFlagOf(state)&aiStateFlagTrapdoor == 0 {
 			continue
 		}
 		name, ok := s.blockNameOf(state)
 		if !ok {
-			continue
-		}
-		if _, trapdoor := registry.PlacementTrapdoors[name]; !trapdoor {
 			continue
 		}
 		return [3]int{x, y, z}, state, name, true
@@ -413,8 +501,10 @@ func (s *Server) mobPathBodyPassable(state uint16, allowWater bool) bool {
 	if isLavaState(state) {
 		return false
 	}
-	if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
-		return true
+	if aiStateFlagOf(state)&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
+		if name, ok := s.blockNameOf(state); ok && s.mobOpenablePassable(name, state) {
+			return true
+		}
 	}
 	return len(registry.BlockStateShape(state)) == 0
 }
@@ -480,6 +570,9 @@ func (s *Server) mobGround3DPassable(w *world.World, kind mobKind, x, y, z int) 
 // targetY 仅在目标列不可站立（如玩家悬空）时作为到达判定的参考高度。
 // 调用方必须持有 entityMu。
 func (s *Server) navigateMob(w *world.World, m *mob, targetX, targetY, targetZ, speed float64) bool {
+	if w == nil || m == nil || !finiteFloat(targetX) || !finiteFloat(targetY) || !finiteFloat(targetZ) || !finiteFloat(speed) {
+		return false
+	}
 	if m.PathCooldown > 0 {
 		m.PathCooldown--
 	}
@@ -576,6 +669,9 @@ func (s *Server) followMobPath(w *world.World, m *mob, speed float64) bool {
 // 空气/水/岩浆先判并携带“上方方块是空气”的结果：常见落地路径只需 2 次
 // 列读取，且不再对空气逐格做方块名二分查找（门判定只在非流体候选上做）。
 func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (float64, bool) {
+	if w == nil || m == nil || !finiteFloat(fromY) {
+		return 0, false
+	}
 	// 气泡柱内的生物由柱体垂直推动（mobBubbleColumnStep）决定高度：AI 水平
 	// 移动（fromY 就是生物当前高度）沿用该高度，避免地面吸附把上浮/下拽中的
 	// 生物重新拉回柱底或柱顶而抵消推动。气泡柱方块不阻挡移动，但周围实心
@@ -641,51 +737,51 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 			aboveAir, aboveKnown = state == world.AirBlock, true
 			continue
 		}
-		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：只在候选上解析方块名（二分）。
-		if name, ok := s.blockNameOf(state); ok {
-			_, door := registry.PlacementDoors[name]
-			_, gate := registry.PlacementFenceGates[name]
-			if door || gate {
-				if s.mobOpenablePassable(name, state) {
-					// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
-					// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
-					// 找不到可站立面，生物因此无法穿过已打开的门。
-					aboveState = state
-					aboveAir, aboveKnown = true, true
-					continue
+		// 非空气/水/岩浆的方块才可能是门/栅栏门/活板门：先查状态位图，避免对普通方块做二分查表。
+		if f := aiStateFlagOf(state); f&aiStateFlagOpenableMask != 0 {
+			if name, ok := s.blockNameOf(state); ok {
+				if f&(aiStateFlagDoor|aiStateFlagFenceGate) != 0 {
+					if s.mobOpenablePassable(name, state) {
+						// 打开的门/栅栏门没有碰撞：按“可穿过”处理（等价于其上方为空气）。
+						// 旧实现把 aboveAir 置为 false，门正下方就是地面时整列都会
+						// 找不到可站立面，生物因此无法穿过已打开的门。
+						aboveState = state
+						aboveAir, aboveKnown = true, true
+						continue
+					}
+					if y >= feetBlock {
+						// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
+						// 也不能把门顶当成一格台阶踩上去。
+						return 0, false
+					}
 				}
-				if y >= feetBlock {
-					// 关闭的门（含铁门）/栅栏门碰撞形状满格：脚部及以上穿不过去，
-					// 也不能把门顶当成一格台阶踩上去。
-					return 0, false
-				}
-			}
-			if _, trapdoor := registry.PlacementTrapdoors[name]; trapdoor {
-				// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
-				//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
-				//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
-				//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
-				//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
-				//     方块逻辑（可以站在板上，不能从板下钻过去）。
-				switch {
-				case trapdoorIsOpenState(name, state):
-					if y >= feetBlock {
-						return 0, false
-					}
-				case trapdoorClosedBottom(name, state):
-					top := float64(y) + trapdoorSlabHeight
-					if top <= float64(feetBlock)+mobStepHeight {
-						return top, true
-					}
-					if y >= feetBlock {
-						return 0, false
-					}
-				default:
-					// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
-					// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
-					// 板顶当成可站立面）。
-					if y >= feetBlock {
-						return 0, false
+				if f&aiStateFlagTrapdoor != 0 {
+					// 活板门按上下通行规则（原版 TrapDoorBlock.getShape 近似）：
+					//   - 打开：竖直薄板占满整格高度，脚部及以上完全阻挡；
+					//   - 关闭的下半格：厚 3/16 的底板，板顶不高于一个台阶时直接
+					//     踩上去（站立面 = 板顶）；高过台阶时仍是身体高度的障碍；
+					//   - 关闭的上半格（贴顶薄板）：头顶净空不足，交给下面的实心
+					//     方块逻辑（可以站在板上，不能从板下钻过去）。
+					switch {
+					case trapdoorIsOpenState(name, state):
+						if y >= feetBlock {
+							return 0, false
+						}
+					case trapdoorClosedBottom(name, state):
+						top := float64(y) + trapdoorSlabHeight
+						if top <= float64(feetBlock)+mobStepHeight {
+							return top, true
+						}
+						if y >= feetBlock {
+							return 0, false
+						}
+					default:
+						// 关闭的上半格：板贴在格子顶部，身体高度的净空不足，脚部
+						// 及以上直接阻挡；低于脚部时不在此处理（上方逻辑会把
+						// 板顶当成可站立面）。
+						if y >= feetBlock {
+							return 0, false
+						}
 					}
 				}
 			}
@@ -706,6 +802,9 @@ func (s *Server) mobGroundY(w *world.World, m *mob, x, z int, fromY float64) (fl
 // （允许上跳 1 格、下落最多 3 格），成功时更新位置。
 // 调用方必须持有 entityMu。
 func (s *Server) tryMoveMob(w *world.World, m *mob, newX, newZ float64) bool {
+	if w == nil || m == nil || !finiteFloat(newX) || !finiteFloat(newZ) {
+		return false
+	}
 	if !s.insideBorder(newX, newZ) {
 		return false
 	}
@@ -920,8 +1019,16 @@ func (s *Server) waterBodyAt(w *world.World, x, y, z float64) bool {
 		return false
 	}
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	return isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(y)), bz)) &&
-		isWaterState(w.BlockAtNoLoad(bx, int(math.Floor(y+0.5)), bz))
+	chunk := w.LoadedChunk(bx>>4, bz>>4)
+	if chunk == nil {
+		return false
+	}
+	y1, y2 := int(math.Floor(y)), int(math.Floor(y+0.5))
+	var col [2]uint16
+	if y1 == y2 {
+		return chunk.CopyColumn(bx&15, y1, y1, bz&15, col[:1]) == 1 && isWaterState(col[0])
+	}
+	return chunk.CopyColumn(bx&15, y1, y2, bz&15, col[:]) == 2 && isWaterState(col[0]) && isWaterState(col[1])
 }
 
 // mobOnStandableGround 报告生物是否站在可站立的地面上且身体不在水中。
@@ -932,12 +1039,20 @@ func mobOnStandableGround(w *world.World, m *mob) bool {
 		return false
 	}
 	x, z := int(math.Floor(m.X)), int(math.Floor(m.Z))
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return false
+	}
 	y := int(math.Floor(m.Y))
-	below := w.BlockAtNoLoad(x, y-1, z)
+	var col [3]uint16
+	if chunk.CopyColumn(x&15, y-1, y+1, z&15, col[:]) < 3 {
+		return false
+	}
+	below := col[0]
 	if below == world.AirBlock || isWaterState(below) || isLavaState(below) {
 		return false
 	}
-	return !isWaterState(w.BlockAtNoLoad(x, y, z)) && !isWaterState(w.BlockAtNoLoad(x, y+1, z))
+	return !isWaterState(col[1]) && !isWaterState(col[2])
 }
 
 // attackPathClear 粗略检查两点（眼睛高度）之间是否被方块挡住：
@@ -960,6 +1075,9 @@ func attackPathClear(w *world.World, fromX, fromY, fromZ, toX, toY, toZ float64)
 // 击退附魔每级 +0.5 格）。调用方必须持有 entityMu；
 // 返回位置同步包（无法移动时为 nil）。
 func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
+	if s == nil || m == nil || !finiteFloat(fromX) || !finiteFloat(fromZ) || !finiteFloat(distance) {
+		return nil
+	}
 	// 原版 LivingEntity.knockback：strength *= 1 - knockback_resistance，
 	// 衰减到 0 时完全不移动（铁傀儡/监守者免疫普通击退）。
 	if resistance := mobKinds[m.Kind].knockbackResistance; resistance > 0 {
@@ -980,6 +1098,9 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 		return nil
 	}
 	w := s.worldFor(m.Dim)
+	if w == nil {
+		return nil
+	}
 	blockX, blockZ := int(math.Floor(newX)), int(math.Floor(newZ))
 	groundY, ok := s.mobGroundY(w, m, blockX, blockZ, m.Y)
 	if !ok || math.Abs(groundY-m.Y) > 1.1 {
@@ -992,6 +1113,9 @@ func (s *Server) knockbackMob(m *mob, fromX, fromZ, distance float64) []byte {
 // playerLooksAtMob 报告玩家视线（yaw/pitch）是否对准生物：用于末影人的
 // “被注视”判定（近似原版：视线夹角小于约 8°，距离 ≤ 24 格，视线无遮挡）。
 func playerLooksAtMob(player *session, m *mob) bool {
+	if player == nil || m == nil || player.server == nil {
+		return false
+	}
 	px, py, pz, yaw, pitch := player.playerPosition()
 	dx := m.X - px
 	dy := (m.Y + mobEyeHeight) - (py + player.eyeHeight())
@@ -1237,18 +1361,42 @@ func (s *Server) caveSpawnFloor(w *world.World, x, z int) (int, bool) {
 	if !ok || !column.HasSolid {
 		return 0, false
 	}
+	minY := world.WorldMinY + 1
+	maxY := column.SolidY - 1
+	if maxY < minY {
+		return 0, false
+	}
+	chunk := w.LoadedChunk(x>>4, z>>4)
+	if chunk == nil {
+		return 0, false
+	}
 	chosen, count := 0, 0
-	for y := column.SolidY - 1; y >= world.WorldMinY+1; y-- {
-		floor := w.BlockAtNoLoad(x, y-1, z)
-		if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
+	var buf [66]uint16
+	for winHi := maxY; winHi >= minY; winHi -= 64 {
+		winLo := winHi - 63
+		if winLo < minY {
+			winLo = minY
+		}
+		readLo := winLo - 1
+		readHi := winHi + 1
+		need := readHi - readLo + 1
+		n := chunk.CopyColumn(x&15, readLo, readHi, z&15, buf[:need])
+		if n < need {
 			continue
 		}
-		if w.BlockAtNoLoad(x, y, z) != world.AirBlock || w.BlockAtNoLoad(x, y+1, z) != world.AirBlock {
-			continue
-		}
-		count++
-		if s.nextRandom()%uint64(count) == 0 {
-			chosen = y
+		for y := winHi; y >= winLo; y-- {
+			idx := y - readLo
+			floor := buf[idx-1]
+			if floor == world.AirBlock || isWaterState(floor) || isLavaState(floor) {
+				continue
+			}
+			if buf[idx] != world.AirBlock || buf[idx+1] != world.AirBlock {
+				continue
+			}
+			count++
+			if s.nextRandom()%uint64(count) == 0 {
+				chosen = y
+			}
 		}
 	}
 	return chosen, count > 0
@@ -1547,21 +1695,29 @@ func (s *Server) pickCaveHostileKind() (mobKind, bool) {
 	return 0, false
 }
 
+var (
+	r2105SpawnPassiveKinds          = []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit, mobCat, mobOcelot, mobHorse, mobDonkey, mobCamel, mobMooshroom, mobSniffer, mobArmadillo}
+	r2105SpawnNetherHostileKinds    = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast, mobZombifiedPiglin, mobStrider}
+	r2105SpawnEndHostileKinds       = []mobKind{mobEnderman}
+	r2105SpawnOverworldHostileKinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime, mobZombifiedPiglin}
+	r2105AquaticSpawnKinds          = []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
+)
+
 // pickSpawnKind 按权重挑选一种可生成的生物：hostile 为 true 时挑选敌对
 // 生物（僵尸/骷髅/苦力怕/蜘蛛/末影人），否则挑选被动生物（牛/猪/羊）。
 // 无可用种类时返回 false。
 func (s *Server) pickSpawnKind(dim world.Dimension, hostile bool) (mobKind, bool) {
-	kinds := []mobKind{mobCow, mobPig, mobSheep, mobChicken, mobRabbit, mobCat, mobOcelot, mobHorse, mobDonkey, mobCamel, mobMooshroom, mobSniffer, mobArmadillo}
+	kinds := r2105SpawnPassiveKinds
 	if hostile {
 		switch dim {
 		case world.DimensionNether:
 			// 下界：凋灵骷髅与岩浆怪（其余下界生物尚未移植）。
-			kinds = []mobKind{mobWitherSkeleton, mobMagmaCube, mobPiglin, mobHoglin, mobZoglin, mobBlaze, mobGhast, mobZombifiedPiglin, mobStrider}
+			kinds = r2105SpawnNetherHostileKinds
 		case world.DimensionEnd:
 			// 末地：自然敌对生成只有末影人。
-			kinds = []mobKind{mobEnderman}
+			kinds = r2105SpawnEndHostileKinds
 		default:
-			kinds = []mobKind{mobZombie, mobSkeleton, mobCreeper, mobSpider, mobEnderman, mobHusk, mobStray, mobDrowned, mobZombieVillager, mobSlime, mobZombifiedPiglin}
+			kinds = r2105SpawnOverworldHostileKinds
 		}
 	}
 	total := 0
@@ -1610,19 +1766,17 @@ func (s *Server) pickAquaticKind() (mobKind, bool) {
 // pickAquaticKindForBiome 按群系权重挑选一种水生生物（海豚按海洋群系细分权重）。
 // 无可用种类（注册表缺失）时返回 false。
 func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mobKind, bool) {
-	kinds := []mobKind{mobCod, mobSalmon, mobTropicalFish, mobSquid, mobDolphin, mobAxolotl, mobTadpole, mobTurtle, mobPufferfish, mobGlowSquid}
-	weightOf := func(kind mobKind) int {
-		if kind == mobDolphin && biomeKnown {
-			return dolphinBiomeSpawnWeight(biomeName)
-		}
-		return mobKinds[kind].spawnWeight
-	}
+	kinds := r2105AquaticSpawnKinds
 	total := 0
 	for _, kind := range kinds {
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		total += weightOf(kind)
+		if kind == mobDolphin && biomeKnown {
+			total += dolphinBiomeSpawnWeight(biomeName)
+		} else {
+			total += mobKinds[kind].spawnWeight
+		}
 	}
 	if total <= 0 {
 		return mobCod, false
@@ -1632,7 +1786,12 @@ func (s *Server) pickAquaticKindForBiome(biomeName string, biomeKnown bool) (mob
 		if _, ok := s.mobTypeIDs[kind]; !ok {
 			continue
 		}
-		weight := weightOf(kind)
+		var weight int
+		if kind == mobDolphin && biomeKnown {
+			weight = dolphinBiomeSpawnWeight(biomeName)
+		} else {
+			weight = mobKinds[kind].spawnWeight
+		}
 		if weight <= 0 {
 			continue
 		}
@@ -1797,13 +1956,19 @@ var catCollarDyeColors = map[string]uint8{
 	"minecraft:black_dye":      15,
 }
 
+var r2105CatCollarDyeIDs = sync.OnceValue(func() map[int32]uint8 {
+	m := make(map[int32]uint8, len(catCollarDyeColors))
+	for name, color := range catCollarDyeColors {
+		if id, err := registry.ItemID(name); err == nil {
+			m[id] = color
+		}
+	}
+	return m
+})
+
 // catCollarColorForStack 返回染料对应的 DyeColor 序号；非染料返回 false。
 func catCollarColorForStack(stack item.Stack) (uint8, bool) {
-	name, ok := registry.ItemName(stack.ItemID)
-	if !ok {
-		return 0, false
-	}
-	color, ok := catCollarDyeColors[name]
+	color, ok := r2105CatCollarDyeIDs()[stack.ItemID]
 	return color, ok
 }
 
@@ -1959,14 +2124,22 @@ const nautilusSaddleEquipmentSlot byte = 7
 // m.Saddle 布尔值只是服务端状态，跟踪玩家需要这个槽位数据。注意猪没有鞍
 // 元数据字段：索引 17 是 DATA_BOOST_TIME（VarInt），向它发送鞍状态会写进
 // 客户端的胡萝卜钓竿加速计时。
-func mobSaddleEquipmentPacket(id int32) []byte {
+var r2105SaddleSlotData = sync.OnceValue(func() []byte {
 	saddle, err := item.FromName("minecraft:saddle", 1)
 	if err != nil {
 		return nil
 	}
+	return saddle.AppendSlot(nil)
+})
+
+func mobSaddleEquipmentPacket(id int32) []byte {
+	data := r2105SaddleSlotData()
+	if data == nil {
+		return nil
+	}
 	return protocol.EncodeSetEquipment(id, []protocol.EquipmentSlotEntry{{
 		Slot: nautilusSaddleEquipmentSlot,
-		Data: saddle.AppendSlot(nil),
+		Data: data,
 	}})
 }
 
@@ -2212,7 +2385,7 @@ func (s *Server) breakArmorStandLocked(m *mob, dropStandItem, dropEquipment bool
 // armorStandCauseDamageLocked 对应 ArmorStand.causeDamage：伤害把生命值降到
 // 0.5 或以下时按玩家破坏处理，否则只扣生命值。
 func (s *Server) armorStandCauseDamageLocked(m *mob, amount float32, packets *[][]byte) bool {
-	if m == nil || amount <= 0 || m.Dead {
+	if m == nil || !finiteFloat(float64(amount)) || amount <= 0 || m.Dead {
 		return true
 	}
 	if m.Health-amount <= 0.5 {
@@ -3144,6 +3317,9 @@ func (s *Server) addMobSpawnFull(dim world.Dimension, kind mobKind, x, y, z floa
 // 经验球发送给新加入的玩家，并把这些实体登记进该玩家的跟踪集
 // （范围外的实体在玩家靠近时由 tickEntityTracking 补发）。
 func (s *Server) sendExistingEntities(player *session) error {
+	if s == nil || player == nil {
+		return nil
+	}
 	dim := player.dimensionID()
 	px, _, pz, _, _ := player.playerPosition()
 	s.entityMu.Lock()
@@ -3238,7 +3414,7 @@ func (s *Server) sendExistingEntities(player *session) error {
 
 // handleAttack 处理玩家攻击实体（Interact 包的 attack 动作）。
 func (s *Server) handleAttack(player *session, targetID int32) {
-	if player.isDead() {
+	if s == nil || player == nil || player.isDead() {
 		return
 	}
 	if player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -3415,6 +3591,10 @@ func (s *Server) handleAttack(player *session, targetID int32) {
 	}
 	// Wither 半血后的护甲阶段按倍率减伤。
 	damage *= mobDamageMultiplier(m)
+	if !finiteFloat(float64(damage)) || damage < 0 {
+		s.entityMu.Unlock()
+		return
+	}
 	m.Health -= damage
 	// 玩家攻击村民时写入 MINOR_NEGATIVE gossip；下一次 tickMobs 检查村庄条件。
 	if m.Kind == mobVillager {
@@ -3643,6 +3823,9 @@ func (s *Server) applySweepAttack(player *session, held item.Stack, dim world.Di
 		ratio = float32(level) / float32(level+1)
 	}
 	damage := (1 + baseDamage*ratio) * charge
+	if !finiteFloat(float64(damage)) || damage <= 0 {
+		return
+	}
 	type sweepResult struct {
 		kind    mobKind
 		packets [][]byte

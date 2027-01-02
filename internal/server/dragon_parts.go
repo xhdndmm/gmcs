@@ -278,10 +278,6 @@ func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions 
 	headBox := dragonMakeBox(d.Parts.Head, 1, 1).grown(1, 1, 0)
 	neckBox := dragonMakeBox(d.Parts.Neck, 3, 3).grown(1, 1, 0)
 
-	pushAway := func(x, z float64) (float64, float64) {
-		vx, _, vz := dragonWingKnockback(x, z, bodyBox)
-		return vx, vz
-	}
 	for _, player := range players {
 		if player == nil || !player.isJoined() || player.dimensionID() != world.DimensionEnd || player.isDead() {
 			continue
@@ -295,7 +291,7 @@ func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions 
 				if !box.intersectsPlayer(px, py, pz) {
 					continue
 				}
-				vx, vz := pushAway(px, pz)
+				vx, _, vz := dragonWingKnockback(px, pz, bodyBox)
 				actions.touchHits = append(actions.touchHits, dragonTouchHit{
 					player:   player,
 					damage:   5,
@@ -330,21 +326,21 @@ func (s *Server) dragonTouchLocked(d *dragonEntity, players []*session, actions 
 			}
 		}
 		if hitWing && !sitting {
-			vx, vz := pushAway(m.X, m.Z)
+			vx, _, vz := dragonWingKnockback(m.X, m.Z, bodyBox)
 			m.MotionX += vx
 			m.MotionY = 0.2
 			m.MotionZ += vz
 			if m.HurtCooldown == 0 {
-				env := &mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-				if s.damageMobFrom(nil, m, 5, s.mobAttackDamageTypeID, env) {
+				env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+				if s.damageMobFrom(nil, m, 5, s.mobAttackDamageTypeID, &env) {
 					actions.packets = append(actions.packets, env.packets...)
 				}
 			}
 		}
 		if headBox.intersectsMob(m) || neckBox.intersectsMob(m) {
 			if m.HurtCooldown == 0 {
-				env := &mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
-				if s.damageMobFrom(nil, m, 10, s.mobAttackDamageTypeID, env) {
+				env := mobEnvironment{dim: m.Dim, kind: m.Kind, x: m.X, z: m.Z}
+				if s.damageMobFrom(nil, m, 10, s.mobAttackDamageTypeID, &env) {
 					actions.packets = append(actions.packets, env.packets...)
 				}
 			}

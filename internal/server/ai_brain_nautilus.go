@@ -42,24 +42,33 @@ func init() {
 	})
 }
 
+const r2004NautilusHomeDistSqMargin = 255.9999
+
 // nautilusEnforceSaddleHome 限制上鞍后的鹦鹉螺/僵尸鹦鹉螺在 16 格半径内游荡：
 // 超出 16 格时朝上鞍点回游一步。
 func nautilusEnforceSaddleHome(ctx *aiContext) bool {
+	if ctx == nil || ctx.m == nil || ctx.m.Dead {
+		return false
+	}
 	m := ctx.m
 	if !m.Saddle || !m.SaddleHomeSet || m.Passenger != nil {
 		return false
 	}
+	if !isFiniteFloat64(m.SaddleHomeX) || !isFiniteFloat64(m.SaddleHomeZ) ||
+		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Z) {
+		return false
+	}
 	dx := m.SaddleHomeX - m.X
 	dz := m.SaddleHomeZ - m.Z
-	if math.Abs(dx)+math.Abs(dz) <= 15.9999 {
+	if dx*dx+dz*dz <= r2004NautilusHomeDistSqMargin {
 		return false
 	}
 	dist := math.Hypot(dx, dz)
-	if dist <= 16 {
+	if !isFiniteFloat64(dist) || dist <= 16 {
 		return false
 	}
 	step := ctx.stats.walkSpeed
-	if step <= 0 {
+	if !isFiniteFloat64(step) || step <= 0 {
 		step = 0.08
 	}
 	if step > dist {
@@ -67,7 +76,9 @@ func nautilusEnforceSaddleHome(ctx *aiContext) bool {
 	}
 	m.X += dx / dist * step
 	m.Z += dz / dist * step
-	m.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+	if yaw := float32(math.Atan2(-dx, dz) * 180 / math.Pi); isFiniteFloat32(yaw) {
+		m.Yaw = yaw
+	}
 	ctx.attemptedMove = true
 	ctx.moved = true
 	aquaticFinishStep(ctx, true, true)
@@ -75,6 +86,12 @@ func nautilusEnforceSaddleHome(ctx *aiContext) bool {
 }
 
 func nautilusCoreTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
+	if ctx == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	if nautilusEnforceSaddleHome(ctx) {
 		return
 	}
@@ -82,6 +99,12 @@ func nautilusCoreTick(ctx *aiContext) {
 }
 
 func zombieNautilusCoreTick(ctx *aiContext) {
+	if ctx == nil || ctx.m == nil {
+		return
+	}
+	if ctx == nil || ctx.s == nil || ctx.w == nil || ctx.m == nil || ctx.m.Dead {
+		return
+	}
 	m := ctx.m
 	handled, moved := ctx.s.tickF23ZNautilusHostile(ctx.w, m, ctx.stats, ctx.targets,
 		&ctx.q.attacks, &ctx.q.envs)

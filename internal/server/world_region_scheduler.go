@@ -191,6 +191,8 @@ type RegionScheduler struct {
 	regionOrder   []*TickRegion
 	regionCount   atomic.Int32
 	chunkIndex    map[RegionChunkKey]RegionID
+	r1405Seen     map[RegionChunkKey]uint64
+	r1405SeenGen  uint64
 	drainPool     sync.Pool
 	tickStatePool sync.Pool
 }
@@ -290,6 +292,12 @@ func (s *RegionScheduler) Reconcile(active map[world.Dimension][]world.ChunkPos)
 	}
 	if len(dims) == 0 && len(s.regions) == 0 {
 		return RegionReconcileStats{}
+	}
+	if s.r1405ActiveMatchesLocked(active, dims) {
+		return RegionReconcileStats{
+			RegionCount: len(s.regionOrder),
+			Preserved:   len(s.regionOrder),
+		}
 	}
 	slices.Sort(dims)
 
@@ -770,6 +778,36 @@ func runRegionInboundTasks(region *TickRegion, inbound []RegionTask) {
 	}
 }
 
+func (s *RegionScheduler) r1405ActiveMatchesLocked(active map[world.Dimension][]world.ChunkPos, dims []world.Dimension) bool {
+	if len(s.chunkIndex) == 0 || len(s.regionOrder) == 0 {
+		return false
+	}
+	s.r1405SeenGen++
+	gen := s.r1405SeenGen
+	if gen == 0 {
+		clear(s.r1405Seen)
+		s.r1405SeenGen = 1
+		gen = 1
+	}
+	if s.r1405Seen == nil {
+		s.r1405Seen = make(map[RegionChunkKey]uint64, len(s.chunkIndex))
+	}
+	unique := 0
+	for _, dim := range dims {
+		for _, pos := range active[dim] {
+			key := RegionChunkKey{Dim: dim, Pos: pos}
+			if _, ok := s.chunkIndex[key]; !ok {
+				return false
+			}
+			if s.r1405Seen[key] != gen {
+				s.r1405Seen[key] = gen
+				unique++
+			}
+		}
+	}
+	return unique == len(s.chunkIndex)
+}
+
 func (s *Server) tickRegions(players []*session) {
 	if s.regionScheduler == nil {
 		return
@@ -784,8 +822,29 @@ func (s *Server) tickRegions(players []*session) {
 	if s.regionScheduler.RegionCount() == 0 {
 		return
 	}
+	if s.r1405TickRegionsIfEmpty() {
+		return
+	}
 	report := s.regionScheduler.TickAll(context.Background(), runRegionInboundTasks)
 	if report.TasksDrained > 0 {
 		s.metrics.regionTasksDrained.Add(uint64(report.TasksDrained))
 	}
+}
+
+func (s *Server) r1405TickRegionsIfEmpty() bool {
+	sched := s.regionScheduler
+	sched.mu.RLock()
+	regions := sched.regionOrder
+	for _, r := range regions {
+		if r.mailbox.pending.Load() > 0 {
+			sched.mu.RUnlock()
+			return false
+		}
+	}
+	for _, r := range regions {
+		r.LastTickNanos.Store(0)
+		r.TickCount.Add(1)
+	}
+	sched.mu.RUnlock()
+	return true
 }

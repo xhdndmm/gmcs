@@ -37,12 +37,15 @@ import (
 
 // readStringAt 读取 offset 处的 length-prefixed 字符串。
 func readStringAt(data []byte, offset int) (string, int, error) {
+	if offset < 0 || offset >= len(data) {
+		return "", offset, fmt.Errorf("字符串偏移越界：%d", offset)
+	}
 	length, size, err := protocol.DecodeVarInt(data[offset:])
 	if err != nil {
 		return "", offset, err
 	}
 	offset += size
-	if length < 0 || offset+int(length) > len(data) {
+	if length < 0 || int64(length) > int64(len(data)-offset) {
 		return "", offset, fmt.Errorf("字符串长度越界：%d", length)
 	}
 	return string(data[offset : offset+int(length)]), offset + int(length), nil
@@ -143,9 +146,13 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 			joins[len(joins)-1].Round(time.Millisecond))
 	}
 	if joined > 0 {
+		elapsedSec := elapsed.Seconds()
+		if elapsedSec <= 0 {
+			elapsedSec = 1e-9
+		}
 		fmt.Printf("收包：合计 %d 个（平均每个客户端 %.1f 个），流量 %.2f MiB（平均 %.1f KiB/s/客户端）\n",
 			packets, float64(packets)/float64(joined), float64(bytes)/(1<<20),
-			float64(bytes)/1024/elapsed.Seconds()/float64(joined))
+			float64(bytes)/1024/elapsedSec/float64(joined))
 	}
 	// 包类型分布（按数量取前若干）：便于判断流量构成（区块 / 实体同步 / 其他）。
 	type idCount struct {
@@ -166,9 +173,16 @@ func report(results []clientResult, elapsed time.Duration, requested int) {
 			if i > 0 {
 				fmt.Printf("、")
 			}
+			pctPackets := 0.0
+			if packets > 0 {
+				pctPackets = 100 * float64(entry.count) / float64(packets)
+			}
+			pctBytes := 0.0
+			if bytes > 0 {
+				pctBytes = 100 * float64(bytesID[entry.id]) / float64(bytes)
+			}
 			fmt.Printf("%s=%d (%.1f%% 包 / %.1f%% 字节)", packetName(entry.id), entry.count,
-				100*float64(entry.count)/float64(packets),
-				100*float64(bytesID[entry.id])/float64(bytes))
+				pctPackets, pctBytes)
 		}
 		fmt.Println()
 	}

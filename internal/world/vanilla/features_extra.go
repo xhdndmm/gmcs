@@ -237,7 +237,7 @@ func (r *Router) placeRandomBooleanSelector(chunk *GeneratedChunk, world *featur
 
 // VinesFeature 依 Direction.values() 顺序检查支撑面，不消费随机数。
 func placeVines(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
-	if !treeViewInRange(chunk, world, x, y, z) || !treeViewBlockAt(chunk, world, x, y, z).IsAir() {
+	if !treeViewInRange(chunk, world, x, y, z) || !r1603IsAirID(treeViewBlockIDAt(chunk, world, x, y, z)) {
 		return
 	}
 	for _, dir := range multifaceDirections[1:] {
@@ -435,12 +435,12 @@ func (r *Router) placeSeaPickle(chunk *GeneratedChunk, random *legacyRandom, raw
 		pz := z + random.nextIntBounded(9) - random.nextIntBounded(9)
 		py := -1
 		for cursor := y + 1; cursor >= chunk.MinY; cursor-- {
-			block := chunk.BlockAt(px, cursor, pz)
-			if block.Name == "minecraft:water" {
+			id := chunk.BlockIDAt(px, cursor, pz)
+			if id == blockIDWater {
 				py = cursor
 				break
 			}
-			if !block.IsAir() {
+			if !r1603IsAirID(id) {
 				break
 			}
 		}
@@ -653,6 +653,7 @@ func (r *Router) placeForestRock(chunk *GeneratedChunk, random *legacyRandom, ra
 	radiusX := random.nextIntBounded(3) + 3
 	radiusY := random.nextIntBounded(2) + 2
 	radiusZ := random.nextIntBounded(3) + 3
+	stateID := internBlock(state)
 	for dx := -radiusX; dx <= radiusX; dx++ {
 		for dy := -radiusY; dy <= radiusY; dy++ {
 			for dz := -radiusZ; dz <= radiusZ; dz++ {
@@ -663,8 +664,8 @@ func (r *Router) placeForestRock(chunk *GeneratedChunk, random *legacyRandom, ra
 					continue
 				}
 				px, py, pz := x+dx, y+dy, z+dz
-				if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).IsAir() {
-					chunk.SetBlock(px, py, pz, state)
+				if chunk.InRange(px, py, pz) && r1603IsAirID(chunk.BlockIDAt(px, py, pz)) {
+					chunk.SetBlockID(px, py, pz, stateID)
 				}
 			}
 		}
@@ -675,13 +676,15 @@ func (r *Router) placeBlueIce(chunk *GeneratedChunk, random *legacyRandom, x, y,
 	if !chunk.InRange(x, y, z) {
 		return
 	}
+	r1603EnsureBlockIDs()
 	height := random.nextIntBounded(4) + 1
 	for h := 0; h < height && chunk.InRange(x, y+h, z); h++ {
-		chunk.SetBlock(x, y+h, z, SurfaceBlock{Name: "minecraft:blue_ice"})
+		chunk.SetBlockID(x, y+h, z, r1603BlueIceID)
 	}
 }
 
 func (r *Router) placeIceSpike(chunk *GeneratedChunk, random *legacyRandom, x, y, z int) {
+	r1603EnsureBlockIDs()
 	height := random.nextIntBounded(4) + 4
 	for h := 0; h < height; h++ {
 		radius := 1
@@ -693,13 +696,14 @@ func (r *Router) placeIceSpike(chunk *GeneratedChunk, random *legacyRandom, x, y
 				if !chunk.InRange(x+dx, y+h, z+dz) {
 					continue
 				}
-				chunk.SetBlock(x+dx, y+h, z+dz, SurfaceBlock{Name: "minecraft:packed_ice"})
+				chunk.SetBlockID(x+dx, y+h, z+dz, r1603PackedIceID)
 			}
 		}
 	}
 }
 
 func (r *Router) placeDesertWell(chunk *GeneratedChunk, x, y, z int) {
+	r1603EnsureBlockIDs()
 	y++
 	for dy := 0; dy < 4; dy++ {
 		for dx := -2; dx <= 2; dx++ {
@@ -711,7 +715,7 @@ func (r *Router) placeDesertWell(chunk *GeneratedChunk, x, y, z int) {
 					continue
 				}
 				if chunk.InRange(x+dx, y+dy, z+dz) {
-					chunk.SetBlock(x+dx, y+dy, z+dz, SurfaceBlock{Name: "minecraft:sandstone"})
+					chunk.SetBlockID(x+dx, y+dy, z+dz, r1603SandstoneID)
 				}
 			}
 		}
@@ -722,23 +726,23 @@ func (r *Router) placeDesertWell(chunk *GeneratedChunk, x, y, z int) {
 				continue
 			}
 			if chunk.InRange(x+dx, y+1, z+dz) {
-				chunk.SetBlock(x+dx, y+1, z+dz, SurfaceBlock{Name: "minecraft:sandstone"})
+				chunk.SetBlockID(x+dx, y+1, z+dz, r1603SandstoneID)
 			}
 		}
 	}
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
 			if chunk.InRange(x+dx, y+1, z+dz) {
-				chunk.SetBlock(x+dx, y+1, z+dz, SurfaceBlock{Name: "minecraft:water"})
+				chunk.SetBlockID(x+dx, y+1, z+dz, blockIDWater)
 			}
 		}
 	}
 	if chunk.InRange(x, y+4, z) {
-		chunk.SetBlock(x, y+4, z, SurfaceBlock{Name: "minecraft:sandstone"})
+		chunk.SetBlockID(x, y+4, z, r1603SandstoneID)
 	}
-	for _, d := range [][3]int{{-1, 3, 0}, {1, 3, 0}, {0, 3, -1}, {0, 3, 1}} {
+	for _, d := range [4][3]int{{-1, 3, 0}, {1, 3, 0}, {0, 3, -1}, {0, 3, 1}} {
 		if chunk.InRange(x+d[0], y+d[1], z+d[2]) {
-			chunk.SetBlock(x+d[0], y+d[1], z+d[2], SurfaceBlock{Name: "minecraft:sandstone"})
+			chunk.SetBlockID(x+d[0], y+d[1], z+d[2], r1603SandstoneID)
 		}
 	}
 }

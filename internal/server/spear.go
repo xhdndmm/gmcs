@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -283,6 +284,47 @@ func (s *Server) syncSpearForwardMotion(player *session, forwardMovement float32
 	return true
 }
 
+type r1707SpearSoundIDs struct {
+	lunge    [3]int32
+	lungeOK  [3]bool
+	attack   int32
+	attackOK bool
+	hit      int32
+	hitOK    bool
+}
+
+var r1707SpearSounds = sync.OnceValue(func() r1707SpearSoundIDs {
+	var out r1707SpearSoundIDs
+	names := [3]string{
+		"minecraft:item.spear.lunge_1",
+		"minecraft:item.spear.lunge_2",
+		"minecraft:item.spear.lunge_3",
+	}
+	for i, name := range names {
+		out.lunge[i], out.lungeOK[i] = registry.StaticEntryID("minecraft:sound_event", name)
+	}
+	out.attack, out.attackOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.attack")
+	out.hit, out.hitOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.hit")
+	return out
+})
+
+func r1707SpearSoundID(name string) (int32, bool) {
+	sounds := r1707SpearSounds()
+	switch name {
+	case "minecraft:item.spear.attack":
+		return sounds.attack, sounds.attackOK
+	case "minecraft:item.spear.hit":
+		return sounds.hit, sounds.hitOK
+	case "minecraft:item.spear.lunge_1":
+		return sounds.lunge[0], sounds.lungeOK[0]
+	case "minecraft:item.spear.lunge_2":
+		return sounds.lunge[1], sounds.lungeOK[1]
+	case "minecraft:item.spear.lunge_3":
+		return sounds.lunge[2], sounds.lungeOK[2]
+	}
+	return registry.StaticEntryID("minecraft:sound_event", name)
+}
+
 // applySpearLunge 结算 1.21.11 Lunge 附魔（1–3 级）：
 // 仅步行/非骑乘/非滑翔/非飞行且饥饿值 >= 6（创造模式豁免）时生效；
 // 向前水平推进、消耗 level 点饥饿值、扣除 1 点耐久（受耐久附魔减免）并广播挥动与音效。
@@ -337,15 +379,10 @@ func (s *Server) applySpearLunge(player *session, slot int, stack item.Stack) bo
 	}
 
 	s.broadcastSwing(player, 0)
-	soundNames := []string{
-		"minecraft:item.spear.lunge_1",
-		"minecraft:item.spear.lunge_2",
-		"minecraft:item.spear.lunge_3",
-	}
-	soundName := soundNames[level-1]
-	soundID, ok := registry.StaticEntryID("minecraft:sound_event", soundName)
+	sounds := r1707SpearSounds()
+	soundID, ok := sounds.lunge[level-1], sounds.lungeOK[level-1]
 	if !ok {
-		soundID, ok = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.attack")
+		soundID, ok = sounds.attack, sounds.attackOK
 	}
 	if ok {
 		s.broadcastToNearby(player.dimensionID(),
@@ -369,8 +406,9 @@ func (s *Server) dismountMobTargetLocked(m *mob, packets *[][]byte) bool {
 			parent.MobPassengers = slices.DeleteFunc(parent.MobPassengers, func(p *mob) bool {
 				return p == nil || p.ID == m.ID
 			})
-			var remaining []int32
-			for _, p := range []*session{parent.Passenger, parent.Passenger2, parent.Passenger3, parent.Passenger4} {
+			var remBuf [8]int32
+			remaining := remBuf[:0]
+			for _, p := range [4]*session{parent.Passenger, parent.Passenger2, parent.Passenger3, parent.Passenger4} {
 				if p != nil {
 					remaining = append(remaining, p.entityID)
 				}
@@ -386,7 +424,7 @@ func (s *Server) dismountMobTargetLocked(m *mob, packets *[][]byte) bool {
 		dismounted = true
 	}
 	if m.Passenger != nil || m.Passenger2 != nil || m.Passenger3 != nil || m.Passenger4 != nil || len(m.MobPassengers) > 0 {
-		for _, p := range []*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
+		for _, p := range [4]*session{m.Passenger, m.Passenger2, m.Passenger3, m.Passenger4} {
 			if p != nil {
 				p.mountedVehicle.Store(0)
 			}
@@ -445,8 +483,10 @@ func (s *Server) performSpearJab(player *session) int {
 	dmgTypeID := spearDamageTypeID(s, stack)
 	baseDamage := spearAttackDamage(stack)
 
-	var hits []spearHitCandidate
-	var allPackets [][]byte
+	var hitsBuf [8]spearHitCandidate
+	hits := hitsBuf[:0]
+	var pktBuf [16][]byte
+	allPackets := pktBuf[:0]
 	var hitCount int
 	var lastHitID int32
 
@@ -464,7 +504,9 @@ func (s *Server) performSpearJab(player *session) int {
 		}
 		hits = append(hits, spearHitCandidate{mob: m, dist: dist})
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].dist < hits[j].dist })
+	if len(hits) > 1 {
+		sort.Slice(hits, func(i, j int) bool { return hits[i].dist < hits[j].dist })
+	}
 
 	for _, c := range hits {
 		var env mobEnvironment
@@ -492,26 +534,33 @@ func (s *Server) performSpearJab(player *session) int {
 		player.lastAttackAt.Store(s.worldAge.Load())
 	}
 
+	var players []*session
 	// Lunge 附魔在刺击时触发（自带挥动广播）；无 Lunge 时广播普通刺击挥动。
 	if !s.applySpearLunge(player, slot, stack) {
 		s.broadcastSwing(player, 0)
 		if pw.Sound != "" {
-			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", pw.Sound); ok {
+			if soundID, ok := r1707SpearSoundID(pw.Sound); ok {
+				players = s.playerSnapshot()
 				s.broadcastToNearby(player.dimensionID(),
 					protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
-					px, pz, s.playerSnapshot())
+					px, pz, players)
 			}
 		}
 	}
 	if hitCount > 0 && pw.HitSound != "" {
-		if soundID, ok := registry.StaticEntryID("minecraft:sound_event", pw.HitSound); ok {
+		if soundID, ok := r1707SpearSoundID(pw.HitSound); ok {
+			if players == nil {
+				players = s.playerSnapshot()
+			}
 			s.broadcastToNearby(player.dimensionID(),
 				protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
-				px, pz, s.playerSnapshot())
+				px, pz, players)
 		}
 	}
 	if len(allPackets) > 0 {
-		players := s.playerSnapshot()
+		if players == nil {
+			players = s.playerSnapshot()
+		}
 		for _, packet := range allPackets {
 			s.broadcastToNearby(player.dimensionID(), packet, px, pz, players)
 		}
@@ -573,13 +622,15 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 	dmgTypeID := spearDamageTypeID(s, stack)
 	baseDamage := spearAttackDamage(stack)
 
-	var allPackets [][]byte
+	var pktBuf [16][]byte
+	allPackets := pktBuf[:0]
 	hitCount := 0
 	var lastHitID int32
 
 	s.entityMu.Lock()
-	if player.spearChargeHitTicks == nil {
-		player.spearChargeHitTicks = make(map[int32]int64)
+	if len(s.mobs) == 0 {
+		s.entityMu.Unlock()
+		return 0
 	}
 	for _, m := range s.mobs {
 		if m == nil || m.Dead || m.Dim != player.dimensionID() {
@@ -641,6 +692,9 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 			}
 		}
 		if acted {
+			if player.spearChargeHitTicks == nil {
+				player.spearChargeHitTicks = make(map[int32]int64)
+			}
 			player.spearChargeHitTicks[m.ID] = nowTick
 			hitCount++
 			lastHitID = m.ID
@@ -654,14 +708,14 @@ func (s *Server) tickPlayerSpearCharge(player *session, vx, vy, vz float64) int 
 		advancementTriggerSpearMobs(s, player, uniqueHits)
 		player.lastAttackEntityID.Store(lastHitID)
 		player.lastAttackAt.Store(nowTick)
+		players := s.playerSnapshot()
 		if kw.HitSound != "" {
-			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", kw.HitSound); ok {
+			if soundID, ok := r1707SpearSoundID(kw.HitSound); ok {
 				s.broadcastToNearby(player.dimensionID(),
 					protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryPlayer, px, py, pz, 1, 1, 0),
-					px, pz, s.playerSnapshot())
+					px, pz, players)
 			}
 		}
-		players := s.playerSnapshot()
 		for _, packet := range allPackets {
 			s.broadcastToNearby(player.dimensionID(), packet, px, pz, players)
 		}
@@ -798,12 +852,20 @@ func (s *Server) firePlayerSpear(player *session) {
 	player.spearCooldownUntil = time.Now().Add(time.Duration(spearCooldownTicks(stack)) * 50 * time.Millisecond)
 	player.spearCharging = true // releaseUseItem 的 cancelUseItem 会清理
 	s.broadcastSwing(player, 0)
-	if sound, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:item.spear.hit"); ok {
+	sounds := r1707SpearSounds()
+	var players []*session
+	if sounds.hitOK {
+		players = s.playerSnapshot()
 		s.broadcastToNearby(player.dimensionID(),
-			protocol.EncodeSoundEffect(sound, protocol.SoundCategoryPlayer, tx, py, tz, 1, 1, 0),
-			tx, tz, s.playerSnapshot())
+			protocol.EncodeSoundEffect(sounds.hit, protocol.SoundCategoryPlayer, tx, py, tz, 1, 1, 0),
+			tx, tz, players)
 	}
-	for _, packet := range env.packets {
-		s.broadcastToNearby(player.dimensionID(), packet, tx, tz, s.playerSnapshot())
+	if len(env.packets) > 0 {
+		if players == nil {
+			players = s.playerSnapshot()
+		}
+		for _, packet := range env.packets {
+			s.broadcastToNearby(player.dimensionID(), packet, tx, tz, players)
+		}
 	}
 }

@@ -31,15 +31,33 @@ func playerPoseMetadata(entityID int32, pose byte) []byte {
 	return protocol.EncodeEntityMetadataPose(entityID, protocol.EntityMetadataPoseIndex, int32(pose))
 }
 
-// broadcastPlayerPose 同步玩家实体姿态；自己与附近客户端都需要更新。
-func (s *Server) broadcastPlayerPose(player *session, pose byte) {
+func (s *Server) r1808BroadcastPlayerPoseWith(player *session, pose byte, players []*session) {
 	if s == nil || player == nil {
 		return
 	}
 	packet := playerPoseMetadata(player.entityID, pose)
 	player.tryWrite(packet)
 	x, _, z, _, _ := player.playerPosition()
-	s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
+	s.broadcastToNearby(player.dimensionID(), packet, x, z, players)
+}
+
+// broadcastPlayerPose 同步玩家实体姿态；自己与附近客户端都需要更新。
+func (s *Server) broadcastPlayerPose(player *session, pose byte) {
+	if s == nil || player == nil {
+		return
+	}
+	s.r1808BroadcastPlayerPoseWith(player, pose, s.playerSnapshot())
+}
+
+func (s *Server) r1808BroadcastPlayerSleepingPosWith(player *session, pos *[3]int, players []*session) {
+	if s == nil || player == nil {
+		return
+	}
+	packet := protocol.EncodeEntityMetadataOptionalBlockPos(
+		player.entityID, protocol.EntityMetadataSleepingPosIndex, pos)
+	player.tryWrite(packet)
+	x, _, z, _, _ := player.playerPosition()
+	s.broadcastToNearby(player.dimensionID(), packet, x, z, players)
 }
 
 // broadcastPlayerSleepingPos 同步玩家 DATA_SLEEPING_POS_ID 元数据（索引 14，
@@ -48,11 +66,7 @@ func (s *Server) broadcastPlayerSleepingPos(player *session, pos *[3]int) {
 	if s == nil || player == nil {
 		return
 	}
-	packet := protocol.EncodeEntityMetadataOptionalBlockPos(
-		player.entityID, protocol.EntityMetadataSleepingPosIndex, pos)
-	player.tryWrite(packet)
-	x, _, z, _, _ := player.playerPosition()
-	s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
+	s.r1808BroadcastPlayerSleepingPosWith(player, pos, s.playerSnapshot())
 }
 
 // setPlayerPose 仅在姿态变化时广播；姿态是实体元数据，客户端据此切换
@@ -120,7 +134,7 @@ func (s *session) eyeHeight() float64 {
 	}
 }
 
-func (s *session) setSleeping(asleep bool) {
+func (s *session) r1808SetSleepingWith(asleep bool, players []*session) {
 	if s == nil {
 		return
 	}
@@ -144,10 +158,20 @@ func (s *session) setSleeping(asleep bool) {
 		if asleep {
 			pose = playerPoseSleeping
 		} else {
-			s.server.broadcastPlayerSleepingPos(s, nil)
+			if players == nil {
+				players = s.server.playerSnapshot()
+			}
+			s.server.r1808BroadcastPlayerSleepingPosWith(s, nil, players)
 		}
-		s.server.broadcastPlayerPose(s, pose)
+		if players == nil {
+			players = s.server.playerSnapshot()
+		}
+		s.server.r1808BroadcastPlayerPoseWith(s, pose, players)
 	}
+}
+
+func (s *session) setSleeping(asleep bool) {
+	s.r1808SetSleepingWith(asleep, nil)
 }
 
 func (s *session) isSleeping() bool {
@@ -165,12 +189,14 @@ func (s *session) advanceSleepTick() int {
 		return 0
 	}
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
 	if !s.sleeping {
+		s.stateMu.Unlock()
 		return 0
 	}
 	s.sleepTicks++
-	return s.sleepTicks
+	ticks := s.sleepTicks
+	s.stateMu.Unlock()
+	return ticks
 }
 
 // tickSleep 推进睡觉计时；所有已加入的主世界玩家都睡着且至少 100 tick
@@ -182,7 +208,7 @@ func (s *Server) tickSleep(players []*session) {
 	if !s.isNight() {
 		for _, player := range players {
 			if player != nil && player.isJoined() && player.isSleeping() {
-				player.setSleeping(false)
+				player.r1808SetSleepingWith(false, players)
 			}
 		}
 		return
@@ -203,9 +229,12 @@ func (s *Server) tickSleep(players []*session) {
 			awake++
 		}
 	}
+	if sleeping == 0 || !ready {
+		return
+	}
 	pct := int(s.rules.playersSleepingPercentageValue())
 	total := sleeping + awake
-	if sleeping == 0 || !ready || pct > 100 || (pct > 0 && sleeping*100 < total*pct) {
+	if pct > 100 || (pct > 0 && sleeping*100 < total*pct) {
 		return
 	}
 	// 原版 ServerLevel 睡眠跳夜使用 dayTime + 24000 向下取整到天边界，
@@ -225,7 +254,7 @@ func (s *Server) tickSleep(players []*session) {
 	s.broadcastTime()
 	for _, player := range players {
 		if player != nil && player.isSleeping() {
-			player.setSleeping(false)
+			player.r1808SetSleepingWith(false, players)
 		}
 	}
 }

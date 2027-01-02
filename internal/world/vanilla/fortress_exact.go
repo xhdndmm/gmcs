@@ -157,6 +157,8 @@ type fortStart struct {
 	previous      *fortWeight
 	bridgeWeights []*fortWeight
 	castleWeights []*fortWeight
+	bridgePtrBuf  [6]*fortWeight
+	castlePtrBuf  [7]*fortWeight
 	bridgeBuf     [6]fortWeight
 	castleBuf     [7]fortWeight
 	pending       []*fortNode
@@ -413,10 +415,10 @@ func (r *structureRuntime) buildFortress(seed int64, originX, originZ int, _ str
 			{kind: fortCastleCorridorTBalcony, weight: 7, maxPlaceCount: 2},
 			{kind: fortCastleStalkRoom, weight: 5, maxPlaceCount: 2},
 		},
-		bridgeWeights: make([]*fortWeight, 6),
-		castleWeights: make([]*fortWeight, 7),
-		pending:       make([]*fortNode, 0, 32),
+		pending: make([]*fortNode, 0, 32),
 	}
+	start.bridgeWeights = start.bridgePtrBuf[:]
+	start.castleWeights = start.castlePtrBuf[:]
 	for i := range start.bridgeBuf {
 		start.bridgeWeights[i] = &start.bridgeBuf[i]
 	}
@@ -427,7 +429,8 @@ func (r *structureRuntime) buildFortress(seed int64, originX, originZ int, _ str
 	gen := &fortGenerator{runtime: r, random: random, pieces: make([]*fortNode, 0, 64)}
 	gen.addPiece(startNode)
 	startNode.addChildren(gen, start, random)
-	for len(start.pending) > 0 {
+	const maxFortressPieces = 512
+	for len(start.pending) > 0 && len(gen.pieces) < maxFortressPieces {
 		idx := random.nextIntBounded(len(start.pending))
 		child := start.pending[idx]
 		start.pending = append(start.pending[:idx], start.pending[idx+1:]...)

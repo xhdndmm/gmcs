@@ -286,12 +286,15 @@ func findPortalInterior(w *world.World, alongX bool, hClick, yClick, fixed int) 
 // tryUseFlintAndSteel 处理打火石点击黑曜石：点燃下界传送门（仅主世界/下界）。
 // 返回 true 表示已处理（调用方跳过常规放置流程）。
 func (s *Server) tryUseFlintAndSteel(player *session, w *world.World, x, y, z int, current uint16) bool {
+	if w == nil || current != world.ObsidianBlock {
+		return false
+	}
 	dim := w.Dimension()
-	if dim == world.DimensionEnd || current != world.ObsidianBlock {
+	if dim == world.DimensionEnd {
 		return false
 	}
 	axis, interior, ok := "", portalInterior{}, false
-	for _, alongX := range []bool{true, false} {
+	for _, alongX := range [2]bool{true, false} {
 		if alongX {
 			axis = "x"
 		} else {
@@ -353,6 +356,9 @@ var endPortalFrameOffsets = [12][2]int{
 // 齐备时激活传送门（中心 3×3 填为末地传送门方块）。
 // 返回 true 表示已处理（调用方跳过常规放置流程）。
 func (s *Server) tryPlaceEnderEye(player *session, w *world.World, x, y, z int, current uint16) bool {
+	if w == nil {
+		return false
+	}
 	name, props, ok := registry.StateProps(current)
 	if !ok || name != "minecraft:end_portal_frame" {
 		return false
@@ -389,12 +395,49 @@ func (s *Server) tryPlaceEnderEye(player *session, w *world.World, x, y, z int, 
 	return true
 }
 
+type r2107EndPortalFrameEyeLUTData struct {
+	minID uint16
+	maxID uint16
+	valid bool
+	eye   []bool
+}
+
+var r2107EndPortalFrameEyeLUT = sync.OnceValue(func() r2107EndPortalFrameEyeLUTData {
+	var data r2107EndPortalFrameEyeLUTData
+	id, ok := registry.BlockStateIDs["minecraft:end_portal_frame"]
+	if !ok {
+		return data
+	}
+	r, ok := registry.BlockStateRangeOf(id)
+	if !ok || r.Name != "minecraft:end_portal_frame" || r.End < r.Start {
+		return data
+	}
+	eye := make([]bool, int(r.End-r.Start)+1)
+	for s := r.Start; ; s++ {
+		if name, props, ok := registry.StateProps(s); ok && name == "minecraft:end_portal_frame" && props["eye"] == "true" {
+			eye[s-r.Start] = true
+		}
+		if s == r.End {
+			break
+		}
+	}
+	data.minID = r.Start
+	data.maxID = r.End
+	data.eye = eye
+	data.valid = true
+	return data
+})
+
 // endPortalRingComplete 报告以 (centerX, y, centerZ) 为中心的 12 个末地传送门
 // 框是否都已填充眼睛。
 func (s *Server) endPortalRingComplete(w *world.World, centerX, y, centerZ int) bool {
+	lut := r2107EndPortalFrameEyeLUT()
+	if !lut.valid {
+		return false
+	}
 	for _, offset := range endPortalFrameOffsets {
-		name, props, ok := registry.StateProps(w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1]))
-		if !ok || name != "minecraft:end_portal_frame" || props["eye"] != "true" {
+		state := w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1])
+		if state < lut.minID || state > lut.maxID || !lut.eye[state-lut.minID] {
 			return false
 		}
 	}
@@ -543,6 +586,9 @@ func (s *Server) tickPlayerPortal(player *session) {
 // travelThroughNetherPortal 执行下界传送门的维度切换（坐标 1:8 缩放，
 // 目标维度没有已存在传送门时构建传送门与平台）。
 func (s *Server) travelThroughNetherPortal(player *session, x, y, z float64, yaw, pitch float32) {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
 		return
 	}
@@ -707,18 +753,21 @@ func (s *Server) netherPortalDestination(from world.Dimension, x, y, z float64) 
 // 门内走出的落点，避免实体传送后仍站在传送门方块里）。
 func netherPortalExitPosition(w *world.World, x, y, z float64) (float64, float64, float64) {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	name, props, ok := registry.StateProps(w.BlockAtNoLoad(bx, by, bz))
-	if !ok || name != "minecraft:nether_portal" {
-		return x, y, z
-	}
-	dx, dz := 1.0, 0.0
-	if props["axis"] == "x" {
+	state := w.BlockAtNoLoad(bx, by, bz)
+	initPortalStates()
+	var dx, dz float64
+	switch {
+	case hasNetherPortalX && state == netherPortalStateX:
 		dx, dz = 0.0, 1.0
+	case hasNetherPortalZ && state == netherPortalStateZ:
+		dx, dz = 1.0, 0.0
+	default:
+		return x, y, z
 	}
 	// 优先选择头脚 2 格无碰撞且脚下有安全支撑方块的一侧，避免落地窒息或踏空掉入岩浆/虚空。
 	var airFallbackX, airFallbackZ float64
 	hasAirFallback := false
-	for _, dir := range []float64{1, -1} {
+	for _, dir := range [2]float64{1, -1} {
 		ox, oz := x+dx*dir, z+dz*dir
 		obx, oby, obz := int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))
 		feetClear := !registry.BlockStateCollides(w.BlockAtNoLoad(obx, oby, obz))
@@ -782,6 +831,9 @@ func (s *Server) applyEntityNetherPortalTravel(travel pendingEntityPortal) {
 // 构建一个小的黑曜石平台。原版折跃门的 ExitPortal NBT 尚未接入，因此
 // 目标点不等同于原版逐门保存的联动坐标。
 func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, pitch float32) {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
 	if player.dimensionID() != world.DimensionEnd {
 		return
 	}
@@ -800,7 +852,7 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 	// 生成阶段的 end_gateway 方块实体携带 ExitPortal；有目标时优先使用。
 	var targetY int
 	exact := false
-	for _, dy := range []float64{0, 1} {
+	for _, dy := range [2]float64{0, 1} {
 		bx := int(math.Floor(x))
 		by := int(math.Floor(y + dy))
 		bz := int(math.Floor(z))
@@ -846,6 +898,12 @@ func (s *Server) travelThroughEndGateway(player *session, x, y, z float64, yaw, 
 // travelThroughEndPortal 执行末地传送门传送：进入末地使用 (100, 50, 0) 平台，
 // 离开末地回到主世界出生点。
 func (s *Server) travelThroughEndPortal(player *session, x, y, z float64, yaw, pitch float32) {
+	if player == nil || player.isDead() || player.gameModeID() == uint8(config.GameModeSpectator) {
+		return
+	}
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
+		return
+	}
 	from := player.dimensionID()
 	if from == world.DimensionEnd {
 		sx, sy, sz := s.spawnPositionFor(world.DimensionOverworld)
@@ -986,16 +1044,16 @@ func netherPortalAxisAt(w *world.World, x, y, z float64) string {
 	if w == nil {
 		return "x"
 	}
+	initPortalStates()
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	for _, dy := range []float64{0, 1} {
+	for _, dy := range [2]float64{0, 1} {
 		state := w.BlockAtNoLoad(bx, int(math.Floor(y+dy)), bz)
-		if !isNetherPortalState(state) {
-			continue
-		}
-		if _, props, ok := registry.StateProps(state); ok && props["axis"] == "z" {
+		if hasNetherPortalZ && state == netherPortalStateZ {
 			return "z"
 		}
-		return "x"
+		if hasNetherPortalX && state == netherPortalStateX {
+			return "x"
+		}
 	}
 	return "x"
 }
@@ -1012,8 +1070,11 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 		return float64(x) + 0.5, float64(y), float64(z) + 0.5
 	}
 	feetY := s.portalFeetY(w, dim, x, y, z)
-	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 {
+	if centerX, centerZ, half := s.worldBorderSnapshot(); half > 0 && !math.IsNaN(centerX) && !math.IsInf(centerX, 0) && !math.IsNaN(centerZ) && !math.IsInf(centerZ, 0) && !math.IsInf(half, 0) {
 		limit := half - 4
+		if limit < 0 {
+			limit = 0
+		}
 		x = int(math.Max(centerX-limit, math.Min(centerX+limit, float64(x))))
 		z = int(math.Max(centerZ-limit, math.Min(centerZ+limit, float64(z))))
 	}
@@ -1035,7 +1096,7 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 	}
 	// 侧面柱与上下横梁（内部宽 2 高 3）。
 	for yy := feetY - 1; yy <= feetY+3; yy++ {
-		for _, du := range []int{-1, 2} {
+		for _, du := range [2]int{-1, 2} {
 			bx, bz := x+ux*du, z+uz*du
 			setPortalBlock(s, w, dim, bx, yy, bz, world.ObsidianBlock)
 		}
@@ -1060,7 +1121,7 @@ func (s *Server) buildNetherPortal(w *world.World, dim world.Dimension, x, y, z 
 // netherPortalHasOpenSide 报告 (x, y, z) 的水平四邻中是否至少有一列在
 // y..y+2 有可站立空气。用于避免把传送门选在四面封闭的 1×4 空气柱里。
 func netherPortalHasOpenSide(w *world.World, x, y, z int) bool {
-	for _, dir := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+	for _, dir := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
 		nx, nz := x+dir[0], z+dir[1]
 		open := true
 		for dy := 0; dy <= 2; dy++ {
@@ -1145,6 +1206,14 @@ func (s *Server) playPortalSound(player *session, x, y, z float64) {
 		protocol.SoundCategoryAmbient, x, y, z, 1, 1, 0))
 }
 
+type r2107PortalPoint struct{ x, y, z int }
+
+var r2107PortalVisitedPool = sync.Pool{
+	New: func() any {
+		return make(map[r2107PortalPoint]struct{}, 32)
+	},
+}
+
 // clearPortalsNear 在破坏黑曜石后清除与之相连的传送门方块
 // （近似原版“框架破坏后传送门熄灭”行为）。
 func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
@@ -1152,7 +1221,6 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 	if w == nil {
 		return
 	}
-	type point struct{ x, y, z int }
 	hasAdjacent := false
 	for _, offset := range neighborOffsets6 {
 		ny := y + offset[1]
@@ -1167,12 +1235,20 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 	if !hasAdjacent {
 		return
 	}
-	queue := make([]point, 0, 16)
-	visited := make(map[point]struct{}, 16)
+	var queueBuf [32]r2107PortalPoint
+	queue := queueBuf[:0]
+	var clearedBuf [32]r2107PortalPoint
+	cleared := clearedBuf[:0]
+	visited := r2107PortalVisitedPool.Get().(map[r2107PortalPoint]struct{})
+	defer func() {
+		if len(visited) <= 2048 {
+			clear(visited)
+			r2107PortalVisitedPool.Put(visited)
+		}
+	}()
 	for _, offset := range neighborOffsets6 {
-		queue = append(queue, point{x + offset[0], y + offset[1], z + offset[2]})
+		queue = append(queue, r2107PortalPoint{x + offset[0], y + offset[1], z + offset[2]})
 	}
-	cleared := make([]point, 0, 16)
 	for head := 0; head < len(queue) && len(visited) < 1024; head++ {
 		pos := queue[head]
 		if _, seen := visited[pos]; seen {
@@ -1187,7 +1263,7 @@ func (s *Server) clearPortalsNear(dim world.Dimension, x, y, z int) {
 		}
 		cleared = append(cleared, pos)
 		for _, offset := range neighborOffsets6 {
-			next := point{pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]}
+			next := r2107PortalPoint{pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]}
 			if _, seen := visited[next]; !seen {
 				queue = append(queue, next)
 			}

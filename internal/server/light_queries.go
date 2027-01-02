@@ -24,6 +24,14 @@ func rawBrightness(w *world.World, x, y, z, skyDarken int) (value int, ok bool) 
 	if w == nil {
 		return 0, false
 	}
+	if _, validY := world.SectionIndex(y); !validY {
+		return 0, false
+	}
+	if skyDarken < 0 {
+		skyDarken = 0
+	} else if skyDarken > 15 {
+		skyDarken = 15
+	}
 	return w.RawBrightnessAt(x, y, z, skyDarken)
 }
 
@@ -37,6 +45,9 @@ func localRawBrightness(w *world.World, x, y, z, skyDarken int) int {
 // 区块未加载时返回 false（保守回退）。
 func canSeeSky(w *world.World, x, y, z int) bool {
 	if w == nil || !w.ChunkLoaded(x, z) {
+		return false
+	}
+	if _, validY := world.SectionIndex(y); !validY {
 		return false
 	}
 	return w.LightAt(x, y, z, true) >= 15

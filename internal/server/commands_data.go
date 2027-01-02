@@ -78,6 +78,10 @@ func (s *Server) handleDataCommand(player *session, source commandSource, argume
 			player.tryWrite(protocol.EncodeSystemChat("目标维度不可用。"))
 			return
 		}
+		if !w.ChunkLoaded(x>>4, z>>4) {
+			player.tryWrite(protocol.EncodeSystemChat("目标区块未加载。"))
+			return
+		}
 		entity, err := w.BlockEntityAt(x, y, z)
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("读取方块实体失败：" + err.Error()))
@@ -121,11 +125,23 @@ func (d commandData) full() string {
 	if len(d.fields) == 0 {
 		return "{}"
 	}
-	parts := make([]string, 0, len(d.fields))
+	capHint := 2 + len(d.fields)*2 - 1 // "{", "}", ":" and ","
 	for _, field := range d.fields {
-		parts = append(parts, field.key+":"+field.value)
+		capHint += len(field.key) + len(field.value)
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	var b strings.Builder
+	b.Grow(capHint)
+	b.WriteByte('{')
+	for i, field := range d.fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(field.key)
+		b.WriteByte(':')
+		b.WriteString(field.value)
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func (d commandData) get(key string) (string, bool) {
@@ -151,7 +167,7 @@ func selectCommandData(data commandData, path string) (string, string, error) {
 	if len(path) > maxCommandDataPathLen {
 		return "", "", fmt.Errorf("路径过长（最大 %d 字符）", maxCommandDataPathLen)
 	}
-	if strings.TrimSpace(path) == "" {
+	if r1510TrimSpace(path) == "" {
 		return data.full(), "", nil
 	}
 	value, ok, err := commandDataLookupPath(data, path)
@@ -240,7 +256,7 @@ func commandDataLookupPathDepth(data commandData, path string, depth int) (strin
 }
 
 func parseDataPathSegment(path string) (key string, index int, rest string, err error) {
-	path = strings.TrimSpace(path)
+	path = r1510TrimSpace(path)
 	if path == "" {
 		return "", -1, "", fmt.Errorf("空路径")
 	}
@@ -249,7 +265,7 @@ func parseDataPathSegment(path string) (key string, index int, rest string, err 
 	dot := strings.IndexByte(path, '.')
 	switch {
 	case open >= 0 && (dot < 0 || open < dot):
-		key = strings.TrimSpace(path[:open])
+		key = r1510TrimSpace(path[:open])
 		if key == "" {
 			return "", -1, "", fmt.Errorf("路径无效：%s", path)
 		}
@@ -257,19 +273,19 @@ func parseDataPathSegment(path string) (key string, index int, rest string, err 
 		if close < 0 {
 			return "", -1, "", fmt.Errorf("路径下标缺少 ]：%s", path)
 		}
-		rawIndex := strings.TrimSpace(path[open+1 : open+1+close])
+		rawIndex := r1510TrimSpace(path[open+1 : open+1+close])
 		index, err = strconv.Atoi(rawIndex)
 		if err != nil || index < 0 {
 			return "", -1, "", fmt.Errorf("路径下标无效：%s", path)
 		}
-		rest = strings.TrimSpace(path[open+1+close+1:])
+		rest = r1510TrimSpace(path[open+1+close+1:])
 		if rest != "" && !strings.HasPrefix(rest, ".") {
 			return "", -1, "", fmt.Errorf("路径无效：%s", path)
 		}
 		rest = strings.TrimPrefix(rest, ".")
 	case dot >= 0:
-		key = strings.TrimSpace(path[:dot])
-		rest = strings.TrimSpace(path[dot+1:])
+		key = r1510TrimSpace(path[:dot])
+		rest = r1510TrimSpace(path[dot+1:])
 		if key == "" || rest == "" {
 			return "", -1, "", fmt.Errorf("路径无效：%s", path)
 		}
@@ -289,11 +305,11 @@ func commandDataMapFields(fields map[string]string) []commandDataField {
 
 // dataArrayElement 从简化的 [a,b] 或 [{...},{...}] 文本中取一个元素。
 func dataArrayElement(value string, index int) (string, bool) {
-	value = strings.TrimSpace(value)
+	value = r1510TrimSpace(value)
 	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
 		return "", false
 	}
-	body := strings.TrimSpace(value[1 : len(value)-1])
+	body := r1510TrimSpace(value[1 : len(value)-1])
 	if body == "" {
 		return "", false
 	}
@@ -349,12 +365,22 @@ func appendCommandEntityTags(data commandData, entityTags []string) commandData 
 }
 
 func commandEntityDataBase(entity commandEntity) commandData {
-	fields := []commandDataField{
-		{"id", strconv.Quote(entity.typeName)},
-		{"UUID", uuidSNBT(entity.uuid)},
-		{"Pos", fmt.Sprintf("[%.3f,%.3f,%.3f]", entity.x, entity.y, entity.z)},
-		{"Dimension", strconv.Quote(dimensionName(entity.dim))},
+	capHint := 8
+	switch entity.kind {
+	case commandEntityPlayer:
+		capHint = 12
+	case commandEntityMob:
+		capHint = 28
+	case commandEntityDisplay:
+		capHint = 24
 	}
+	fields := make([]commandDataField, 0, capHint)
+	fields = append(fields,
+		commandDataField{"id", strconv.Quote(entity.typeName)},
+		commandDataField{"UUID", uuidSNBT(entity.uuid)},
+		commandDataField{"Pos", r2110FormatPos3(entity.x, entity.y, entity.z)},
+		commandDataField{"Dimension", strconv.Quote(dimensionName(entity.dim))},
+	)
 	switch entity.kind {
 	case commandEntityPlayer:
 		if entity.player != nil {
@@ -367,8 +393,8 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			)
 			fields = append(fields,
 				commandDataField{"Inventory", formatCommandPlayerInventory(entity.player)},
-				commandDataField{"Air", fmt.Sprintf("%ds", entity.player.air.Load())},
-				commandDataField{"Fire", fmt.Sprintf("%ds", entity.player.fireTicks.Load())},
+				commandDataField{"Air", r2110IntSuffix(int64(entity.player.air.Load()), 's')},
+				commandDataField{"Fire", r2110IntSuffix(int64(entity.player.fireTicks.Load()), 's')},
 				commandDataField{"TicksFrozen", strconv.Itoa(int(entity.player.ticksFrozen.Load()))},
 				commandDataField{"XpTotal", strconv.Itoa(int(experienceTotal))},
 			)
@@ -378,33 +404,33 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			// Mannequin 继承 LivingEntity，和普通生物一样拥有 Health/Dead。
 			fields = append(fields,
 				commandDataField{"Health", formatDataFloat(entity.mob.Health)},
-				commandDataField{"Dead", fmt.Sprintf("%db", boolByte(entity.mob.Dead))},
+				commandDataField{"Dead", r2110BoolByteSNBT(entity.mob.Dead)},
 			)
 			fields = append(fields,
-				commandDataField{"PersistenceRequired", fmt.Sprintf("%db", boolByte(entity.mob.PersistenceRequired))},
-				commandDataField{"NoAI", fmt.Sprintf("%db", boolByte(entity.mob.NoAI))},
-				commandDataField{"Invulnerable", fmt.Sprintf("%db", boolByte(entity.mob.Invulnerable))},
-				commandDataField{"Glowing", fmt.Sprintf("%db", boolByte(entity.mob.Glowing))},
+				commandDataField{"PersistenceRequired", r2110BoolByteSNBT(entity.mob.PersistenceRequired)},
+				commandDataField{"NoAI", r2110BoolByteSNBT(entity.mob.NoAI)},
+				commandDataField{"Invulnerable", r2110BoolByteSNBT(entity.mob.Invulnerable)},
+				commandDataField{"Glowing", r2110BoolByteSNBT(entity.mob.Glowing)},
 			)
 			if entity.mob.CustomName != "" {
 				fields = append(fields, commandDataField{"CustomName", strconv.Quote(entity.mob.CustomName)})
 			}
 			fields = append(fields,
-				commandDataField{"CustomNameVisible", fmt.Sprintf("%db", boolByte(entity.mob.CustomNameVisible))},
-				commandDataField{"Fire", fmt.Sprintf("%ds", entity.mob.FireTicks)},
+				commandDataField{"CustomNameVisible", r2110BoolByteSNBT(entity.mob.CustomNameVisible)},
+				commandDataField{"Fire", r2110IntSuffix(int64(entity.mob.FireTicks), 's')},
 				commandDataField{"PortalCooldown", strconv.Itoa(entity.mob.PortalCooldown)},
 				commandDataField{"TicksFrozen", strconv.Itoa(entity.mob.TicksFrozen)},
-				commandDataField{"Air", fmt.Sprintf("%ds", entity.mob.AirTicks)},
+				commandDataField{"Air", r2110IntSuffix(int64(entity.mob.AirTicks), 's')},
 				commandDataField{"Motion", formatDataFloat3(entity.mob.MotionX, entity.mob.MotionY, entity.mob.MotionZ)},
 				commandDataField{"Rotation", formatDataFloat3(float64(entity.mob.Yaw), float64(entity.mob.Pitch), 0)},
 			)
 			if entity.mob.Kind == mobArmorStand {
 				fields = append(fields,
-					commandDataField{"Invisible", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandInvisible))},
-					commandDataField{"Small", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagSmall != 0))},
-					commandDataField{"ShowArms", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagShowArms != 0))},
-					commandDataField{"NoBasePlate", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagNoBasePlate != 0))},
-					commandDataField{"Marker", fmt.Sprintf("%db", boolByte(entity.mob.ArmorStandFlags&armorStandFlagMarker != 0))},
+					commandDataField{"Invisible", r2110BoolByteSNBT(entity.mob.ArmorStandInvisible)},
+					commandDataField{"Small", r2110BoolByteSNBT(entity.mob.ArmorStandFlags&armorStandFlagSmall != 0)},
+					commandDataField{"ShowArms", r2110BoolByteSNBT(entity.mob.ArmorStandFlags&armorStandFlagShowArms != 0)},
+					commandDataField{"NoBasePlate", r2110BoolByteSNBT(entity.mob.ArmorStandFlags&armorStandFlagNoBasePlate != 0)},
+					commandDataField{"Marker", r2110BoolByteSNBT(entity.mob.ArmorStandFlags&armorStandFlagMarker != 0)},
 					commandDataField{"DisabledSlots", strconv.Itoa(int(entity.mob.ArmorStandDisabledSlots))},
 					commandDataField{"Pose", formatArmorStandPose(entity.mob.ArmorStandPose)},
 				)
@@ -420,9 +446,9 @@ func commandEntityDataBase(entity commandEntity) commandData {
 					commandDataField{"hidden_layers", formatMannequinHiddenLayers(entity.mob.MannequinLayers)},
 					commandDataField{"main_hand", strconv.Itoa(int(entity.mob.MannequinMainHand))},
 					commandDataField{"pose", strconv.Itoa(int(entity.mob.MannequinPose))},
-					commandDataField{"immovable", fmt.Sprintf("%db", boolByte(entity.mob.MannequinImmovable))},
+					commandDataField{"immovable", r2110BoolByteSNBT(entity.mob.MannequinImmovable)},
 					commandDataField{"description", strconv.Quote(entity.mob.MannequinDescription)},
-					commandDataField{"hide_description", fmt.Sprintf("%db", boolByte(entity.mob.MannequinHideDesc))},
+					commandDataField{"hide_description", r2110BoolByteSNBT(entity.mob.MannequinHideDesc)},
 					commandDataField{"profile", formatMannequinProfile(entity.mob.MannequinProfileName, entity.mob.MannequinProfileUUID, entity.mob.mannequinProfileProperties())},
 				)
 				if mobHasEquipment(entity.mob) {
@@ -434,9 +460,9 @@ func commandEntityDataBase(entity commandEntity) commandData {
 		if entity.item != nil {
 			name, _ := registry.ItemName(entity.item.Stack.ItemID)
 			fields = append(fields,
-				commandDataField{"Item", fmt.Sprintf("{id:%s,count:%d}", strconv.Quote(name), entity.item.Stack.Count)},
-				commandDataField{"Age", fmt.Sprintf("%ds", entity.item.AgeTicks)},
-				commandDataField{"PickupDelay", fmt.Sprintf("%ds", entity.item.PickupDelayTicks)},
+				commandDataField{"Item", r2110FormatSimpleItem(name, entity.item.Stack.Count)},
+				commandDataField{"Age", r2110IntSuffix(int64(entity.item.AgeTicks), 's')},
+				commandDataField{"PickupDelay", r2110IntSuffix(int64(entity.item.PickupDelayTicks), 's')},
 				commandDataField{"Motion", formatDataFloat3(entity.item.VelX, entity.item.VelY, entity.item.VelZ)},
 			)
 		}
@@ -453,7 +479,7 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			fields = append(fields,
 				commandDataField{"Value", strconv.Itoa(int(entity.xpOrb.Value))},
 				commandDataField{"Count", strconv.Itoa(int(entity.xpOrb.Count))},
-				commandDataField{"Age", fmt.Sprintf("%ds", entity.xpOrb.AgeTicks)},
+				commandDataField{"Age", r2110IntSuffix(int64(entity.xpOrb.AgeTicks), 's')},
 				commandDataField{"Motion", formatDataFloat3(entity.xpOrb.VelX, entity.xpOrb.VelY, entity.xpOrb.VelZ)},
 			)
 		}
@@ -475,7 +501,7 @@ func commandEntityDataBase(entity commandEntity) commandData {
 		if entity.frame != nil {
 			fields = append(fields,
 				commandDataField{"Item", formatCommandItemStack(frameItemStack(entity.frame))},
-				commandDataField{"Rotation", fmt.Sprintf("%db", entity.frame.Rotation)},
+				commandDataField{"Rotation", r2110IntSuffix(int64(entity.frame.Rotation), 'b')},
 			)
 		}
 	case commandEntityPainting:
@@ -487,7 +513,7 @@ func commandEntityDataBase(entity commandEntity) commandData {
 			}
 			fields = append(fields,
 				commandDataField{"Variant", strconv.Quote(variantName)},
-				commandDataField{"Facing", fmt.Sprintf("%db", entity.painting.Direction)},
+				commandDataField{"Facing", r2110IntSuffix(int64(entity.painting.Direction), 'b')},
 			)
 		}
 	case commandEntityDragon:
@@ -504,7 +530,7 @@ func commandEntityDataBase(entity commandEntity) commandData {
 				fields = append(fields,
 					commandDataField{"width", formatDataFloat(d.Width)},
 					commandDataField{"height", formatDataFloat(d.Height)},
-					commandDataField{"response", fmt.Sprintf("%db", boolByte(d.InteractionResponse))},
+					commandDataField{"response", r2110BoolByteSNBT(d.InteractionResponse)},
 				)
 				if d.Attack != nil {
 					fields = append(fields, commandDataField{"attack", formatInteractionAction(d.Attack)})
@@ -522,7 +548,7 @@ func commandEntityDataBase(entity commandEntity) commandData {
 				commandDataField{"scale", formatDisplayFloatArray(d.Scale[:])},
 				commandDataField{"left_rotation", formatDisplayFloatArray(d.LeftRotation[:])},
 				commandDataField{"right_rotation", formatDisplayFloatArray(d.RightRotation[:])},
-				commandDataField{"billboard", fmt.Sprintf("%db", d.Billboard)},
+				commandDataField{"billboard", r2110IntSuffix(int64(d.Billboard), 'b')},
 				commandDataField{"brightness", strconv.Itoa(int(d.Brightness))},
 				commandDataField{"view_range", formatDataFloat(d.ViewRange)},
 				commandDataField{"shadow_radius", formatDataFloat(d.ShadowRadius)},
@@ -537,8 +563,8 @@ func commandEntityDataBase(entity commandEntity) commandData {
 					commandDataField{"text", strconv.Quote(d.TextJSON)},
 					commandDataField{"line_width", strconv.Itoa(int(d.TextLineWidth))},
 					commandDataField{"background", strconv.Itoa(int(d.TextBackground))},
-					commandDataField{"text_opacity", fmt.Sprintf("%db", d.TextOpacity)},
-					commandDataField{"see_through", fmt.Sprintf("%db", d.TextSeeThrough)},
+					commandDataField{"text_opacity", r2110IntSuffix(int64(d.TextOpacity), 'b')},
+					commandDataField{"see_through", r2110IntSuffix(int64(d.TextSeeThrough), 'b')},
 				)
 			case displayItem:
 				name, _ := registry.ItemName(d.Item.ItemID)
@@ -548,8 +574,8 @@ func commandEntityDataBase(entity commandEntity) commandData {
 					count = 0
 				}
 				fields = append(fields,
-					commandDataField{"item", fmt.Sprintf("{id:%s,count:%d}", strconv.Quote(name), count)},
-					commandDataField{"item_display", fmt.Sprintf("%db", d.ItemDisplay)},
+					commandDataField{"item", r2110FormatSimpleItem(name, count)},
+					commandDataField{"item_display", r2110IntSuffix(int64(d.ItemDisplay), 'b')},
 				)
 			case displayBlock:
 				name, props, ok := registry.StateProps(d.BlockState)
@@ -570,10 +596,17 @@ func commandEntityDataBase(entity commandEntity) commandData {
 	return commandData{fields: fields}
 }
 
+var r1510MannequinLayerNames = [7]string{
+	"cape", "jacket", "left_sleeve", "right_sleeve",
+	"left_pants_leg", "right_pants_leg", "hat",
+}
+
 // formatCommandPlayerInventory 把玩家物品栏渲染为原版风格的 Inventory
 // 列表（只包含非空槽位，Slot 为物品栏槽位号）。
 func formatCommandPlayerInventory(player *session) string {
-	entries := make([]string, 0, item.InventorySlots)
+	var b strings.Builder
+	var buf [64]byte
+	wrote := false
 	for slot := 0; slot < item.InventorySlots; slot++ {
 		stack := player.inventory.Get(slot)
 		if stack.IsEmpty() {
@@ -583,25 +616,53 @@ func formatCommandPlayerInventory(player *session) string {
 		if !ok {
 			continue
 		}
-		entries = append(entries, fmt.Sprintf("{Slot:%db,id:%s,count:%d}", slot, strconv.Quote(name), stack.Count))
+		if !wrote {
+			b.Grow(128)
+			b.WriteByte('[')
+			wrote = true
+		} else {
+			b.WriteByte(',')
+		}
+		b.WriteString("{Slot:")
+		b.Write(strconv.AppendInt(buf[:0], int64(slot), 10))
+		b.WriteString("b,id:")
+		b.Write(strconv.AppendQuote(buf[:0], name))
+		b.WriteString(",count:")
+		b.Write(strconv.AppendInt(buf[:0], int64(stack.Count), 10))
+		b.WriteByte('}')
 	}
-	return "[" + strings.Join(entries, ",") + "]"
+	if !wrote {
+		return "[]"
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 func formatDisplayFloatArray(values []float32) string {
-	parts := make([]string, 0, len(values))
-	for _, value := range values {
-		parts = append(parts, formatDataFloat(value))
+	if len(values) == 0 {
+		return "[]"
 	}
-	return "[" + strings.Join(parts, ",") + "]"
+	var b strings.Builder
+	var buf [32]byte
+	b.Grow(2 + len(values)*8)
+	b.WriteByte('[')
+	for i, value := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(strconv.AppendFloat(buf[:0], float64(value), 'f', -1, 32))
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 func formatInteractionAction(action *interactionAction) string {
 	if action == nil {
 		return "{}"
 	}
+	var buf [24]byte
 	return "{player:" + uuidSNBT(action.PlayerUUID) +
-		",timestamp:" + strconv.FormatInt(action.Timestamp, 10) + "L}"
+		",timestamp:" + string(strconv.AppendInt(buf[:0], action.Timestamp, 10)) + "L}"
 }
 
 // formatMannequinHiddenLayers 把可见层掩码转成 hidden_layers 名称列表：
@@ -609,16 +670,31 @@ func formatInteractionAction(action *interactionAction) string {
 // 枚举一致（cape、jacket、left_sleeve、right_sleeve、left_pants_leg、
 // right_pants_leg、hat）。
 func formatMannequinHiddenLayers(visible byte) string {
-	names := []string{"cape", "jacket", "left_sleeve", "right_sleeve",
-		"left_pants_leg", "right_pants_leg", "hat"}
 	hidden := mannequinHiddenLayersFromVisible(visible)
-	parts := make([]string, 0, len(names))
-	for bit, name := range names {
-		if hidden&(1<<uint(bit)) != 0 {
-			parts = append(parts, strconv.Quote(name))
-		}
+	if hidden == 0 {
+		return "[]"
 	}
-	return "[" + strings.Join(parts, ",") + "]"
+	var b strings.Builder
+	var buf [32]byte
+	wrote := false
+	for bit, name := range r1510MannequinLayerNames {
+		if hidden&(1<<uint(bit)) == 0 {
+			continue
+		}
+		if !wrote {
+			b.Grow(64)
+			b.WriteByte('[')
+			wrote = true
+		} else {
+			b.WriteByte(',')
+		}
+		b.Write(strconv.AppendQuote(buf[:0], name))
+	}
+	if !wrote {
+		return "[]"
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 // mobEquipmentSlotNames 是 LivingEntity 装备 compound 的槽位键，按
@@ -633,18 +709,34 @@ var armorStandPoseNBTNames = [6]string{"Head", "Body", "LeftArm", "RightArm", "L
 
 // formatArmorStandPose 把六个姿态旋转编码成 ArmorStand NBT 的 Pose 复合值。
 func formatArmorStandPose(pose [6][3]float32) string {
-	parts := make([]string, 0, len(armorStandPoseNBTNames))
+	var b strings.Builder
+	var buf [32]byte
+	b.Grow(128)
+	b.WriteByte('{')
 	for index, name := range armorStandPoseNBTNames {
+		if index > 0 {
+			b.WriteByte(',')
+		}
 		rotation := pose[index]
-		parts = append(parts, fmt.Sprintf("%s:[%g,%g,%g]", name, rotation[0], rotation[1], rotation[2]))
+		b.WriteString(name)
+		b.WriteString(":[")
+		b.Write(strconv.AppendFloat(buf[:0], float64(rotation[0]), 'g', -1, 32))
+		b.WriteByte(',')
+		b.Write(strconv.AppendFloat(buf[:0], float64(rotation[1]), 'g', -1, 32))
+		b.WriteByte(',')
+		b.Write(strconv.AppendFloat(buf[:0], float64(rotation[2]), 'g', -1, 32))
+		b.WriteByte(']')
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	b.WriteByte('}')
+	return b.String()
 }
 
 // formatMobEquipment 把生物（Mannequin/ArmorStand）的 7 个装备槽编码成
 // LivingEntity NBT 的 Equipment 复合值；空槽省略。
 func formatMobEquipment(equipment [protocol.EquipmentSlotCount]item.Stack) string {
-	parts := make([]string, 0, len(mobEquipmentSlotNames))
+	var b strings.Builder
+	var buf [64]byte
+	wrote := false
 	for slot, key := range mobEquipmentSlotNames {
 		stack := equipment[slot]
 		if stack.IsEmpty() {
@@ -654,9 +746,25 @@ func formatMobEquipment(equipment [protocol.EquipmentSlotCount]item.Stack) strin
 		if !ok {
 			continue
 		}
-		parts = append(parts, key+":{id:"+strconv.Quote(name)+fmt.Sprintf(",count:%d}", stack.Count))
+		if !wrote {
+			b.Grow(96)
+			b.WriteByte('{')
+			wrote = true
+		} else {
+			b.WriteByte(',')
+		}
+		b.WriteString(key)
+		b.WriteString(":{id:")
+		b.Write(strconv.AppendQuote(buf[:0], name))
+		b.WriteString(",count:")
+		b.Write(strconv.AppendInt(buf[:0], int64(stack.Count), 10))
+		b.WriteByte('}')
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	if !wrote {
+		return "{}"
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func formatMannequinProfile(name string, uuid [16]byte, propertyLists ...[]profileProperty) string {
@@ -664,28 +772,47 @@ func formatMannequinProfile(name string, uuid [16]byte, propertyLists ...[]profi
 	if len(propertyLists) > 0 {
 		properties = propertyLists[0]
 	}
-	parts := make([]string, 0, 3)
+	var b strings.Builder
+	var buf [64]byte
+	b.Grow(64)
+	b.WriteByte('{')
+	wrote := false
 	if name != "" {
-		parts = append(parts, "name:"+strconv.Quote(name))
+		b.WriteString("name:")
+		b.Write(strconv.AppendQuote(buf[:0], name))
+		wrote = true
 	}
 	if uuid != ([16]byte{}) {
-		parts = append(parts, "id:"+uuidSNBT(uuid))
+		if wrote {
+			b.WriteByte(',')
+		}
+		b.WriteString("id:")
+		b.WriteString(uuidSNBT(uuid))
+		wrote = true
 	}
 	if len(properties) > 0 {
-		entries := make([]string, 0, len(properties))
-		for _, property := range properties {
-			fields := []string{
-				"name:" + strconv.Quote(property.Name),
-				"value:" + strconv.Quote(property.Value),
-			}
-			if property.Signature != "" {
-				fields = append(fields, "signature:"+strconv.Quote(property.Signature))
-			}
-			entries = append(entries, "{"+strings.Join(fields, ",")+"}")
+		if wrote {
+			b.WriteByte(',')
 		}
-		parts = append(parts, "properties:["+strings.Join(entries, ",")+"]")
+		b.WriteString("properties:[")
+		for i, property := range properties {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString("{name:")
+			b.Write(strconv.AppendQuote(buf[:0], property.Name))
+			b.WriteString(",value:")
+			b.Write(strconv.AppendQuote(buf[:0], property.Value))
+			if property.Signature != "" {
+				b.WriteString(",signature:")
+				b.Write(strconv.AppendQuote(buf[:0], property.Signature))
+			}
+			b.WriteByte('}')
+		}
+		b.WriteByte(']')
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	b.WriteByte('}')
+	return b.String()
 }
 
 func formatDataStringMap(values map[string]string) string {
@@ -697,16 +824,32 @@ func formatDataStringMap(values map[string]string) string {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+":"+strconv.Quote(values[key]))
+	var b strings.Builder
+	var buf [64]byte
+	b.Grow(2 + len(keys)*16)
+	b.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(key)
+		b.WriteByte(':')
+		b.Write(strconv.AppendQuote(buf[:0], values[key]))
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	b.WriteByte('}')
+	return b.String()
 }
 
 func formatCommandContainerItem(slot int, itemStack world.ContainerItem) string {
-	body := strings.TrimSuffix(strings.TrimPrefix(formatCommandItemStack(stackFromContainer(itemStack)), "{"), "}")
-	return "{Slot:" + strconv.Itoa(slot) + "b," + body + "}"
+	var b strings.Builder
+	var buf [64]byte
+	b.Grow(48)
+	b.WriteString("{Slot:")
+	b.Write(strconv.AppendInt(buf[:0], int64(slot), 10))
+	b.WriteString("b,")
+	r2110AppendCommandItemStackFields(&b, &buf, stackFromContainer(itemStack))
+	b.WriteByte('}')
+	return b.String()
 }
 
 // formatCommandItemStack 把完整物品堆栈格式化为 /data 可读的 SNBT 复合值，
@@ -715,60 +858,117 @@ func formatCommandItemStack(stack item.Stack) string {
 	if stack.IsEmpty() {
 		return "{id:\"minecraft:air\",count:0}"
 	}
-	name, _ := registry.ItemName(stack.ItemID)
-	parts := []string{
-		"id:" + strconv.Quote(name),
-		"count:" + strconv.Itoa(int(stack.Count)),
+	var b strings.Builder
+	var buf [64]byte
+	b.Grow(48)
+	b.WriteByte('{')
+	r2110AppendCommandItemStackFields(&b, &buf, stack)
+	b.WriteByte('}')
+	return b.String()
+}
+
+func r2110AppendCommandItemStackFields(b *strings.Builder, buf *[64]byte, stack item.Stack) {
+	if stack.IsEmpty() {
+		b.WriteString("id:\"minecraft:air\",count:0")
+		return
 	}
-	components := make([]string, 0, 7)
+	name, _ := registry.ItemName(stack.ItemID)
+	b.WriteString("id:")
+	b.Write(strconv.AppendQuote(buf[:0], name))
+	b.WriteString(",count:")
+	b.Write(strconv.AppendInt(buf[:0], int64(stack.Count), 10))
+
+	wroteComp := false
+	openComp := func() {
+		if !wroteComp {
+			b.WriteString(",components:{")
+			wroteComp = true
+		} else {
+			b.WriteByte(',')
+		}
+	}
 	if stack.Damage > 0 {
-		components = append(components, "minecraft:damage:"+strconv.Itoa(int(stack.Damage)))
+		openComp()
+		b.WriteString("minecraft:damage:")
+		b.Write(strconv.AppendInt(buf[:0], int64(stack.Damage), 10))
 	}
 	if stack.RepairCost > 0 {
-		components = append(components, "minecraft:repair_cost:"+strconv.Itoa(int(stack.RepairCost)))
+		openComp()
+		b.WriteString("minecraft:repair_cost:")
+		b.Write(strconv.AppendInt(buf[:0], int64(stack.RepairCost), 10))
 	}
 	if stack.CustomName != "" {
-		components = append(components, "minecraft:custom_name:{text:"+strconv.Quote(stack.CustomName)+"}")
+		openComp()
+		b.WriteString("minecraft:custom_name:{text:")
+		b.Write(strconv.AppendQuote(buf[:0], stack.CustomName))
+		b.WriteByte('}')
 	}
 	if len(stack.Enchantments) > 0 {
 		componentName := "minecraft:enchantments"
 		if registry.HasStoredEnchantments(stack.ItemID) {
 			componentName = "minecraft:stored_enchantments"
 		}
-		levels := make([]string, 0, len(stack.Enchantments))
+		wroteEnch := false
 		for _, ench := range stack.Enchantments {
-			name, ok := registry.EnchantmentName(ench.ID)
+			enchName, ok := registry.EnchantmentName(ench.ID)
 			if !ok {
 				continue
 			}
-			levels = append(levels, strconv.Quote(name)+":"+strconv.Itoa(int(ench.Level)))
+			if !wroteEnch {
+				openComp()
+				b.WriteString(componentName)
+				b.WriteString(":{levels:{")
+				wroteEnch = true
+			} else {
+				b.WriteByte(',')
+			}
+			b.Write(strconv.AppendQuote(buf[:0], enchName))
+			b.WriteByte(':')
+			b.Write(strconv.AppendInt(buf[:0], int64(ench.Level), 10))
 		}
-		if len(levels) > 0 {
-			components = append(components, componentName+":{levels:{"+strings.Join(levels, ",")+"}}")
+		if wroteEnch {
+			b.WriteString("}}")
 		}
 	}
 	if stack.TrimPattern != "" && stack.TrimMaterial != "" {
-		components = append(components, "minecraft:trim:{pattern:"+strconv.Quote(stack.TrimPattern)+",material:"+strconv.Quote(stack.TrimMaterial)+"}")
+		openComp()
+		b.WriteString("minecraft:trim:{pattern:")
+		b.Write(strconv.AppendQuote(buf[:0], stack.TrimPattern))
+		b.WriteString(",material:")
+		b.Write(strconv.AppendQuote(buf[:0], stack.TrimMaterial))
+		b.WriteByte('}')
 	}
 	if stack.PotionID > 0 {
 		potionNames := registry.SyncEntryNames("minecraft:potion")
 		potionIndex := int(stack.PotionID - 1)
 		if potionIndex >= 0 && potionIndex < len(potionNames) {
-			components = append(components, "minecraft:potion_contents:{potion:"+strconv.Quote(potionNames[potionIndex])+"}")
+			openComp()
+			b.WriteString("minecraft:potion_contents:{potion:")
+			b.Write(strconv.AppendQuote(buf[:0], potionNames[potionIndex]))
+			b.WriteByte('}')
 		}
 	}
-	if len(components) > 0 {
-		parts = append(parts, "components:{"+strings.Join(components, ",")+"}")
+	if wroteComp {
+		b.WriteByte('}')
 	}
-	return "{" + strings.Join(parts, ",") + "}"
 }
 
 func formatDataIntArray(values []int32) string {
-	parts := make([]string, len(values))
-	for i, value := range values {
-		parts[i] = strconv.Itoa(int(value))
+	if len(values) == 0 {
+		return "[I;]"
 	}
-	return "[I;" + strings.Join(parts, ",") + "]"
+	var b strings.Builder
+	var buf [24]byte
+	b.Grow(4 + len(values)*6)
+	b.WriteString("[I;")
+	for i, value := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(strconv.AppendInt(buf[:0], int64(value), 10))
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 // signCommandData 把告示牌文本与运行时样式（color/glowing/waxed）格式化为
@@ -786,25 +986,41 @@ func signCommandData(entity world.BlockEntity, blockName string, state signState
 		}
 	}
 	formatLines := func(lines [4]string) string {
-		parts := make([]string, 0, 4)
-		for _, line := range lines {
-			parts = append(parts, strconv.Quote(line))
+		var b strings.Builder
+		var buf [64]byte
+		b.Grow(32)
+		b.WriteByte('[')
+		for i, line := range lines {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.Write(strconv.AppendQuote(buf[:0], line))
 		}
-		return "[" + strings.Join(parts, ",") + "]"
+		b.WriteByte(']')
+		return b.String()
 	}
 	formatSide := func(lines, filtered [4]string, meta signTextMeta) string {
-		filteredField := ""
+		var b strings.Builder
+		var buf [64]byte
+		b.Grow(96)
+		b.WriteString("{messages:")
+		b.WriteString(formatLines(lines))
 		if filtered != ([4]string{}) {
-			filteredField = ",filtered_messages:" + formatLines(filtered)
+			b.WriteString(",filtered_messages:")
+			b.WriteString(formatLines(filtered))
 		}
-		return fmt.Sprintf("{messages:%s%s,color:%s,has_glowing_text:%db}",
-			formatLines(lines), filteredField, strconv.Quote(signColorName(meta.color)), boolByte(meta.glowing))
+		b.WriteString(",color:")
+		b.Write(strconv.AppendQuote(buf[:0], signColorName(meta.color)))
+		b.WriteString(",has_glowing_text:")
+		b.WriteString(r2110BoolByteSNBT(meta.glowing))
+		b.WriteByte('}')
+		return b.String()
 	}
 	return commandData{fields: []commandDataField{
 		{"id", strconv.Quote(typeName)},
 		{"front_text", formatSide(entity.FrontText, entity.SignFrontFiltered, state.front)},
 		{"back_text", formatSide(entity.BackText, entity.SignBackFiltered, state.back)},
-		{"is_waxed", fmt.Sprintf("%db", boolByte(state.waxed))},
+		{"is_waxed", r2110BoolByteSNBT(state.waxed)},
 	}}
 }
 
@@ -847,12 +1063,22 @@ func blockEntityData(entity world.BlockEntity) commandData {
 		fields = append(fields, commandDataField{"last_interacted_slot", strconv.Itoa(int(entity.ChiseledBookshelfLastSlot))})
 	}
 	if len(entity.Bees) > 0 {
-		entries := make([]string, 0, len(entity.Bees))
-		for _, bee := range entity.Bees {
-			entries = append(entries, fmt.Sprintf("{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:%d,min_ticks_in_hive:%d}",
-				bee.TicksInHive, bee.MinTicksInHive))
+		var b strings.Builder
+		var buf [24]byte
+		b.Grow(len(entity.Bees) * 64)
+		b.WriteByte('[')
+		for i, bee := range entity.Bees {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString("{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:")
+			b.Write(strconv.AppendInt(buf[:0], int64(bee.TicksInHive), 10))
+			b.WriteString(",min_ticks_in_hive:")
+			b.Write(strconv.AppendInt(buf[:0], int64(bee.MinTicksInHive), 10))
+			b.WriteByte('}')
 		}
-		fields = append(fields, commandDataField{"bees", "[" + strings.Join(entries, ",") + "]"})
+		b.WriteByte(']')
+		fields = append(fields, commandDataField{"bees", b.String()})
 	}
 	if entity.PotDecorations != [4]int32{} {
 		parts := make([]string, 0, 4)
@@ -932,7 +1158,7 @@ func blockEntityData(entity world.BlockEntity) commandData {
 		}
 		fields = append(fields,
 			commandDataField{"ExactTeleport", exact},
-			commandDataField{"exit_portal", fmt.Sprintf("[I;%d,%d,%d]", entity.GatewayExit[0], entity.GatewayExit[1], entity.GatewayExit[2])},
+			commandDataField{"exit_portal", r2110FormatIntArray3(entity.GatewayExit[0], entity.GatewayExit[1], entity.GatewayExit[2])},
 		)
 	}
 	if entity.LootTable != "" {
@@ -957,20 +1183,20 @@ func blockEntityData(entity world.BlockEntity) commandData {
 }
 
 func uuidSNBT(uuid [16]byte) string {
-	var b strings.Builder
-	b.WriteString("[I;")
+	var buf [64]byte
+	out := append(buf[:0], "[I;"...)
 	for i := 0; i < 4; i++ {
 		if i > 0 {
-			b.WriteByte(',')
+			out = append(out, ',')
 		}
 		var value int32
 		for j := 0; j < 4; j++ {
 			value = value<<8 | int32(uuid[i*4+j])
 		}
-		b.WriteString(strconv.FormatInt(int64(value), 10))
+		out = strconv.AppendInt(out, int64(value), 10)
 	}
-	b.WriteByte(']')
-	return b.String()
+	out = append(out, ']')
+	return string(out)
 }
 
 func dimensionName(dim world.Dimension) string {
@@ -985,7 +1211,15 @@ func dimensionName(dim world.Dimension) string {
 }
 
 func formatDataFloat3(x, y, z float64) string {
-	return "[" + strconv.FormatFloat(x, 'f', -1, 64) + "," + strconv.FormatFloat(y, 'f', -1, 64) + "," + strconv.FormatFloat(z, 'f', -1, 64) + "]"
+	var buf [96]byte
+	out := append(buf[:0], '[')
+	out = strconv.AppendFloat(out, x, 'f', -1, 64)
+	out = append(out, ',')
+	out = strconv.AppendFloat(out, y, 'f', -1, 64)
+	out = append(out, ',')
+	out = strconv.AppendFloat(out, z, 'f', -1, 64)
+	out = append(out, ']')
+	return string(out)
 }
 
 func formatDataFloat(value float32) string {
@@ -997,4 +1231,52 @@ func boolByte(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+func r2110BoolByteSNBT(value bool) string {
+	if value {
+		return "1b"
+	}
+	return "0b"
+}
+
+func r2110IntSuffix(value int64, suffix byte) string {
+	var buf [24]byte
+	out := strconv.AppendInt(buf[:0], value, 10)
+	out = append(out, suffix)
+	return string(out)
+}
+
+func r2110FormatPos3(x, y, z float64) string {
+	var buf [96]byte
+	out := append(buf[:0], '[')
+	out = strconv.AppendFloat(out, x, 'f', 3, 64)
+	out = append(out, ',')
+	out = strconv.AppendFloat(out, y, 'f', 3, 64)
+	out = append(out, ',')
+	out = strconv.AppendFloat(out, z, 'f', 3, 64)
+	out = append(out, ']')
+	return string(out)
+}
+
+func r2110FormatSimpleItem(name string, count int32) string {
+	var buf [96]byte
+	out := append(buf[:0], "{id:"...)
+	out = strconv.AppendQuote(out, name)
+	out = append(out, ",count:"...)
+	out = strconv.AppendInt(out, int64(count), 10)
+	out = append(out, '}')
+	return string(out)
+}
+
+func r2110FormatIntArray3(x, y, z int) string {
+	var buf [64]byte
+	out := append(buf[:0], "[I;"...)
+	out = strconv.AppendInt(out, int64(x), 10)
+	out = append(out, ',')
+	out = strconv.AppendInt(out, int64(y), 10)
+	out = append(out, ',')
+	out = strconv.AppendInt(out, int64(z), 10)
+	out = append(out, ']')
+	return string(out)
 }

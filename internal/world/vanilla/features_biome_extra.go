@@ -7,6 +7,7 @@ package vanilla
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 )
 
 // 巨型蘑菇与暖水海洋珊瑚。它们不是 placed_feature 的直接配置，而是
@@ -52,13 +53,14 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, r
 	if world == nil {
 		world = r.newFeatureWorld(chunk)
 	}
+	entries := blockInternSnap.Load().entries
 	// 原版 HugeMushroomFeature 通过 WorldGenRegion 读写，可跨区块写入蘑菇帽。
 	// 这里用 featureWorld（3×3 邻域 + overlay/capture），避免边缘蘑菇帽被当前
 	// 区块边界裁掉一半。
-	if !world.InRange(x, y, z) || !world.BlockAt(x, y, z).IsAir() {
+	if !world.InRange(x, y, z) || !r1802BlockEntrySafe(&entries, world.BlockIDAt(x, y, z)).isAir {
 		return
 	}
-	switch world.BlockAt(x, y-1, z).Name {
+	switch r1802BlockEntrySafe(&entries, world.BlockIDAt(x, y-1, z)).block.Name {
 	case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt",
 		"minecraft:mycelium", "minecraft:podzol", "minecraft:moss_block",
 		"minecraft:rooted_dirt", "minecraft:mud", "minecraft:stone":
@@ -73,12 +75,14 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, r
 	// HugeMushroomFeature.isValidPosition 要求整个树干列都是空气；
 	// 否则建筑/洞穴顶会被蘑菇茎直接覆盖。
 	for dy := 0; dy < height; dy++ {
-		if !world.InRange(x, y+dy, z) || !world.BlockAt(x, y+dy, z).IsAir() {
+		if !world.InRange(x, y+dy, z) || !r1802BlockEntrySafe(&entries, world.BlockIDAt(x, y+dy, z)).isAir {
 			return
 		}
 	}
+	stemID := internBlock(config.stemState)
+	capID := internBlock(config.capState)
 	for dy := 0; dy < height; dy++ {
-		world.SetBlock(x, y+dy, z, config.stemState)
+		world.SetBlockID(x, y+dy, z, stemID)
 	}
 	capY := y + height - 1
 	radius := config.foliageRadius
@@ -102,16 +106,16 @@ func (r *Router) placeHugeMushroom(chunk *GeneratedChunk, world *featureWorld, r
 				if !world.InRange(px, cy, pz) {
 					continue
 				}
-				current := world.BlockAt(px, cy, pz)
-				if current.IsAir() || current.HasFluid() || current.Name == "minecraft:short_grass" ||
-					current.Name == "minecraft:fern" {
-					world.SetBlock(px, cy, pz, config.capState)
+				current := r1802BlockEntrySafe(&entries, world.BlockIDAt(px, cy, pz))
+				if current.isAir || current.hasFluid || current.block.Name == "minecraft:short_grass" ||
+					current.block.Name == "minecraft:fern" {
+					world.SetBlockID(px, cy, pz, capID)
 				}
 			}
 		}
 	}
 	if config.foliageRadius > 0 && world.InRange(x, capY+3, z) {
-		world.SetBlock(x, capY+3, z, config.capState)
+		world.SetBlockID(x, capY+3, z, capID)
 	}
 }
 
@@ -143,26 +147,48 @@ var coralVariants = [5]coralVariant{
 	},
 }
 
+var (
+	r1802CoralIDsOnce  sync.Once
+	r1802CoralBlockIDs [5]uint16
+	r1802CoralFanIDs   [5]uint16
+)
+
+func r1802InitCoralIDs() {
+	r1802CoralIDsOnce.Do(func() {
+		for i := range coralVariants {
+			r1802CoralBlockIDs[i] = internBlock(coralVariants[i].block)
+			r1802CoralFanIDs[i] = internBlock(coralVariants[i].fan)
+		}
+	})
+}
+
 func (r *Router) placeCoral(chunk *GeneratedChunk, random *legacyRandom, kind string, x, y, z int) {
-	if !chunk.InRange(x, y, z) || chunk.BlockAt(x, y, z).Name != "minecraft:water" {
+	if !chunk.InRange(x, y, z) {
 		return
 	}
-	below := chunk.BlockAt(x, y-1, z)
-	if below.IsAir() || below.HasFluid() {
+	entries := blockInternSnap.Load().entries
+	if !r1802BlockEntrySafe(&entries, chunk.BlockIDAt(x, y, z)).isWater {
 		return
 	}
-	variant := coralVariants[random.nextIntBounded(len(coralVariants))]
+	below := r1802BlockEntrySafe(&entries, chunk.BlockIDAt(x, y-1, z))
+	if below.isAir || below.hasFluid {
+		return
+	}
+	r1802InitCoralIDs()
+	variantIdx := random.nextIntBounded(len(coralVariants))
+	blockID := r1802CoralBlockIDs[variantIdx]
+	fanID := r1802CoralFanIDs[variantIdx]
 
 	placeFan := func(px, py, pz int) {
-		if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).Name == "minecraft:water" {
-			chunk.SetBlock(px, py, pz, variant.fan)
+		if chunk.InRange(px, py, pz) && r1802BlockEntrySafe(&entries, chunk.BlockIDAt(px, py, pz)).isWater {
+			chunk.SetBlockID(px, py, pz, fanID)
 		}
 	}
 	placeBlock := func(px, py, pz int) bool {
 		// CoralFeature.setBlock 只在目标格仍是水时写入；珊瑚不能长到
 		// 水面以上的空气里，否则浅海珊瑚树会留下悬空方块。
-		if chunk.InRange(px, py, pz) && chunk.BlockAt(px, py, pz).Name == "minecraft:water" {
-			chunk.SetBlock(px, py, pz, variant.block)
+		if chunk.InRange(px, py, pz) && r1802BlockEntrySafe(&entries, chunk.BlockIDAt(px, py, pz)).isWater {
+			chunk.SetBlockID(px, py, pz, blockID)
 			return true
 		}
 		return false

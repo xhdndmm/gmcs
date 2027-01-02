@@ -69,7 +69,50 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 	if ctx == nil || ctx.m == nil || len(specs) == 0 || ctx.m.NoAI {
 		return
 	}
+	if running == nil {
+		var local uint32
+		running = &local
+	}
 
+	if len(specs) == 1 {
+		r1904TickSingleGoal(ctx, &specs[0], running, target)
+		return
+	}
+	r1904TickMultiGoal(ctx, specs, running, target)
+}
+
+func r1904TickSingleGoal(ctx *aiContext, spec *goalSpec, running *uint32, target bool) {
+	if spec == nil || spec.goal == nil {
+		return
+	}
+	initialRun := *running
+	run := initialRun
+	bit := spec.bit
+	if run&bit != 0 {
+		goal := spec.goal
+		if goal.CanContinue(ctx) {
+			goal.Tick(ctx)
+			return
+		}
+		goal.Stop(ctx)
+		run &^= bit
+	}
+	if (spec.goalFlags()&goalTarget != 0) != target {
+		if run != initialRun {
+			*running = run
+		}
+		return
+	}
+	if spec.goal.CanUse(ctx) {
+		spec.goal.Start(ctx)
+		run |= bit
+	}
+	if run != initialRun {
+		*running = run
+	}
+}
+
+func r1904TickMultiGoal(ctx *aiContext, specs []goalSpec, running *uint32, target bool) {
 	initialRun := *running
 	run := initialRun
 	used := goalFlags(0)
@@ -80,6 +123,10 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 				continue
 			}
 			goal := spec.goal
+			if goal == nil {
+				run &^= spec.bit
+				continue
+			}
 			if !goal.CanContinue(ctx) {
 				goal.Stop(ctx)
 				run &^= spec.bit
@@ -90,10 +137,10 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 		}
 	}
 
-	var conflictIdx [aiMaxGoals]int
+	var conflictIdx [aiMaxGoals]uint8
 	for i := range specs {
 		spec := &specs[i]
-		if run&spec.bit != 0 {
+		if spec.goal == nil || run&spec.bit != 0 {
 			continue
 		}
 		flags := spec.goalFlags()
@@ -115,7 +162,7 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 					break
 				}
 				if conflictCount < len(conflictIdx) {
-					conflictIdx[conflictCount] = j
+					conflictIdx[conflictCount] = uint8(j)
 					conflictCount++
 				}
 			}
@@ -134,9 +181,11 @@ func tickGoalSelector(ctx *aiContext, specs []goalSpec, running *uint32, target 
 		}
 		if conflictCount > 0 {
 			used = 0
-			for j := range specs {
-				if run&specs[j].bit != 0 {
-					used |= specs[j].goalFlags()
+			if run != 0 {
+				for j := range specs {
+					if run&specs[j].bit != 0 {
+						used |= specs[j].goalFlags()
+					}
 				}
 			}
 		}

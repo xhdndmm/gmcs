@@ -278,7 +278,7 @@ func (g *goalWolfCore) step(ctx *aiContext) {
 	neutralSetTargetName(ctx)
 	attemptedMove, moved := false, false
 	if m.Tamed && !m.Sitting && validOwner &&
-		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		m.Kind < mobKindCount && r1804TamableNotZombieNautilus()[m.Kind] {
 		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
 		if math.Hypot(ox-m.X, oz-m.Z) > 3 {
 			attemptedMove = true
@@ -316,7 +316,7 @@ func (g *goalBeeCore) step(ctx *aiContext) {
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
 		inRange := ctx.playerTargetDistance <= 2.2 && math.Abs(py-m.Y) <= 2 &&
-			!(m.Kind == mobBee && m.beeState().Stung)
+			!(m.Kind == mobBee && m.bee != nil && m.bee.Stung)
 		if inRange && !m.WasInRange && m.AttackCooldown < mobAttackWindupTicks {
 			m.AttackCooldown = mobAttackWindupTicks
 		}
@@ -482,8 +482,8 @@ func (g *goalSnowGolemCore) step(ctx *aiContext) {
 	ensureSnowGolemTargets(ctx)
 	m := ctx.m
 	if prey := ctx.mobPrey; prey != nil {
-		attemptedMove, moved := neutralRangedAttackGoalStep(ctx, nil, prey.X, prey.Y, prey.Z,
-			math.Hypot(prey.X-m.X, prey.Z-m.Z), &neutralRangedAttackSpec{
+		attemptedMove, moved := r1804NeutralRangedAttackGoalStep(ctx, nil, prey.X, prey.Y, prey.Z,
+			neutralRangedAttackSpec{
 				maxRange: snowGolemRangedRange, interval: snowGolemRangedInterval,
 				fallbackCooldown: snowGolemRangedInterval,
 				typeID:           ctx.s.snowballTypeID, speed: 0.8, damage: 1,
@@ -499,8 +499,8 @@ func (g *goalSnowGolemCore) step(ctx *aiContext) {
 	attemptedMove, moved := false, false
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		attemptedMove, moved = neutralRangedAttackGoalStep(ctx, ctx.playerTarget, px, py, pz,
-			ctx.playerTargetDistance, &neutralRangedAttackSpec{
+		attemptedMove, moved = r1804NeutralRangedAttackGoalStep(ctx, ctx.playerTarget, px, py, pz,
+			neutralRangedAttackSpec{
 				maxRange: snowGolemRangedRange, interval: snowGolemRangedInterval,
 				fallbackCooldown: snowGolemRangedInterval,
 				typeID:           ctx.s.snowballTypeID, speed: 0.8, damage: 1,
@@ -540,9 +540,17 @@ type neutralRangedAttackSpec struct {
 // 有视线且在射程内时停下并对齐目标、按固定间隔发射；超出射程或视线被
 // 阻挡时沿地面寻路接近。旧实现把 remote 分支 fallthrough 到 WARDEN/VEX/BEE
 // 分支，导致羊驼/雪傀儡错误累积监守者愤怒、放声波甚至飞行移动。
-func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, distance float64,
+func neutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz, _ float64,
 	spec *neutralRangedAttackSpec) (attemptedMove, moved bool) {
-	if ctx == nil || ctx.m == nil || ctx.w == nil || spec == nil {
+	if spec == nil {
+		return false, false
+	}
+	return r1804NeutralRangedAttackGoalStep(ctx, player, tx, ty, tz, *spec)
+}
+
+func r1804NeutralRangedAttackGoalStep(ctx *aiContext, player *session, tx, ty, tz float64,
+	spec neutralRangedAttackSpec) (attemptedMove, moved bool) {
+	if ctx == nil || ctx.m == nil || ctx.w == nil {
 		return false, false
 	}
 	if math.IsNaN(tx) || math.IsInf(tx, 0) || math.IsNaN(ty) || math.IsInf(ty, 0) || math.IsNaN(tz) || math.IsInf(tz, 0) {
@@ -598,8 +606,8 @@ func (g *goalLlamaCore) step(ctx *aiContext) {
 	attemptedMove, moved := false, false
 	if ctx.playerTarget != nil && ctx.playerTargetDistance <= ctx.stats.followRange {
 		px, py, pz, _, _ := ctx.playerTarget.playerPosition()
-		attemptedMove, moved = neutralRangedAttackGoalStep(ctx, ctx.playerTarget, px, py, pz,
-			ctx.playerTargetDistance, &neutralRangedAttackSpec{
+		attemptedMove, moved = r1804NeutralRangedAttackGoalStep(ctx, ctx.playerTarget, px, py, pz,
+			neutralRangedAttackSpec{
 				maxRange: llamaRangedRange, interval: llamaRangedInterval,
 				fallbackCooldown: llamaRangedInterval,
 				typeID:           ctx.s.llamaSpitTypeID, speed: 0.7, damage: ctx.stats.damage,

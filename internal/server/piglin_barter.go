@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/item"
 	"gmcs/internal/registry"
 )
@@ -48,19 +50,67 @@ var piglinBarterTable = []piglinBarterEntry{
 	{name: "minecraft:blackstone", weight: 40, min: 8, max: 16},
 }
 
+type r1908PiglinBarterResolved struct {
+	itemID          int32
+	potionIDPlusOne int32
+	min             int
+	max             int
+	enchant         bool
+	valid           bool
+}
+
+type r1908PiglinBarterTableData struct {
+	entries         []r1908PiglinBarterResolved
+	rollToIdx       [piglinBarterTotalWeight]uint8
+	soulSpeedID     int32
+	soulSpeedMaxLvl int32
+	hasSoulSpeed    bool
+}
+
+var r1908CachedPiglinBarter = sync.OnceValue(func() r1908PiglinBarterTableData {
+	var data r1908PiglinBarterTableData
+	if id, ok := registry.EnchantmentID("minecraft:soul_speed"); ok {
+		if maxLevel, ok := registry.EnchantmentMaxLevel(id); ok && maxLevel > 0 {
+			data.soulSpeedID = id
+			data.soulSpeedMaxLvl = maxLevel
+			data.hasSoulSpeed = true
+		}
+	}
+	data.entries = make([]r1908PiglinBarterResolved, len(piglinBarterTable))
+	cursor := 0
+	for i, entry := range piglinBarterTable {
+		resolved := r1908PiglinBarterResolved{
+			min:     entry.min,
+			max:     entry.max,
+			enchant: entry.enchant,
+		}
+		if id, err := registry.ItemID(entry.name); err == nil {
+			resolved.itemID = id
+			resolved.valid = true
+		}
+		if entry.potion != "" {
+			if potionID, ok := registry.PotionIDByName(entry.potion); ok {
+				// Stack.PotionID 使用 1-based 编码（N-1 为药水注册表 ID）。
+				resolved.potionIDPlusOne = potionID + 1
+			}
+		}
+		data.entries[i] = resolved
+		for w := 0; w < entry.weight && cursor < piglinBarterTotalWeight; w++ {
+			data.rollToIdx[cursor] = uint8(i)
+			cursor++
+		}
+	}
+	return data
+})
+
 // piglinBarterEntryForRoll 按权重返回命中的条目；roll 必须在
 // [0,piglinBarterTotalWeight) 内。
 func piglinBarterEntryForRoll(roll int) (piglinBarterEntry, bool) {
 	if roll < 0 || roll >= piglinBarterTotalWeight {
 		return piglinBarterEntry{}, false
 	}
-	for _, entry := range piglinBarterTable {
-		if roll < entry.weight {
-			return entry, true
-		}
-		roll -= entry.weight
-	}
-	return piglinBarterEntry{}, false
+	idx := r1908CachedPiglinBarter().rollToIdx[roll]
+	return piglinBarterTable[idx], true
 }
 
 // rollPiglinBarter 掷一次以物易物结果。
@@ -69,13 +119,18 @@ func (s *Server) rollPiglinBarter() (item.Stack, bool) {
 		return item.Stack{}, false
 	}
 	const maxPiglinBarterDropCount = 64
-	entry, ok := piglinBarterEntryForRoll(s.nextInt(piglinBarterTotalWeight))
-	if !ok || entry.min <= 0 || entry.max < entry.min {
+	roll := s.nextInt(piglinBarterTotalWeight)
+	if roll < 0 || roll >= piglinBarterTotalWeight {
 		return item.Stack{}, false
 	}
-	count := entry.min
-	if entry.max > entry.min {
-		count += s.nextInt(entry.max - entry.min + 1)
+	data := r1908CachedPiglinBarter()
+	resolved := data.entries[data.rollToIdx[roll]]
+	if !resolved.valid || resolved.min <= 0 || resolved.max < resolved.min {
+		return item.Stack{}, false
+	}
+	count := resolved.min
+	if resolved.max > resolved.min {
+		count += s.nextInt(resolved.max - resolved.min + 1)
 	}
 	if count <= 0 {
 		return item.Stack{}, false
@@ -83,22 +138,16 @@ func (s *Server) rollPiglinBarter() (item.Stack, bool) {
 	if count > maxPiglinBarterDropCount {
 		count = maxPiglinBarterDropCount
 	}
-	stack, err := item.FromName(entry.name, int32(count))
-	if err != nil || stack.IsEmpty() {
+	stack := item.Stack{
+		ItemID:   resolved.itemID,
+		Count:    int32(count),
+		PotionID: resolved.potionIDPlusOne,
+	}
+	if stack.IsEmpty() {
 		return item.Stack{}, false
 	}
-	if entry.potion != "" {
-		if potionID, ok := registry.PotionIDByName(entry.potion); ok {
-			// Stack.PotionID 使用 1-based 编码（N-1 为药水注册表 ID）。
-			stack.PotionID = potionID + 1
-		}
-	}
-	if entry.enchant {
-		if id, ok := registry.EnchantmentID("minecraft:soul_speed"); ok {
-			if maxLevel, ok := registry.EnchantmentMaxLevel(id); ok && maxLevel > 0 {
-				stack = stack.WithEnchantment(id, int32(1+s.nextInt(int(maxLevel))))
-			}
-		}
+	if resolved.enchant && data.hasSoulSpeed {
+		stack = stack.WithEnchantment(data.soulSpeedID, int32(1+s.nextInt(int(data.soulSpeedMaxLvl))))
 	}
 	return stack, true
 }

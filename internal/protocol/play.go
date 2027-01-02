@@ -139,16 +139,28 @@ func appendSpawnInfo(packet []byte, spawn SpawnInfo) []byte {
 	return AppendVarInt(packet, spawn.SeaLevel)
 }
 
+func r2101SpawnInfoSize(spawn SpawnInfo) int {
+	size := varIntLen(spawn.DimensionTypeID) +
+		varIntLen(int32(len(spawn.DimensionName))) + len(spawn.DimensionName) +
+		8 + 1 + 1 + 1 + 1 + 1 +
+		varIntLen(spawn.PortalCooldown) +
+		varIntLen(spawn.SeaLevel)
+	if spawn.HasDeathLocation {
+		size += varIntLen(int32(len(spawn.DeathDimension))) + len(spawn.DeathDimension) + 8
+	}
+	return size
+}
+
 // EncodeLoginPlay 编码 Login (play) 包。
 func EncodeLoginPlay(play LoginPlayData) []byte {
-	capHint := 1 + 4 + 1 + 5 + 15 + 3 + 5 + 5 + len(play.Spawn.DimensionName) + 8 + 1 + 1 + 3 + 10 + 1
+	capHint := 1 + 4 + 1 + varIntLen(int32(len(play.DimensionNames))) +
+		varIntLen(play.MaxPlayers) + varIntLen(play.ViewDistance) + varIntLen(play.SimulationDistance) +
+		3 + r2101SpawnInfoSize(play.Spawn) + 1
 	for _, name := range play.DimensionNames {
-		capHint += 5 + len(name)
+		capHint += varIntLen(int32(len(name))) + len(name)
 	}
-	if play.Spawn.HasDeathLocation {
-		capHint += 5 + len(play.Spawn.DeathDimension) + 8
-	}
-	packet := AppendVarInt(make([]byte, 0, capHint), int32(PlayPacketIDLogin))
+	packet := make([]byte, 0, capHint)
+	packet = append(packet, PlayPacketIDLogin)
 	packet = AppendInt32(packet, play.EntityID)
 	packet = AppendBool(packet, play.Hardcore)
 	packet = AppendVarInt(packet, int32(len(play.DimensionNames)))
@@ -170,17 +182,16 @@ func EncodeLoginPlay(play LoginPlayData) []byte {
 // 0x01 invulnerable、0x02 flying、0x04 allow flying、0x08 creative。
 // 与 1.21.11 ClientboundPlayerAbilitiesPacket 的字段顺序一致。
 func EncodePlayerAbilities(flags uint8, flyingSpeed, walkingSpeed float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 10), int32(PlayPacketIDPlayerAbilities))
-	packet = append(packet, flags)
+	packet := make([]byte, 0, 10)
+	packet = append(packet, PlayPacketIDPlayerAbilities, flags)
 	packet = AppendFloat32(packet, flyingSpeed)
-	packet = AppendFloat32(packet, walkingSpeed)
-	return packet
+	return AppendFloat32(packet, walkingSpeed)
 }
 
 // EncodeGameEvent 编码 Game Event 包（13 = 开始等待区块）。
 func EncodeGameEvent(event uint8, value float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDGameEvent))
-	packet = append(packet, event)
+	packet := make([]byte, 0, 6)
+	packet = append(packet, PlayPacketIDGameEvent, event)
 	return AppendFloat32(packet, value)
 }
 
@@ -191,14 +202,19 @@ func PackPosition(x, y, z int) int64 {
 
 // EncodeBlockChangedAck 编码 Block Changed Ack 包（回应玩家动作的 sequence）。
 func EncodeBlockChangedAck(sequence int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDBlockChangedAck))
+	if sequence >= 0 && sequence < 128 {
+		return []byte{PlayPacketIDBlockChangedAck, byte(sequence)}
+	}
+	packet := make([]byte, 0, 1+varIntLen(sequence))
+	packet = append(packet, PlayPacketIDBlockChangedAck)
 	return AppendVarInt(packet, sequence)
 }
 
 // EncodeBlockDestruction 编码 Block Destruction（方块破坏进度动画）包。
 // progress 为 0–10 的破坏阶段；-1 表示移除动画（原版 destroyBlockProgress）。
 func EncodeBlockDestruction(entityID int32, x, y, z int, progress int8) []byte {
-	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDBlockDestruction))
+	packet := make([]byte, 0, 10+varIntLen(entityID))
+	packet = append(packet, PlayPacketIDBlockDestruction)
 	packet = AppendVarInt(packet, entityID)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	return append(packet, byte(progress))
@@ -206,7 +222,8 @@ func EncodeBlockDestruction(entityID int32, x, y, z int, progress int8) []byte {
 
 // EncodeSetDefaultSpawnPosition 编码 Set Default Spawn Position 包。
 func EncodeSetDefaultSpawnPosition(dimension string, x, y, z int, yaw, pitch float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 22+len(dimension)), int32(PlayPacketIDSetDefaultSpawn))
+	packet := make([]byte, 0, 17+varIntLen(int32(len(dimension)))+len(dimension))
+	packet = append(packet, PlayPacketIDSetDefaultSpawn)
 	packet = appendString(packet, dimension)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	packet = AppendFloat32(packet, yaw)
@@ -216,7 +233,8 @@ func EncodeSetDefaultSpawnPosition(dimension string, x, y, z int, yaw, pitch flo
 // EncodeSynchronizePlayerPosition 编码 Synchronize Player Position 包。
 // 所有轴均为绝对坐标，flags 为 0。
 func EncodeSynchronizePlayerPosition(teleportID int32, x, y, z, dx, dy, dz float64, yaw, pitch float32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 68), int32(PlayPacketIDSynchronizePlayerPos))
+	packet := make([]byte, 0, 61+varIntLen(teleportID))
+	packet = append(packet, PlayPacketIDSynchronizePlayerPos)
 	packet = AppendVarInt(packet, teleportID)
 	packet = AppendFloat64(packet, x)
 	packet = AppendFloat64(packet, y)
@@ -231,7 +249,8 @@ func EncodeSynchronizePlayerPosition(teleportID int32, x, y, z, dx, dy, dz float
 
 // EncodeSetCenterChunk 编码 Set Center Chunk（区块缓存中心）包。
 func EncodeSetCenterChunk(x, z int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDSetCenterChunk))
+	packet := make([]byte, 0, 1+varIntLen(x)+varIntLen(z))
+	packet = append(packet, PlayPacketIDSetCenterChunk)
 	packet = AppendVarInt(packet, x)
 	return AppendVarInt(packet, z)
 }
@@ -239,14 +258,16 @@ func EncodeSetCenterChunk(x, z int32) []byte {
 // EncodeForgetLevelChunk 编码 Forget Level Chunk 包（卸载客户端区块缓存）。
 // 注意字段顺序为 Z、X（与 Set Center Chunk 的 X、Z 相反）。
 func EncodeForgetLevelChunk(x, z int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDForgetLevelChunk))
+	packet := make([]byte, 0, 9)
+	packet = append(packet, PlayPacketIDForgetLevelChunk)
 	packet = AppendInt32(packet, z)
 	return AppendInt32(packet, x)
 }
 
 // EncodeKeepAlivePlay 编码 Play 阶段的 Keep Alive 包。
 func EncodeKeepAlivePlay(id int64) []byte {
-	packet := AppendVarInt(make([]byte, 0, 12), int32(PlayPacketIDKeepAlive))
+	packet := make([]byte, 0, 9)
+	packet = append(packet, PlayPacketIDKeepAlive)
 	return AppendInt64(packet, id)
 }
 
@@ -258,16 +279,16 @@ func EncodePlayerInfoAddPlayer(uuid [16]byte, username string, properties []Game
 		actionAddPlayer    = 0x01
 		actionUpdateListed = 0x08
 	)
-	capHint := 1 + 1 + 1 + 16 + 5 + len(username) + 5 + 1
+	capHint := 1 + 1 + 1 + 16 + varIntLen(int32(len(username))) + len(username) + varIntLen(int32(len(properties))) + 1
 	for _, property := range properties {
-		capHint += 5 + len(property.Name) + 5 + len(property.Value) + 1
+		capHint += varIntLen(int32(len(property.Name))) + len(property.Name) +
+			varIntLen(int32(len(property.Value))) + len(property.Value) + 1
 		if property.Signed {
-			capHint += 5 + len(property.Signature)
+			capHint += varIntLen(int32(len(property.Signature))) + len(property.Signature)
 		}
 	}
-	packet := AppendVarInt(make([]byte, 0, capHint), int32(PlayPacketIDPlayerInfoUpdate))
-	packet = append(packet, actionAddPlayer|actionUpdateListed)
-	packet = AppendVarInt(packet, 1) // 玩家数量
+	packet := make([]byte, 0, capHint)
+	packet = append(packet, PlayPacketIDPlayerInfoUpdate, actionAddPlayer|actionUpdateListed, 1) // 玩家数量 = 1
 	packet = append(packet, uuid[:]...)
 	packet = appendString(packet, username)
 	packet = AppendVarInt(packet, int32(len(properties)))
@@ -308,7 +329,9 @@ func EncodePlayDisconnect(reason string) []byte {
 // EncodeTransfer 编码 Transfer 包：host 是目标服务器地址（协议字符串），
 // port 是 VarInt 端口。客户端收到后断开当前连接并连接目标服务器。
 func EncodeTransfer(host string, port int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 12+len(host)), int32(PlayPacketIDTransfer))
+	size := 1 + varIntLen(int32(len(host))) + len(host) + varIntLen(port)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDTransfer)
 	packet = AppendString(packet, host)
 	return AppendVarInt(packet, port)
 }
@@ -316,7 +339,8 @@ func EncodeTransfer(host string, port int32) []byte {
 // EncodePlayDisconnectTranslatable 编码 Play 阶段的 Disconnect 包，
 // reason 为翻译键（如 chat.disabled.chain_broken），与原版踢出组件一致。
 func EncodePlayDisconnectTranslatable(key string) []byte {
-	packet := AppendVarInt(make([]byte, 0, 32+len(key)), int32(PlayPacketIDDisconnect))
+	packet := make([]byte, 0, 28+len(key))
+	packet = append(packet, PlayPacketIDDisconnect)
 	return AppendNBTTranslatable(packet, key)
 }
 
@@ -328,14 +352,23 @@ func EncodeChunkBatchStart() []byte {
 
 // EncodeChunkBatchFinished 编码 Chunk Batch Finished 包（批次中的区块数量）。
 func EncodeChunkBatchFinished(batchSize int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 6), int32(PlayPacketIDChunkBatchFinished))
+	if batchSize >= 0 && batchSize < 128 {
+		return []byte{PlayPacketIDChunkBatchFinished, byte(batchSize)}
+	}
+	packet := make([]byte, 0, 1+varIntLen(batchSize))
+	packet = append(packet, PlayPacketIDChunkBatchFinished)
 	return AppendVarInt(packet, batchSize)
 }
 
 // EncodeCollect 编码 Pickup Item 包（拾取动画）：collectedID 为被拾取的
 // 掉落物实体，collectorID 为拾取者，count 为拾取数量。
 func EncodeCollect(collectedID, collectorID, count int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 18), int32(PlayPacketIDCollect))
+	if collectedID >= 0 && collectedID < 128 && collectorID >= 0 && collectorID < 128 && count >= 0 && count < 128 {
+		return []byte{PlayPacketIDCollect, byte(collectedID), byte(collectorID), byte(count)}
+	}
+	size := 1 + varIntLen(collectedID) + varIntLen(collectorID) + varIntLen(count)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDCollect)
 	packet = AppendVarInt(packet, collectedID)
 	packet = AppendVarInt(packet, collectorID)
 	return AppendVarInt(packet, count)
@@ -445,7 +478,14 @@ type PlayerChatData struct {
 
 // EncodePlayerChatMessage 编码 Player Chat 包。
 func EncodePlayerChatMessage(chat PlayerChatData) []byte {
-	capHint := 1 + 5 + 16 + 5 + 1 + 5 + len(chat.Message) + 8 + 8 + 5 + 1 + 3 + len(chat.Message) + 1 + 5 + 3 + len(chat.DisplayName) + 1
+	chatTypeID := chat.ChatTypeID
+	if chatTypeID == 0 {
+		chatTypeID = registry.ChatTypeChatID
+	}
+	capHint := 1 + varIntLen(chat.GlobalIndex) + 16 + varIntLen(chat.SenderIndex) + 1 +
+		varIntLen(int32(len(chat.Message))) + len(chat.Message) + 8 + 8 +
+		varIntLen(int32(len(chat.LastSeen))) + 1 + 3 + len(chat.Message) + 1 +
+		varIntLen(chatTypeID+1) + 3 + len(chat.DisplayName) + 1
 	if len(chat.Signature) == MaxChatSignatureLength {
 		capHint += MaxChatSignatureLength
 	}
@@ -457,7 +497,8 @@ func EncodePlayerChatMessage(chat PlayerChatData) []byte {
 	if chat.TargetName != "" {
 		capHint += 3 + len(chat.TargetName)
 	}
-	packet := AppendVarInt(make([]byte, 0, capHint), int32(PlayPacketIDPlayerChat))
+	packet := make([]byte, 0, capHint)
+	packet = append(packet, PlayPacketIDPlayerChat)
 	packet = AppendVarInt(packet, chat.GlobalIndex)
 	packet = append(packet, chat.SenderUUID[:]...)
 	packet = AppendVarInt(packet, chat.SenderIndex)
@@ -476,18 +517,14 @@ func EncodePlayerChatMessage(chat PlayerChatData) []byte {
 		if len(signature) != MaxChatSignatureLength {
 			continue
 		}
-		packet = AppendVarInt(packet, 0) // id = -1（完整签名）
+		packet = append(packet, 0) // id = -1（完整签名）
 		packet = append(packet, signature...)
 	}
 	// unsignedChatContent：Some(消息文本组件)。
 	packet = append(packet, 0x01)
 	packet = AppendNBTString(packet, chat.Message)
-	packet = AppendVarInt(packet, 0) // filterType = 0（原样通过，无 mask）
+	packet = append(packet, 0) // filterType = 0（原样通过，无 mask）
 	// type：chat_type 注册表引用（Holder 编码为 id + 1）。
-	chatTypeID := chat.ChatTypeID
-	if chatTypeID == 0 {
-		chatTypeID = registry.ChatTypeChatID
-	}
 	packet = AppendVarInt(packet, chatTypeID+1)
 	packet = AppendNBTString(packet, chat.DisplayName) // networkName
 	if chat.TargetName == "" {
@@ -501,7 +538,9 @@ func EncodePlayerChatMessage(chat PlayerChatData) []byte {
 
 // EncodePlayerInfoRemove 编码 Player Info Remove 包（从玩家列表移除条目）。
 func EncodePlayerInfoRemove(uuids [][16]byte) []byte {
-	packet := AppendVarInt(make([]byte, 0, 6+16*len(uuids)), int32(PlayPacketIDPlayerInfoRemove))
+	size := 1 + varIntLen(int32(len(uuids))) + 16*len(uuids)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDPlayerInfoRemove)
 	packet = AppendVarInt(packet, int32(len(uuids)))
 	for _, uuid := range uuids {
 		packet = append(packet, uuid[:]...)
@@ -513,14 +552,19 @@ func EncodePlayerInfoRemove(uuids [][16]byte) []byte {
 // slot 编号：0–8 快捷栏、9–35 主背包、36–39 盔甲、40 副手。
 // slotData 是已编码的 Slot 数据（见 item.Stack.AppendSlot）。
 func EncodeSetPlayerInventory(slot int32, slotData []byte) []byte {
-	packet := AppendVarInt(make([]byte, 0, 6+len(slotData)), int32(PlayPacketIDSetPlayerInventory))
+	packet := make([]byte, 0, 1+varIntLen(slot)+len(slotData))
+	packet = append(packet, PlayPacketIDSetPlayerInventory)
 	packet = AppendVarInt(packet, slot)
 	return append(packet, slotData...)
 }
 
 // EncodeSetHeldSlot 编码 Set Held Slot 包（切换客户端选中的快捷栏槽位，0–8）。
 func EncodeSetHeldSlot(slot int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 8), int32(PlayPacketIDSetHeldSlot))
+	if slot >= 0 && slot < 128 {
+		return []byte{PlayPacketIDSetHeldSlot, byte(slot)}
+	}
+	packet := make([]byte, 0, 1+varIntLen(slot))
+	packet = append(packet, PlayPacketIDSetHeldSlot)
 	return AppendVarInt(packet, slot)
 }
 
@@ -530,8 +574,8 @@ func EncodeSelectAdvancementsTab(tabID string) []byte {
 	if tabID == "" {
 		return []byte{PlayPacketIDSelectAdvancementsTab, 0}
 	}
-	packet := AppendVarInt(make([]byte, 0, 7+len(tabID)), int32(PlayPacketIDSelectAdvancementsTab))
-	packet = AppendBool(packet, true)
+	packet := make([]byte, 0, 2+varIntLen(int32(len(tabID)))+len(tabID))
+	packet = append(packet, PlayPacketIDSelectAdvancementsTab, 1)
 	return AppendString(packet, tabID)
 }
 
@@ -550,14 +594,17 @@ func UnpackPosition(value int64) (x, y, z int) {
 // difficulty 为原版 Difficulty 枚举序号（Peaceful=0/Easy=1/Normal=2/Hard=3），
 // locked 表示客户端不能通过界面修改难度。
 func EncodeChangeDifficulty(difficulty uint8, locked bool) []byte {
-	packet := AppendVarInt(make([]byte, 0, 3), int32(PlayPacketIDChangeDifficulty))
-	packet = append(packet, difficulty)
-	return AppendBool(packet, locked)
+	l := byte(0)
+	if locked {
+		l = 1
+	}
+	return []byte{PlayPacketIDChangeDifficulty, difficulty, l}
 }
 
 // EncodeBlockUpdate 编码 Block Update 包（单个方块状态变更）。
 func EncodeBlockUpdate(x, y, z int, state int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDBlockUpdate))
+	packet := make([]byte, 0, 9+varIntLen(state))
+	packet = append(packet, PlayPacketIDBlockUpdate)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	return AppendVarInt(packet, state)
 }
@@ -565,7 +612,8 @@ func EncodeBlockUpdate(x, y, z int, state int32) []byte {
 // EncodeUpdateTime 编码 Update Time 包：age 是世界存在的时间（tick），
 // time 是当前时刻（0–23999），tickDayTime 表示客户端应推进时间。
 func EncodeUpdateTime(age, time int64, tickDayTime bool) []byte {
-	packet := AppendVarInt(make([]byte, 0, 20), int32(PlayPacketIDUpdateTime))
+	packet := make([]byte, 0, 18)
+	packet = append(packet, PlayPacketIDUpdateTime)
 	packet = AppendInt64(packet, age)
 	packet = AppendInt64(packet, time)
 	return AppendBool(packet, tickDayTime)
@@ -573,14 +621,17 @@ func EncodeUpdateTime(age, time int64, tickDayTime bool) []byte {
 
 // EncodeSetCooldown 编码 Set Cooldown（cooldown group Identifier + 持续 tick）。
 func EncodeSetCooldown(group string, ticks int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 11+len(group)), int32(PlayPacketIDCooldown))
+	size := 1 + varIntLen(int32(len(group))) + len(group) + varIntLen(ticks)
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDCooldown)
 	packet = appendString(packet, group)
 	return AppendVarInt(packet, ticks)
 }
 
 // EncodeSetExperience 编码 Set Experience 包（经验条、等级与总经验）。
 func EncodeSetExperience(bar float32, level, total int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 16), int32(PlayPacketIDSetExperience))
+	packet := make([]byte, 0, 5+varIntLen(level)+varIntLen(total))
+	packet = append(packet, PlayPacketIDSetExperience)
 	packet = AppendFloat32(packet, bar)
 	packet = AppendVarInt(packet, level)
 	return AppendVarInt(packet, total)
@@ -589,7 +640,8 @@ func EncodeSetExperience(bar float32, level, total int32) []byte {
 // EncodeBlockAction 编码 Block Action 包（方块动画与事件，如箱子开合）。
 // blockID 是方块注册表 ID（不是方块状态 ID）。
 func EncodeBlockAction(x, y, z int, paramA, paramB uint8, blockID int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 18), int32(PlayPacketIDBlockAction))
+	packet := make([]byte, 0, 11+varIntLen(blockID))
+	packet = append(packet, PlayPacketIDBlockAction)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	packet = append(packet, paramA, paramB)
 	return AppendVarInt(packet, blockID)
@@ -600,7 +652,8 @@ const WorldEventBrewingStandBrew = 1035
 
 // EncodeWorldEvent 编码 World Event 包（effectID、位置、数据与全局标志）。
 func EncodeWorldEvent(effectID int32, x, y, z int, data int32, global bool) []byte {
-	packet := AppendVarInt(make([]byte, 0, 20), int32(PlayPacketIDWorldEvent))
+	packet := make([]byte, 0, 18)
+	packet = append(packet, PlayPacketIDWorldEvent)
 	packet = AppendInt32(packet, effectID)
 	packet = AppendInt64(packet, PackPosition(x, y, z))
 	packet = AppendInt32(packet, data)
@@ -631,7 +684,12 @@ const PlayerInputSprint = 1 << 6
 
 // EncodeRemoveEntities 编码 Remove Entities 包（实体 ID 列表）。
 func EncodeRemoveEntities(ids []int32) []byte {
-	packet := AppendVarInt(make([]byte, 0, 7+5*len(ids)), int32(PlayPacketIDRemoveEntities))
+	size := 1 + varIntLen(int32(len(ids)))
+	for _, id := range ids {
+		size += varIntLen(id)
+	}
+	packet := make([]byte, 0, size)
+	packet = append(packet, PlayPacketIDRemoveEntities)
 	packet = AppendVarInt(packet, int32(len(ids)))
 	for _, id := range ids {
 		packet = AppendVarInt(packet, id)
@@ -843,6 +901,12 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 	if removed != 0 {
 		return result, errUnsupportedComponents
 	}
+	type r1401Span struct {
+		id         int32
+		start, end int
+	}
+	var spanStack [16]r1401Span
+	var spans []r1401Span
 	if added > 0 {
 		capHint := int(added)
 		if rem := len(packet) - offset; capHint > rem {
@@ -851,10 +915,13 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 		if capHint > 64 {
 			capHint = 64
 		}
-		if capHint > 0 {
-			result.Components = make([]RawComponent, 0, capHint)
+		if capHint <= len(spanStack) {
+			spans = spanStack[:0]
+		} else {
+			spans = make([]r1401Span, 0, capHint)
 		}
 	}
+	totalBytes := 0
 	for i := int32(0); i < added; i++ {
 		componentID, next, err := decodeVarIntAt(packet, offset)
 		if err != nil {
@@ -877,9 +944,28 @@ func ParseSetCreativeSlot(packet []byte) (CreativeSlot, error) {
 			}
 		}
 		offset = end
-		data := make([]byte, end-start)
-		copy(data, packet[start:end])
-		result.Components = append(result.Components, RawComponent{ID: componentID, Data: data})
+		totalBytes += end - start
+		spans = append(spans, r1401Span{id: componentID, start: start, end: end})
+	}
+	if len(spans) > 0 {
+		result.Components = make([]RawComponent, len(spans))
+		var backing []byte
+		if totalBytes > 0 {
+			backing = make([]byte, totalBytes)
+		}
+		pos := 0
+		for i, sp := range spans {
+			n := sp.end - sp.start
+			var data []byte
+			if n > 0 {
+				data = backing[pos : pos+n : pos+n]
+				copy(data, packet[sp.start:sp.end])
+				pos += n
+			} else {
+				data = []byte{}
+			}
+			result.Components[i] = RawComponent{ID: sp.id, Data: data}
+		}
 	}
 	return result, nil
 }

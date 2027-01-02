@@ -4,7 +4,10 @@
 
 package server
 
-import "slices"
+import (
+	"slices"
+	"sync"
+)
 
 // mobGossipRecord 是 entities.json 中单条 gossip 的持久化形式，字段对应原版
 // Gossips NBT 的 Target/Type/Value。
@@ -14,13 +17,17 @@ type mobGossipRecord struct {
 	Value  int    `json:"value"`
 }
 
-func gossipTypeByID(id string) (gossipType, bool) {
+var r1908GossipTypeByIDMap = sync.OnceValue(func() map[string]gossipType {
+	m := make(map[string]gossipType, int(gossipTypeCount))
 	for typ := gossipType(0); typ < gossipTypeCount; typ++ {
-		if gossipTypes[typ].id == id {
-			return typ, true
-		}
+		m[gossipTypes[typ].id] = typ
 	}
-	return 0, false
+	return m
+})
+
+func gossipTypeByID(id string) (gossipType, bool) {
+	typ, ok := r1908GossipTypeByIDMap()[id]
+	return typ, ok
 }
 
 const (

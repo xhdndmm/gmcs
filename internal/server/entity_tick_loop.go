@@ -201,14 +201,30 @@ func advanceTickDeadline(now, next time.Time, interval, maxLag time.Duration) ti
 	return next.Add(interval)
 }
 
+const r1606Float64ExpMask uint64 = 0x7ff0000000000000
+
+func r1606Finite5(a, b, c, d, e float64) bool {
+	return math.Float64bits(a)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(b)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(c)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(d)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(e)&r1606Float64ExpMask != r1606Float64ExpMask
+}
+
+func r1606Finite7(a, b, c, d, e, f, g float64) bool {
+	return math.Float64bits(a)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(b)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(c)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(d)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(e)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(f)&r1606Float64ExpMask != r1606Float64ExpMask &&
+		math.Float64bits(g)&r1606Float64ExpMask != r1606Float64ExpMask
+}
+
 // moveMobAway 让生物朝远离目标的方向移动一步（骷髅保持射程）。
 // 会同步更新朝向。调用方必须持有 entityMu。
 func (s *Server) moveMobAway(w *world.World, m *mob, fromX, fromZ, speed float64) bool {
-	if w == nil || m == nil || math.IsNaN(fromX) || math.IsInf(fromX, 0) ||
-		math.IsNaN(fromZ) || math.IsInf(fromZ, 0) ||
-		math.IsNaN(speed) || math.IsInf(speed, 0) ||
-		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
-		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+	if w == nil || m == nil || !r1606Finite5(fromX, fromZ, speed, m.X, m.Z) {
 		return false
 	}
 	speed *= mobMovementMultiplier(m)
@@ -477,13 +493,7 @@ func (s *Server) resolveMobRegistryIDs() {
 // 供幻翼/恼鬼等可穿行于空中的生物使用。需要一个世界中转（碰撞盒校验）的
 // 调用方使用 moveFlyingMobTowardWorld。
 func (s *Server) moveFlyingMobToward(m *mob, x, y, z, speed float64) bool {
-	if m == nil || math.IsNaN(x) || math.IsInf(x, 0) ||
-		math.IsNaN(y) || math.IsInf(y, 0) ||
-		math.IsNaN(z) || math.IsInf(z, 0) ||
-		math.IsNaN(speed) || math.IsInf(speed, 0) ||
-		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
-		math.IsNaN(m.Y) || math.IsInf(m.Y, 0) ||
-		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+	if m == nil || !r1606Finite7(x, y, z, speed, m.X, m.Y, m.Z) {
 		return false
 	}
 	speed *= mobMovementMultiplier(m)
@@ -586,14 +596,7 @@ func (s *Server) followFlyingPath(w *world.World, m *mob, speed float64) bool {
 // moveFlyingMobTowardWorld 让飞行生物通过三维空气 A* 绕开方块；找不到
 // 路径时回退到直线飞行（原版 Phantom/Ghast 的移动近似）。
 func (s *Server) moveFlyingMobTowardWorld(w *world.World, m *mob, x, y, z, speed float64) bool {
-	if s == nil || w == nil || m == nil ||
-		math.IsNaN(x) || math.IsInf(x, 0) ||
-		math.IsNaN(y) || math.IsInf(y, 0) ||
-		math.IsNaN(z) || math.IsInf(z, 0) ||
-		math.IsNaN(speed) || math.IsInf(speed, 0) ||
-		math.IsNaN(m.X) || math.IsInf(m.X, 0) ||
-		math.IsNaN(m.Y) || math.IsInf(m.Y, 0) ||
-		math.IsNaN(m.Z) || math.IsInf(m.Z, 0) {
+	if s == nil || w == nil || m == nil || !r1606Finite7(x, y, z, speed, m.X, m.Y, m.Z) {
 		return false
 	}
 	if m.Path3D && len(m.Path) > 0 {
