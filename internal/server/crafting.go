@@ -258,13 +258,17 @@ func craftingResultOfGrid(grid []item.Stack, width int) item.Stack {
 
 func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) item.Stack {
 	var (
-		idsBuf [9]int32
-		ids    []int32
+		idsBuf    [9]int32
+		windowBuf [10]item.Stack
+		ids       []int32
+		window    []item.Stack
 	)
 	if len(grid) <= len(idsBuf) {
 		ids = idsBuf[:len(grid)]
+		window = windowBuf[:1+len(grid)]
 	} else {
 		ids = make([]int32, len(grid))
+		window = make([]item.Stack, 1+len(grid))
 	}
 	nonEmpty := 0
 	for i, stack := range grid {
@@ -276,14 +280,15 @@ func craftingResultOfGridWithServer(s *Server, grid []item.Stack, width int) ite
 	if nonEmpty == 0 {
 		return item.Empty()
 	}
-	// 修复/药箭配方直接读取合成格，避免构造带下标偏移 1 的临时窗口副本。
 	if nonEmpty == 2 {
-		if result, ok := repairCraftingResult(grid, nil, width); ok {
+		copy(window[1:], grid)
+		if result, ok := repairCraftingResult(grid, window, width); ok {
 			return result
 		}
 	}
 	if width == 3 && nonEmpty == 9 {
-		if result, ok := tippedArrowCraftingResult(grid, nil, width); ok {
+		copy(window[1:], grid)
+		if result, ok := tippedArrowCraftingResult(grid, window, width); ok {
 			return result
 		}
 	}
@@ -393,21 +398,14 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 	if width != 3 {
 		return item.Stack{}, false
 	}
-	var (
-		stacks []item.Stack
-		offset int
-	)
-	if working != nil {
-		stacks = working
-		offset = 1
-	} else {
+	stacks := working
+	if stacks == nil {
 		stacks = grid
-		offset = 0
 	}
-	if len(stacks) < offset+9 {
+	if len(stacks) < 10 {
 		return item.Stack{}, false
 	}
-	center := stacks[offset+4]
+	center := stacks[1+4]
 	if center.IsEmpty() {
 		return item.Stack{}, false
 	}
@@ -427,7 +425,7 @@ func tippedArrowCraftingResult(grid, working []item.Stack, width int) (item.Stac
 		if i == 4 {
 			continue
 		}
-		stack := stacks[offset+i]
+		stack := stacks[1+i]
 		if stack.IsEmpty() || stack.ItemID != arrowID {
 			return item.Stack{}, false
 		}
@@ -453,8 +451,10 @@ func (b craftSlotBacking) consumeGrid(working []item.Stack) {
 			b.player.server.dropFromContainer(b.player, remainder)
 		}
 	}
-	for i := range grid {
-		working[1+i] = grid[i]
+	if working != nil {
+		for i := range grid {
+			working[1+i] = grid[i]
+		}
 	}
 }
 
