@@ -5,16 +5,20 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"gmcs/internal/protocol"
 )
@@ -312,7 +316,7 @@ func validateDialogSubmission(def dialogDefinition, values map[string]any) (map[
 				}
 				txt = v
 			}
-			if in.MaxLength > 0 && len([]rune(txt)) > in.MaxLength {
+			if in.MaxLength > 0 && utf8.RuneCountInString(txt) > in.MaxLength {
 				return nil, fmt.Errorf("input %q exceeds max_length %d", in.Key, in.MaxLength)
 			}
 			resolved[in.Key] = txt
@@ -330,7 +334,7 @@ func expandDialogTemplate(tmpl string, values map[string]string) string {
 	for k := range values {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	pairs := make([]string, 0, len(keys)*2)
 	for _, k := range keys {
 		pairs = append(pairs, "$("+k+")", values[k])
@@ -338,44 +342,52 @@ func expandDialogTemplate(tmpl string, values map[string]string) string {
 	return strings.NewReplacer(pairs...).Replace(tmpl)
 }
 
+var (
+	r1809VanillaDialogsOnce sync.Once
+	r1809VanillaDialogsBase map[string]dialogDefinition
+)
+
 // defaultVanillaDialogs 返回 1.21.11 内置的 3 个原版对话框：
 // minecraft:server_links、minecraft:custom_options、minecraft:quick_actions。
 func defaultVanillaDialogs() map[string]dialogDefinition {
-	builtins := map[string]string{
-		"minecraft:server_links": `{
-			"type": "minecraft:server_links",
-			"title": {"translate": "menu.server_links.title"},
-			"external_title": {"translate": "menu.server_links"},
-			"columns": 1,
-			"button_width": 310,
-			"exit_action": {"label": {"translate": "gui.back"}, "width": 200}
-		}`,
-		"minecraft:custom_options": `{
-			"type": "minecraft:dialog_list",
-			"title": {"translate": "menu.custom_options.title"},
-			"external_title": {"translate": "menu.custom_options"},
-			"dialogs": "#minecraft:pause_screen_additions",
-			"columns": 1,
-			"button_width": 310,
-			"exit_action": {"label": {"translate": "gui.back"}, "width": 200}
-		}`,
-		"minecraft:quick_actions": `{
-			"type": "minecraft:dialog_list",
-			"title": {"translate": "menu.quick_actions.title"},
-			"external_title": {"translate": "menu.quick_actions"},
-			"dialogs": "#minecraft:quick_actions",
-			"columns": 1,
-			"button_width": 310,
-			"exit_action": {"label": {"translate": "gui.back"}, "width": 200}
-		}`,
-	}
-	out := make(map[string]dialogDefinition, len(builtins))
-	for id, raw := range builtins {
-		if def, err := parseDialogJSON(id, []byte(raw)); err == nil {
-			out[id] = def
+	r1809VanillaDialogsOnce.Do(func() {
+		builtins := map[string]string{
+			"minecraft:server_links": `{
+				"type": "minecraft:server_links",
+				"title": {"translate": "menu.server_links.title"},
+				"external_title": {"translate": "menu.server_links"},
+				"columns": 1,
+				"button_width": 310,
+				"exit_action": {"label": {"translate": "gui.back"}, "width": 200}
+			}`,
+			"minecraft:custom_options": `{
+				"type": "minecraft:dialog_list",
+				"title": {"translate": "menu.custom_options.title"},
+				"external_title": {"translate": "menu.custom_options"},
+				"dialogs": "#minecraft:pause_screen_additions",
+				"columns": 1,
+				"button_width": 310,
+				"exit_action": {"label": {"translate": "gui.back"}, "width": 200}
+			}`,
+			"minecraft:quick_actions": `{
+				"type": "minecraft:dialog_list",
+				"title": {"translate": "menu.quick_actions.title"},
+				"external_title": {"translate": "menu.quick_actions"},
+				"dialogs": "#minecraft:quick_actions",
+				"columns": 1,
+				"button_width": 310,
+				"exit_action": {"label": {"translate": "gui.back"}, "width": 200}
+			}`,
 		}
-	}
-	return out
+		out := make(map[string]dialogDefinition, len(builtins))
+		for id, raw := range builtins {
+			if def, err := parseDialogJSON(id, []byte(raw)); err == nil {
+				out[id] = def
+			}
+		}
+		r1809VanillaDialogsBase = out
+	})
+	return maps.Clone(r1809VanillaDialogsBase)
 }
 
 // loadDatapackDialogs 加载 <world>/datapacks/<pack>/data/<ns>/dialog/*.json 与
@@ -397,7 +409,7 @@ func loadDatapackDialogs(worldDir string) (map[string]dialogDefinition, []string
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	seenQuick := make(map[string]struct{})
 	var budget datapackReadBudget
 	for _, packName := range names {
@@ -464,9 +476,24 @@ func loadDatapackDialogs(worldDir string) (map[string]dialogDefinition, []string
 
 // encodeDialogInlineNBT 将 dialogDefinition 编码为匿名 NBT Compound（供 ShowDialog 内联下发）。
 func encodeDialogInlineNBT(def dialogDefinition) []byte {
-	var b []byte
-	b = append(b, 0x0a) // TAG_Compound (anonymous)
 	const maxDialogNBTStringLen = 32767
+	titleBytes := bytes.Trim(def.Title, "\"")
+	est := 64 + len(def.Type) + len(titleBytes) + len(def.AfterAction)
+	b := make([]byte, 0, est)
+	b = append(b, 0x0a) // TAG_Compound (anonymous)
+	appendStringTagBytes := func(name string, val []byte) {
+		if len(name) > maxDialogNBTStringLen {
+			name = name[:maxDialogNBTStringLen]
+		}
+		if len(val) > maxDialogNBTStringLen {
+			val = val[:maxDialogNBTStringLen]
+		}
+		b = append(b, 0x08) // TAG_String
+		b = append(b, byte(len(name)>>8), byte(len(name)))
+		b = append(b, name...)
+		b = append(b, byte(len(val)>>8), byte(len(val)))
+		b = append(b, val...)
+	}
 	appendStringTag := func(name, val string) {
 		if len(name) > maxDialogNBTStringLen {
 			name = name[:maxDialogNBTStringLen]
@@ -481,11 +508,11 @@ func encodeDialogInlineNBT(def dialogDefinition) []byte {
 		b = append(b, val...)
 	}
 	appendStringTag("type", def.Type)
-	titleStr := strings.Trim(string(def.Title), "\"")
-	if titleStr == "" {
-		titleStr = def.ID
+	if len(titleBytes) == 0 {
+		appendStringTag("title", def.ID)
+	} else {
+		appendStringTagBytes("title", titleBytes)
 	}
-	appendStringTag("title", titleStr)
 	if def.AfterAction != "" {
 		appendStringTag("after_action", def.AfterAction)
 	}

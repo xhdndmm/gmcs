@@ -104,6 +104,9 @@ func (s *Server) villageGolemSpawnLocked(v *mob) (pendingVillageGolemSpawn, bool
 			}
 			if mobWithinVillageBox(v, other, villageGolemVillageRange) {
 				villagers++
+				if villagers >= villageGolemMinVillagers {
+					break
+				}
 			}
 		}
 	} else {
@@ -113,6 +116,9 @@ func (s *Server) villageGolemSpawnLocked(v *mob) (pendingVillageGolemSpawn, bool
 			}
 			if mobWithinVillageBox(v, other, villageGolemVillageRange) {
 				villagers++
+				if villagers >= villageGolemMinVillagers {
+					break
+				}
 			}
 		}
 	}
@@ -174,12 +180,15 @@ func (s *Server) villageHasBedAndWorkstationLocked(w *world.World, v *mob) bool 
 	centerX := int(math.Floor(v.X))
 	centerY := int(math.Floor(v.Y))
 	centerZ := int(math.Floor(v.Z))
-	limit := int(villageGolemVillageRange)
+	const limit = int(villageGolemVillageRange)
+	var column [2*limit + 1]uint16
 	hasBed, hasWorkstation := false, false
 	for dx := -limit; dx <= limit; dx++ {
-		for dy := -limit; dy <= limit; dy++ {
-			for dz := -limit; dz <= limit; dz++ {
-				state := w.BlockAtNoLoad(centerX+dx, centerY+dy, centerZ+dz)
+		bx := centerX + dx
+		for dz := -limit; dz <= limit; dz++ {
+			n := w.LoadedColumn(bx, centerY-limit, centerY+limit, centerZ+dz, column[:])
+			for i := 0; i < n; i++ {
+				state := column[i]
 				if state == world.AirBlock || int(state) >= flagsLen {
 					continue
 				}
@@ -277,25 +286,37 @@ func (s *Server) findVillagerBedLocked(w *world.World, v *mob) ([3]int, bool) {
 	centerX := int(math.Floor(v.X))
 	centerY := int(math.Floor(v.Y))
 	centerZ := int(math.Floor(v.Z))
-	bestDistance := math.MaxFloat64
+	bestDistSq := math.MaxInt
 	var best [3]int
+	var column [2*villagerScheduleBedHeight + 1]uint16
 	for dx := -villagerScheduleBedRange; dx <= villagerScheduleBedRange; dx++ {
+		dxSq := dx * dx
+		if dxSq >= bestDistSq {
+			continue
+		}
+		x := centerX + dx
 		for dz := -villagerScheduleBedRange; dz <= villagerScheduleBedRange; dz++ {
-			for dy := -villagerScheduleBedHeight; dy <= villagerScheduleBedHeight; dy++ {
-				x, y, z := centerX+dx, centerY+dy, centerZ+dz
-				state := w.BlockAtNoLoad(x, y, z)
+			horizSq := dxSq + dz*dz
+			if horizSq >= bestDistSq {
+				continue
+			}
+			z := centerZ + dz
+			n := w.LoadedColumn(x, centerY-villagerScheduleBedHeight, centerY+villagerScheduleBedHeight, z, column[:])
+			for i := 0; i < n; i++ {
+				state := column[i]
 				if state == world.AirBlock || int(state) >= flagsLen || flags[state]&aiStateFlagBed == 0 {
 					continue
 				}
-				distance := float64(dx*dx + dy*dy + dz*dz)
-				if distance < bestDistance {
-					bestDistance = distance
-					best = [3]int{x, y, z}
+				dy := i - villagerScheduleBedHeight
+				distSq := horizSq + dy*dy
+				if distSq < bestDistSq {
+					bestDistSq = distSq
+					best = [3]int{x, centerY + dy, z}
 				}
 			}
 		}
 	}
-	return best, bestDistance != math.MaxFloat64
+	return best, bestDistSq != math.MaxInt
 }
 
 // villagerBedAt 报告坐标处是否仍是床；用于目标失效后重新扫描。

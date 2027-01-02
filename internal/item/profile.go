@@ -68,8 +68,9 @@ func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 		limit = maxProfileProperties
 	}
 	// Estimate payload bytes to avoid repeated buffer growth.
-	size := 1 + 4 + varIntSize(limit)
-	full := name != "" && profile.UUID != ([16]byte{})
+	hasUUID := profile.UUID != ([16]byte{})
+	full := name != "" && hasUUID
+	size := 1 + 4 + 1 // patch(4) + full/partial flag(1) + validCount varint(1, max 16)
 	if full {
 		size += 16 + 1 + len(name)
 	} else {
@@ -77,7 +78,7 @@ func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 		if name != "" {
 			size += 1 + len(name)
 		}
-		if profile.UUID != ([16]byte{}) {
+		if hasUUID {
 			size += 16
 		}
 	}
@@ -104,7 +105,6 @@ func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 		if name != "" {
 			dst = protocol.AppendString(dst, name)
 		}
-		hasUUID := profile.UUID != ([16]byte{})
 		dst = protocol.AppendBool(dst, hasUUID)
 		if hasUUID {
 			dst = append(dst, profile.UUID[:]...)
@@ -125,62 +125,68 @@ func AppendProfilePayload(dst []byte, profile PlayerProfile) []byte {
 	return append(dst, 0, 0, 0, 0)
 }
 
+func r1801ReadProfileBool(payload []byte, offset int) (bool, int, bool) {
+	if offset >= len(payload) {
+		return false, offset, false
+	}
+	value := payload[offset]
+	if value > 1 {
+		return false, offset, false
+	}
+	return value == 1, offset + 1, true
+}
+
+func r1801ReadProfileString(payload []byte, offset int) (string, int, bool) {
+	value, next, err := readString(payload, offset)
+	if err != nil {
+		return "", offset, false
+	}
+	return value, next, true
+}
+
+func r1801ReadProfileProps(payload []byte, offset int) ([]ProfileProperty, int, bool) {
+	count, next, err := readVarInt(payload, offset)
+	if err != nil || count < 0 || count > maxProfileProperties {
+		return nil, offset, false
+	}
+	offset = next
+	if count == 0 {
+		return []ProfileProperty{}, offset, true
+	}
+	properties := make([]ProfileProperty, count)
+	for i := int32(0); i < count; i++ {
+		name, ok := "", false
+		name, offset, ok = r1801ReadProfileString(payload, offset)
+		if !ok || name == "" || len(name) > 64 {
+			return nil, offset, false
+		}
+		var value string
+		value, offset, ok = r1801ReadProfileString(payload, offset)
+		if !ok || value == "" || len(value) > 32767 {
+			return nil, offset, false
+		}
+		var signed bool
+		signed, offset, ok = r1801ReadProfileBool(payload, offset)
+		if !ok {
+			return nil, offset, false
+		}
+		signature := ""
+		if signed {
+			signature, offset, ok = r1801ReadProfileString(payload, offset)
+			if !ok || len(signature) > 1024 {
+				return nil, offset, false
+			}
+		}
+		properties[i] = ProfileProperty{Name: name, Value: value, Signature: signature}
+	}
+	return properties, offset, true
+}
+
 // ParseProfilePayload 解析 ResolvableProfile 负载；格式非法或尾部有多余字节
 // 时返回 ok=false。
 func ParseProfilePayload(payload []byte) (PlayerProfile, bool) {
 	var profile PlayerProfile
-	offset := 0
-	readBool := func() (bool, bool) {
-		if offset >= len(payload) {
-			return false, false
-		}
-		value := payload[offset]
-		if value > 1 {
-			return false, false
-		}
-		offset++
-		return value == 1, true
-	}
-	readString := func() (string, bool) {
-		value, next, err := readString(payload, offset)
-		if err != nil {
-			return "", false
-		}
-		offset = next
-		return value, true
-	}
-	readProps := func() ([]ProfileProperty, bool) {
-		count, next, err := readVarInt(payload, offset)
-		if err != nil || count < 0 || count > maxProfileProperties {
-			return nil, false
-		}
-		offset = next
-		properties := make([]ProfileProperty, 0, count)
-		for i := int32(0); i < count; i++ {
-			name, ok := readString()
-			if !ok || name == "" || len(name) > 64 {
-				return nil, false
-			}
-			value, ok := readString()
-			if !ok || value == "" || len(value) > 32767 {
-				return nil, false
-			}
-			signed, ok := readBool()
-			if !ok {
-				return nil, false
-			}
-			signature := ""
-			if signed {
-				signature, ok = readString()
-				if !ok || len(signature) > 1024 {
-					return nil, false
-				}
-			}
-			properties = append(properties, ProfileProperty{Name: name, Value: value, Signature: signature})
-		}
-		return properties, true
-	}
-	full, ok := readBool()
+	full, offset, ok := r1801ReadProfileBool(payload, 0)
 	if !ok {
 		return profile, false
 	}
@@ -190,24 +196,28 @@ func ParseProfilePayload(payload []byte) (PlayerProfile, bool) {
 		}
 		copy(profile.UUID[:], payload[offset:offset+16])
 		offset += 16
-		name, ok := readString()
+		var name string
+		name, offset, ok = r1801ReadProfileString(payload, offset)
 		if !ok || len(name) > 16 {
 			return profile, false
 		}
 		profile.Name = name
 	} else {
-		hasName, ok := readBool()
+		var hasName bool
+		hasName, offset, ok = r1801ReadProfileBool(payload, offset)
 		if !ok {
 			return profile, false
 		}
 		if hasName {
-			name, ok := readString()
+			var name string
+			name, offset, ok = r1801ReadProfileString(payload, offset)
 			if !ok || len(name) > 16 {
 				return profile, false
 			}
 			profile.Name = name
 		}
-		hasUUID, ok := readBool()
+		var hasUUID bool
+		hasUUID, offset, ok = r1801ReadProfileBool(payload, offset)
 		if !ok {
 			return profile, false
 		}
@@ -219,7 +229,8 @@ func ParseProfilePayload(payload []byte) (PlayerProfile, bool) {
 			offset += 16
 		}
 	}
-	properties, ok := readProps()
+	var properties []ProfileProperty
+	properties, offset, ok = r1801ReadProfileProps(payload, offset)
 	if !ok {
 		return profile, false
 	}
@@ -228,12 +239,14 @@ func ParseProfilePayload(payload []byte) (PlayerProfile, bool) {
 	// 或合法且长度受限的字符串，避免损坏负载导致后续解析错位或内存放大。
 	const maxSkinPatchResourceLen = 256
 	for i := 0; i < 4; i++ {
-		present, ok := readBool()
+		var present bool
+		present, offset, ok = r1801ReadProfileBool(payload, offset)
 		if !ok {
 			return profile, false
 		}
 		if present {
-			res, ok := readString()
+			var res string
+			res, offset, ok = r1801ReadProfileString(payload, offset)
 			if !ok || len(res) > maxSkinPatchResourceLen {
 				return profile, false
 			}

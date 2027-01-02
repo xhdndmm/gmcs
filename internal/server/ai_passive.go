@@ -416,7 +416,7 @@ func (g *goalCatCore) step(ctx *aiContext) {
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
 		ctx.senses.ownerPlayer.isJoined() && !ctx.senses.ownerPlayer.isDead() &&
 		ctx.senses.ownerPlayer.dimensionID() == m.Dim &&
-		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		m.Kind < mobKindCount && r1804TamableNotZombieNautilus()[m.Kind] {
 		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
 		dx, dz := ox-m.X, oz-m.Z
 		if dx*dx+dz*dz > 9 {
@@ -453,7 +453,7 @@ func (g *goalOcelotCore) step(ctx *aiContext) {
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
 		ctx.senses.ownerPlayer.isJoined() && !ctx.senses.ownerPlayer.isDead() &&
 		ctx.senses.ownerPlayer.dimensionID() == m.Dim &&
-		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		m.Kind < mobKindCount && r1804TamableNotZombieNautilus()[m.Kind] {
 		ox, _, oz, _, _ := ctx.senses.ownerPlayer.playerPosition()
 		dx, dz := ox-m.X, oz-m.Z
 		if dx*dx+dz*dz > 9 {
@@ -505,7 +505,7 @@ func (g *goalParrotCore) step(ctx *aiContext) {
 	if m.Tamed && !m.Sitting && ctx.senses.ownerPlayer != nil &&
 		ctx.senses.ownerPlayer.isJoined() && !ctx.senses.ownerPlayer.isDead() &&
 		ctx.senses.ownerPlayer.dimensionID() == m.Dim &&
-		isTamableMob(m.Kind) && m.Kind != mobZombieNautilus {
+		m.Kind < mobKindCount && r1804TamableNotZombieNautilus()[m.Kind] {
 		owner := ctx.senses.ownerPlayer
 		ox, oy, oz, _, _ := owner.playerPosition()
 		dx, dz := ox-m.X, oz-m.Z

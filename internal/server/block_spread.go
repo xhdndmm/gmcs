@@ -5,6 +5,8 @@
 package server
 
 import (
+	"sync"
+
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
@@ -36,15 +38,109 @@ const (
 	spreadingDirtLight = 9
 )
 
+const (
+	r1807SpreadFlagDirt        uint8 = 1 << iota
+	r1807SpreadFlagGrass       uint8 = 1 << iota
+	r1807SpreadFlagMycelium    uint8 = 1 << iota
+	r1807SpreadFlagSnow1       uint8 = 1 << iota
+	r1807SpreadFlagFullFluid   uint8 = 1 << iota
+	r1807SpreadFlagWater       uint8 = 1 << iota
+	r1807SpreadFlagWaterlogged uint8 = 1 << iota
+	r1807SpreadFlagOpaque15    uint8 = 1 << iota
+)
+
+type r1807BlockSpreadTableData struct {
+	flags           []uint8
+	dirtState       uint16
+	netherrackState uint16
+	grassNoSnow     uint16
+	grassSnow       uint16
+	myceliumNoSnow  uint16
+	myceliumSnow    uint16
+	hasDirt         bool
+	hasNetherrack   bool
+	hasGrassNoSnow  bool
+	hasGrassSnow    bool
+	hasMycelNoSnow  bool
+	hasMycelSnow    bool
+}
+
+var r1807BlockSpreadTable = sync.OnceValue(func() *r1807BlockSpreadTableData {
+	data := &r1807BlockSpreadTableData{}
+	data.dirtState, data.hasDirt = registry.BlockStateIDs[dirtBlockName]
+	data.netherrackState, data.hasNetherrack = registry.BlockStateIDs[netherrackBlockName]
+	resolveSnowy := func(name string) (noSnow uint16, hasNo bool, snow uint16, hasSnow bool) {
+		state, ok := registry.BlockStateIDs[name]
+		if !ok {
+			return 0, false, 0, false
+		}
+		noSnow, hasNo = state, true
+		if r, ok := registry.BlockStateRangeOf(state); ok && r.Name == name && r.End-r.Start == 1 && state == r.End {
+			snow, hasSnow = r.Start, true
+		}
+		return
+	}
+	data.grassNoSnow, data.hasGrassNoSnow, data.grassSnow, data.hasGrassSnow = resolveSnowy(grassBlockName)
+	data.myceliumNoSnow, data.hasMycelNoSnow, data.myceliumSnow, data.hasMycelSnow = resolveSnowy(myceliumBlockName)
+
+	maxState := uint16(0)
+	for _, base := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	flags := make([]uint8, int(maxState)+1)
+	for st := 1; st <= int(maxState); st++ {
+		u := uint16(st)
+		var f uint8
+		if layers, ok := snowLayerCount(u); ok && layers == 1 {
+			f |= r1807SpreadFlagSnow1
+		}
+		if info, ok := fluidInfoOf(u); ok && info.amount == 8 {
+			f |= r1807SpreadFlagFullFluid
+		}
+		if registry.IsWaterState(u) {
+			f |= r1807SpreadFlagWater
+		}
+		if registry.IsWaterloggedState(u) {
+			f |= r1807SpreadFlagWaterlogged
+		}
+		if _, lightBlock := registry.BlockLightAttributes(u); lightBlock >= 15 {
+			f |= r1807SpreadFlagOpaque15
+		}
+		flags[st] = f
+	}
+	markRange := func(name string, bit uint8) {
+		if base, ok := registry.BlockStateIDs[name]; ok {
+			if r, ok := registry.BlockStateRangeOf(base); ok {
+				for st := int(r.Start); st <= int(r.End) && st < len(flags); st++ {
+					flags[st] |= bit
+				}
+			}
+		}
+	}
+	markRange(dirtBlockName, r1807SpreadFlagDirt)
+	markRange(grassBlockName, r1807SpreadFlagGrass)
+	markRange(myceliumBlockName, r1807SpreadFlagMycelium)
+	data.flags = flags
+	return data
+})
+
+func r1807SpreadFlagsOf(t *r1807BlockSpreadTableData, state uint16) uint8 {
+	if state == world.AirBlock || int(state) >= len(t.flags) {
+		return 0
+	}
+	return t.flags[state]
+}
+
 // spreadingDirtName 返回草方块/菌丝体的方块名（其它状态返回 false）。
 func spreadingDirtName(state uint16) (string, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return "", false
+	f := r1807SpreadFlagsOf(r1807BlockSpreadTable(), state)
+	if f&r1807SpreadFlagGrass != 0 {
+		return grassBlockName, true
 	}
-	switch name {
-	case grassBlockName, myceliumBlockName:
-		return name, true
+	if f&r1807SpreadFlagMycelium != 0 {
+		return myceliumBlockName, true
 	}
 	return "", false
 }
@@ -54,18 +150,20 @@ func spreadingDirtName(state uint16) (string, bool) {
 // 两个状态：官方状态表中 snowy=true 是范围起点，默认状态是范围终点
 // （grass_block 8..9、mycelium 8717..8718，默认状态分别为 9、8718）。
 func spreadingDirtState(name string, snowy bool) (uint16, bool) {
-	state, ok := registry.BlockStateIDs[name]
-	if !ok {
-		return 0, false
+	t := r1807BlockSpreadTable()
+	switch name {
+	case grassBlockName:
+		if snowy {
+			return t.grassSnow, t.hasGrassSnow
+		}
+		return t.grassNoSnow, t.hasGrassNoSnow
+	case myceliumBlockName:
+		if snowy {
+			return t.myceliumSnow, t.hasMycelSnow
+		}
+		return t.myceliumNoSnow, t.hasMycelNoSnow
 	}
-	if !snowy {
-		return state, true
-	}
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != name || r.End-r.Start != 1 || state != r.End {
-		return 0, false
-	}
-	return r.Start, true
+	return 0, false
 }
 
 // spreadingSnowyAbove 对应原版 SnowyDirtBlock.isSnowySetting：
@@ -77,23 +175,23 @@ func spreadingSnowyAbove(w *world.World, x, y, z int) bool {
 	if _, ok := world.SectionIndex(y); !ok {
 		return false
 	}
-	layers, ok := snowLayerCount(w.BlockAtNoLoad(x, y, z))
-	return ok && layers == 1
+	f := r1807SpreadFlagsOf(r1807BlockSpreadTable(), w.BlockAtNoLoad(x, y, z))
+	return f&r1807SpreadFlagSnow1 != 0
+}
+
+func r1807CanSurviveAboveFlags(f uint8) bool {
+	if f&r1807SpreadFlagSnow1 != 0 {
+		return true
+	}
+	if f&(r1807SpreadFlagFullFluid|r1807SpreadFlagWaterlogged|r1807SpreadFlagOpaque15) != 0 {
+		return false
+	}
+	return true
 }
 
 // spreadingDirtCanSurviveAbove 判定已知上方方块状态时草方块/菌丝体能否存活。
 func spreadingDirtCanSurviveAbove(above uint16) bool {
-	if layers, ok := snowLayerCount(above); ok && layers == 1 {
-		return true
-	}
-	if info, ok := fluidInfoOf(above); ok && info.amount == 8 {
-		return false
-	}
-	if registry.IsWaterloggedState(above) {
-		return false
-	}
-	_, lightBlock := registry.BlockLightAttributes(above)
-	return lightBlock < 15
+	return r1807CanSurviveAboveFlags(r1807SpreadFlagsOf(r1807BlockSpreadTable(), above))
 }
 
 // spreadingDirtCanSurvive 对应原版 SpreadingSnowyDirtBlock.canBeGrass：
@@ -127,18 +225,19 @@ func spreadingDirtPropagateAbove(w *world.World, x, y, z int) (uint16, bool) {
 	if _, ok := world.SectionIndex(y); !ok {
 		return 0, false
 	}
-	name, ok := registry.BlockNameByState(w.BlockAtNoLoad(x, y, z))
-	if !ok || name != dirtBlockName {
+	t := r1807BlockSpreadTable()
+	if r1807SpreadFlagsOf(t, w.BlockAtNoLoad(x, y, z))&r1807SpreadFlagDirt == 0 {
 		return 0, false
 	}
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return 0, false
 	}
 	above := w.BlockAtNoLoad(x, y+1, z)
-	if !spreadingDirtCanSurviveAbove(above) {
+	af := r1807SpreadFlagsOf(t, above)
+	if !r1807CanSurviveAboveFlags(af) {
 		return 0, false
 	}
-	if registry.IsWaterState(above) || registry.IsWaterloggedState(above) {
+	if af&(r1807SpreadFlagWater|r1807SpreadFlagWaterlogged) != 0 {
 		return 0, false
 	}
 	return above, true
@@ -149,17 +248,22 @@ func (s *Server) spreadingDirtTick(w *world.World, dim world.Dimension, x, y, z 
 	if s == nil || w == nil {
 		return
 	}
-	name, ok := spreadingDirtName(state)
-	if !ok {
+	t := r1807BlockSpreadTable()
+	f := r1807SpreadFlagsOf(t, state)
+	var name string
+	if f&r1807SpreadFlagGrass != 0 {
+		name = grassBlockName
+	} else if f&r1807SpreadFlagMycelium != 0 {
+		name = myceliumBlockName
+	} else {
 		return
 	}
-	if !spreadingDirtCanSurvive(w, x, y, z) {
-		dirt, ok := registry.BlockStateIDs[dirtBlockName]
-		if !ok || !w.SetBlockLoaded(x, y, z, dirt) {
+	if _, ok := world.SectionIndex(y + 1); !ok || !r1807CanSurviveAboveFlags(r1807SpreadFlagsOf(t, w.BlockAtNoLoad(x, y+1, z))) {
+		if !t.hasDirt || !w.SetBlockLoaded(x, y, z, t.dirtState) {
 			return
 		}
 		s.unregisterCrop(dim, x, y, z)
-		s.broadcastBlockUpdate(dim, x, y, z, int32(dirt))
+		s.broadcastBlockUpdate(dim, x, y, z, int32(t.dirtState))
 		return
 	}
 	if localRawBrightness(w, x, y+1, z, 0) < spreadingDirtLight {
@@ -182,12 +286,35 @@ func (s *Server) spreadDirtTarget(w *world.World, dim world.Dimension, name stri
 	if _, ok := world.SectionIndex(y); !ok || !w.ChunkLoaded(x, z) {
 		return false
 	}
-	above, ok := spreadingDirtPropagateAbove(w, x, y, z)
-	if !ok {
+	t := r1807BlockSpreadTable()
+	if r1807SpreadFlagsOf(t, w.BlockAtNoLoad(x, y, z))&r1807SpreadFlagDirt == 0 {
 		return false
 	}
-	layers, isSnow := snowLayerCount(above)
-	next, ok := spreadingDirtState(name, isSnow && layers == 1)
+	if _, ok := world.SectionIndex(y + 1); !ok {
+		return false
+	}
+	above := w.BlockAtNoLoad(x, y+1, z)
+	af := r1807SpreadFlagsOf(t, above)
+	if !r1807CanSurviveAboveFlags(af) || af&(r1807SpreadFlagWater|r1807SpreadFlagWaterlogged) != 0 {
+		return false
+	}
+	snowy := af&r1807SpreadFlagSnow1 != 0
+	var next uint16
+	var ok bool
+	switch name {
+	case grassBlockName:
+		if snowy {
+			next, ok = t.grassSnow, t.hasGrassSnow
+		} else {
+			next, ok = t.grassNoSnow, t.hasGrassNoSnow
+		}
+	case myceliumBlockName:
+		if snowy {
+			next, ok = t.myceliumSnow, t.hasMycelSnow
+		} else {
+			next, ok = t.myceliumNoSnow, t.hasMycelNoSnow
+		}
+	}
 	if !ok || !w.SetBlockLoaded(x, y, z, next) {
 		return false
 	}
@@ -207,13 +334,13 @@ func (s *Server) nyliumRandomTick(w *world.World, dim world.Dimension, x, y, z i
 	if _, ok := world.SectionIndex(y + 1); !ok {
 		return
 	}
-	if _, lightBlock := registry.BlockLightAttributes(w.BlockAtNoLoad(x, y+1, z)); lightBlock < 15 {
+	t := r1807BlockSpreadTable()
+	if r1807SpreadFlagsOf(t, w.BlockAtNoLoad(x, y+1, z))&r1807SpreadFlagOpaque15 == 0 {
 		return
 	}
-	netherrack, ok := registry.BlockStateIDs[netherrackBlockName]
-	if !ok || !w.SetBlockLoaded(x, y, z, netherrack) {
+	if !t.hasNetherrack || !w.SetBlockLoaded(x, y, z, t.netherrackState) {
 		return
 	}
 	s.unregisterCrop(dim, x, y, z)
-	s.broadcastBlockUpdate(dim, x, y, z, int32(netherrack))
+	s.broadcastBlockUpdate(dim, x, y, z, int32(t.netherrackState))
 }

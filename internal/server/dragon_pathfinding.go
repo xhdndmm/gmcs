@@ -82,17 +82,18 @@ func (h *dragonPathHeap) upHeap(start int) {
 
 func (h *dragonPathHeap) downHeap(start int) {
 	index := start
+	size := h.size
 	node := int(h.heap[index])
 	cost := h.cost[node]
 	for {
 		left := 1 + (index << 1)
 		right := left + 1
-		if left >= h.size {
+		if left >= size {
 			break
 		}
 		leftCost := h.costAt(left)
 		rightCost := float32(math.Inf(1))
-		if right < h.size {
+		if right < size {
 			rightCost = h.costAt(right)
 		}
 		child, childCost := left, leftCost
@@ -244,8 +245,13 @@ func (d *dragonEntity) findDragonPathPoints(from, to int, last *dragonPathPoint,
 		extra = 1
 	}
 	points := d.pathPointsBuf[:count+extra]
+	revSlice := rev[pos:]
+	if count > 0 {
+		_ = points[count-1]
+		_ = revSlice[count-1]
+	}
 	for i := 0; i < count; i++ {
-		n := nodes[rev[pos+i]]
+		n := nodes[revSlice[i]]
 		points[i] = dragonPathPoint{X: float64(n.X), Y: float64(n.Y), Z: float64(n.Z), YDraw: true}
 	}
 	if last != nil {

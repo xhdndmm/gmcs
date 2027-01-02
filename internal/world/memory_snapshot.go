@@ -155,6 +155,12 @@ func restoreChunkFromSnapshot(c *Chunk, snap *chunkSnapshot) bool {
 	if c == nil || snap == nil {
 		return false
 	}
+	c.mu.RLock()
+	unchanged := c.revision == snap.revision
+	c.mu.RUnlock()
+	if unchanged {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.revision == snap.revision {
@@ -211,11 +217,14 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 	}
 
 	restored := 0
+	hasDirty := len(w.dirty) > 0
 	// 移除快照之后新加载的区块，保持加载集合一致
 	for pos := range w.chunks {
 		if cs, ok := snap.Chunks[pos]; !ok || cs == nil {
 			delete(w.chunks, pos)
-			delete(w.dirty, pos)
+			if hasDirty {
+				delete(w.dirty, pos)
+			}
 			restored++
 		}
 	}
@@ -227,7 +236,9 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 		existing := w.chunks[pos]
 		if existing != nil {
 			if restoreChunkFromSnapshot(existing, cs) {
-				delete(w.dirty, pos)
+				if hasDirty {
+					delete(w.dirty, pos)
+				}
 				restored++
 			}
 			continue
@@ -236,7 +247,9 @@ func (w *World) RestoreMemorySnapshot(snap *WorldMemorySnapshot) (int, error) {
 		c.revision = cs.revision + 1 // 强制写入
 		restoreChunkFromSnapshot(c, cs)
 		w.chunks[pos] = c
-		delete(w.dirty, pos)
+		if hasDirty {
+			delete(w.dirty, pos)
+		}
 		restored++
 	}
 	return restored, nil

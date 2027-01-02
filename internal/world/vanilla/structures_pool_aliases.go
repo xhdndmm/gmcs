@@ -117,7 +117,7 @@ func resolveStructurePoolAliases(def structureDefinition, random *legacyRandom) 
 	if len(def.PoolAliases) == 0 {
 		return nil
 	}
-	aliases := make(map[string]string)
+	aliases := make(map[string]string, len(def.PoolAliases))
 	applyPoolAliasBindings(def.PoolAliases, aliases, random)
 	return aliases
 }
@@ -131,7 +131,8 @@ func structurePoolAliasesAt(def structureDefinition, seed int64, pos [3]int) map
 }
 
 func applyPoolAliasBindings(bindings []poolAliasBinding, aliases map[string]string, random *legacyRandom) {
-	for _, binding := range bindings {
+	for i := range bindings {
+		binding := &bindings[i]
 		switch binding.Type {
 		case "minecraft:direct":
 			if binding.Alias == "" || binding.Target == "" {
@@ -162,20 +163,21 @@ func applyPoolAliasBindings(bindings []poolAliasBinding, aliases map[string]stri
 
 func poolAliasTargetWeightedIndex(random *legacyRandom, targets []poolAliasTarget) int {
 	total := 0
-	for _, target := range targets {
-		if target.Weight > 0 {
-			total += target.Weight
+	for i := range targets {
+		if targets[i].Weight > 0 {
+			total += targets[i].Weight
 		}
 	}
 	if total <= 0 {
 		return -1
 	}
 	roll := random.nextIntBounded(total)
-	for index, target := range targets {
-		if target.Weight <= 0 {
+	for index := range targets {
+		w := targets[index].Weight
+		if w <= 0 {
 			continue
 		}
-		roll -= target.Weight
+		roll -= w
 		if roll < 0 {
 			return index
 		}
@@ -185,20 +187,21 @@ func poolAliasTargetWeightedIndex(random *legacyRandom, targets []poolAliasTarge
 
 func poolAliasGroupWeightedIndex(random *legacyRandom, groups []poolAliasGroup) int {
 	total := 0
-	for _, group := range groups {
-		if group.Weight > 0 {
-			total += group.Weight
+	for i := range groups {
+		if groups[i].Weight > 0 {
+			total += groups[i].Weight
 		}
 	}
 	if total <= 0 {
 		return -1
 	}
 	roll := random.nextIntBounded(total)
-	for index, group := range groups {
-		if group.Weight <= 0 {
+	for index := range groups {
+		w := groups[index].Weight
+		if w <= 0 {
 			continue
 		}
-		roll -= group.Weight
+		roll -= w
 		if roll < 0 {
 			return index
 		}

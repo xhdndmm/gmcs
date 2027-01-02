@@ -190,12 +190,13 @@ func (t *structureTemplate) jigsawBlocks() []jigsawBlock {
 
 func (t *structureTemplate) computeJigsawBlocks() []jigsawBlock {
 	var result []jigsawBlock
-	for _, block := range t.Blocks {
+	for i := range t.Blocks {
+		block := &t.Blocks[i]
 		if block.NBT == nil {
 			continue
 		}
 		id, _ := nbtStringValue(block.NBT["id"])
-		if qualify(id) != "minecraft:jigsaw" {
+		if id != "minecraft:jigsaw" && id != "jigsaw" {
 			continue
 		}
 		jigsaw := jigsawBlock{Pos: block.Pos}
@@ -238,15 +239,17 @@ func (t *structureTemplate) computeJigsawBlocks() []jigsawBlock {
 		jigsaw.PlacementPriority = nbtIntValue(block.NBT["placement_priority"])
 		result = append(result, jigsaw)
 	}
-	slices.SortStableFunc(result, func(a, b jigsawBlock) int {
-		if a.Pos[1] != b.Pos[1] {
-			return cmp.Compare(a.Pos[1], b.Pos[1])
-		}
-		if a.Pos[0] != b.Pos[0] {
-			return cmp.Compare(a.Pos[0], b.Pos[0])
-		}
-		return cmp.Compare(a.Pos[2], b.Pos[2])
-	})
+	if len(result) > 1 {
+		slices.SortStableFunc(result, func(a, b jigsawBlock) int {
+			if a.Pos[1] != b.Pos[1] {
+				return cmp.Compare(a.Pos[1], b.Pos[1])
+			}
+			if a.Pos[0] != b.Pos[0] {
+				return cmp.Compare(a.Pos[0], b.Pos[0])
+			}
+			return cmp.Compare(a.Pos[2], b.Pos[2])
+		})
+	}
 	return result
 }
 

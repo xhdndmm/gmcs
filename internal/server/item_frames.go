@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -15,6 +16,30 @@ import (
 )
 
 const maxItemFramesGlobal = 4096
+
+type r1808ItemFrameIDs struct {
+	itemFrame     int32
+	glowItemFrame int32
+}
+
+var r1808ItemFrameTable = sync.OnceValue(func() r1808ItemFrameIDs {
+	return r1808ItemFrameIDs{
+		itemFrame:     r1808LookupItemID("minecraft:item_frame"),
+		glowItemFrame: r1808LookupItemID("minecraft:glow_item_frame"),
+	}
+})
+
+func r1808FrameDropStack(glow bool) (item.Stack, bool) {
+	ids := r1808ItemFrameTable()
+	id := ids.itemFrame
+	if glow {
+		id = ids.glowItemFrame
+	}
+	if id <= 0 {
+		return item.Stack{}, false
+	}
+	return item.Stack{ItemID: id, Count: 1}, true
+}
 
 // tryPlaceItemFrame 处理物品展示框物品右键墙面放置（空展示框）。
 func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Dimension, use protocol.UseItemOn, clicked uint16) bool {
@@ -30,12 +55,12 @@ func (s *Server) tryPlaceItemFrame(player *session, w *world.World, dim world.Di
 		return false
 	}
 	held := player.inventory.Get(player.selectedHotbarSlot())
-	heldName, _ := registry.ItemName(held.ItemID)
+	glowID := r1808ItemFrameTable().glowItemFrame
 	frame := &frameEntity{
 		ID: s.entityIDs.Add(1), UUID: newEntityUUID(), Dim: dim,
 		X: float64(x) + 0.5, Y: float64(y), Z: float64(z) + 0.5,
 		Direction: byte(use.Direction),
-		Glow:      heldName == "minecraft:glow_item_frame",
+		Glow:      glowID > 0 && held.ItemID == glowID,
 	}
 	// 入表前生成包；展示框随后可能被其他玩家旋转或放入物品。
 	packets := s.framePackets(frame)
@@ -94,8 +119,9 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 	} else if frameItemStack(frame).IsEmpty() {
 		setFrameItem(frame, held)
 		frame.Rotation = 0
+		var slotBuf [64]byte
 		packets = append(packets,
-			protocol.EncodeEntityMetadataItemAt(frame.ID, protocol.EntityMetadataItemFrameItemIndex, frameItemStack(frame).AppendSlot(nil)),
+			protocol.EncodeEntityMetadataItemAt(frame.ID, protocol.EntityMetadataItemFrameItemIndex, frameItemStack(frame).AppendSlot(slotBuf[:0])),
 			protocol.EncodeEntityMetadataVarInt(frame.ID, protocol.EntityMetadataItemFrameRotationIndex, 0))
 		consume = true
 	}
@@ -104,8 +130,9 @@ func (s *Server) tryUseItemFrame(player *session, targetID int32, hand int32) bo
 	if len(packets) == 0 {
 		return true
 	}
+	players := s.playerSnapshot()
 	for _, packet := range packets {
-		s.broadcastToNearby(dim, packet, x, z, s.playerSnapshot())
+		s.broadcastToNearby(dim, packet, x, z, players)
 		player.tryWrite(packet)
 	}
 	if consume {
@@ -132,7 +159,7 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 		return false
 	}
 	delete(s.frames, targetID)
-	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
+	dim, x, y, z, glow := frame.Dim, frame.X, frame.Y, frame.Z, frame.Glow
 	content := frameItemStack(frame)
 	s.entityMu.Unlock()
 	var destroyIDs [1]int32
@@ -142,11 +169,7 @@ func (s *Server) tryAttackItemFrame(player *session, targetID int32) bool {
 		if !content.IsEmpty() {
 			s.spawnItem(dim, content, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 		}
-		dropName := "minecraft:item_frame"
-		if frame.Glow {
-			dropName = "minecraft:glow_item_frame"
-		}
-		if stack, err := item.FromName(dropName, 1); err == nil {
+		if stack, ok := r1808FrameDropStack(glow); ok {
 			s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 		}
 	}
@@ -191,7 +214,7 @@ func (s *Server) refreshFramesAt(dim world.Dimension, x, y, z int) {
 		return
 	}
 	for id, f := range s.frames {
-		if f == nil || f.Dim != dim {
+		if f == nil || f.Dim != dim || int(f.Direction) >= len(blockFaceOffsets) {
 			continue
 		}
 		fx, fy, fz := int(math.Floor(f.X)), int(math.Floor(f.Y)), int(math.Floor(f.Z))
@@ -217,7 +240,7 @@ func (s *Server) finishFrameRemoval(frame *frameEntity) {
 	if s == nil || frame == nil {
 		return
 	}
-	dim, x, y, z := frame.Dim, frame.X, frame.Y, frame.Z
+	dim, x, y, z, glow := frame.Dim, frame.X, frame.Y, frame.Z, frame.Glow
 	content := frameItemStack(frame)
 	var destroyIDs [1]int32
 	destroyIDs[0] = frame.ID
@@ -228,11 +251,7 @@ func (s *Server) finishFrameRemoval(frame *frameEntity) {
 	if !content.IsEmpty() {
 		s.spawnItem(dim, content, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
-	dropName := "minecraft:item_frame"
-	if frame.Glow {
-		dropName = "minecraft:glow_item_frame"
-	}
-	if stack, err := item.FromName(dropName, 1); err == nil {
+	if stack, ok := r1808FrameDropStack(glow); ok {
 		s.spawnItem(dim, stack, x, y, z, 0, 0.1, 0, itemPickupDelayPlayer)
 	}
 }

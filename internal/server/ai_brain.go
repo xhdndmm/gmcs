@@ -33,29 +33,24 @@ const (
 	brainActivityPlayDead
 )
 
+var r1804BrainActivityNames = [brainActivityPlayDead + 1]string{
+	brainActivityNone:     "none",
+	brainActivityCore:     "core",
+	brainActivityIdle:     "idle",
+	brainActivityWork:     "work",
+	brainActivityPlay:     "play",
+	brainActivityRest:     "rest",
+	brainActivityPanic:    "panic",
+	brainActivityFight:    "fight",
+	brainActivityHunt:     "hunt",
+	brainActivityPlayDead: "play_dead",
+}
+
 func (a brainActivity) String() string {
-	switch a {
-	case brainActivityCore:
-		return "core"
-	case brainActivityIdle:
-		return "idle"
-	case brainActivityWork:
-		return "work"
-	case brainActivityPlay:
-		return "play"
-	case brainActivityRest:
-		return "rest"
-	case brainActivityPanic:
-		return "panic"
-	case brainActivityFight:
-		return "fight"
-	case brainActivityHunt:
-		return "hunt"
-	case brainActivityPlayDead:
-		return "play_dead"
-	default:
-		return "none"
+	if int(a) < len(r1804BrainActivityNames) {
+		return r1804BrainActivityNames[a]
 	}
+	return "none"
 }
 
 // brainActivitySpec 是一个可调度 Activity。activity 在同一 brainSpec 内必须
@@ -137,15 +132,16 @@ func validateBrainSpec(spec *brainSpec) error {
 	if len(spec.activities) > 32 {
 		return fmt.Errorf("%d activities exceeds 32", len(spec.activities))
 	}
-	seen := make(map[brainActivity]bool, len(spec.activities))
+	var seen uint64
 	for _, act := range spec.activities {
 		if act.activity == brainActivityNone {
 			return fmt.Errorf("activity NONE is reserved")
 		}
-		if seen[act.activity] {
+		bit := uint64(1) << act.activity
+		if seen&bit != 0 {
 			return fmt.Errorf("duplicate activity %s", act.activity)
 		}
-		seen[act.activity] = true
+		seen |= bit
 		if act.priority < 0 {
 			return fmt.Errorf("activity %s priority %d < 0", act.activity, act.priority)
 		}

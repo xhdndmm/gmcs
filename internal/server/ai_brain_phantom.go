@@ -321,7 +321,7 @@ func phantomPanicTick(ctx *aiContext) {
 	m := ctx.m
 	m.PanicTicks--
 	dx, dz := m.X-m.PanicX, m.Z-m.PanicZ
-	if math.Hypot(dx, dz) < 1e-3 {
+	if dx*dx+dz*dz < 1e-6 {
 		dx, dz = 0, 1
 	}
 	targetX := m.X + dx*4

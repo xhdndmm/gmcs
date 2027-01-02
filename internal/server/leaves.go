@@ -251,6 +251,45 @@ func leafLitterSupportName(name string) bool {
 	return false
 }
 
+var r1807LeafLitterSupportTable = sync.OnceValue(func() []bool {
+	var ranges []registry.BlockStateRange
+	maxState := uint16(0)
+	for name, state := range registry.BlockStateIDs {
+		if !leafLitterSupportName(name) {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(state)
+		if !ok {
+			continue
+		}
+		ranges = append(ranges, r)
+		if r.End > maxState {
+			maxState = r.End
+		}
+	}
+	if len(ranges) == 0 {
+		return nil
+	}
+	table := make([]bool, int(maxState)+1)
+	for _, r := range ranges {
+		for s := int(r.Start); s <= int(r.End); s++ {
+			table[s] = true
+		}
+	}
+	return table
+})
+
+func r1807IsLeafLitterSupportState(state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	table := r1807LeafLitterSupportTable()
+	if int(state) >= len(table) {
+		return false
+	}
+	return table[state]
+}
+
 // updateLeafLitterAbove 在方块被移除后处理其上方失去支撑的 leaf_litter。
 // 原版 LeafLitterBlock 通过 updateShape 在支撑消失时立即破坏并掉落；
 // gmcs 没有通用方块 updateShape，因此在破坏/爆炸路径显式检查。
@@ -264,10 +303,8 @@ func (s *Server) updateLeafLitterAbove(dim world.Dimension, w *world.World, x, y
 		return
 	}
 	below := w.BlockAtNoLoad(x, y, z)
-	if below != world.AirBlock {
-		if belowName, ok := registry.BlockNameByState(below); ok && leafLitterSupportName(belowName) {
-			return
-		}
+	if r1807IsLeafLitterSupportState(below) {
+		return
 	}
 	if !w.SetBlock(x, aboveY, z, world.AirBlock) {
 		return

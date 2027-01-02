@@ -57,6 +57,8 @@ func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
 	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
+	var changedBuf [4]int
+	changedCount := 0
 	// 先并入同类未满堆栈，同时记录首个空槽位避免第二轮重扫前缀。
 	firstEmpty := -1
 	for slot := SlotHotbarStart; slot <= SlotMainEnd && remaining > 0; slot++ {
@@ -74,7 +76,16 @@ func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
 		existing.Count += moved
 		inv.slots[slot] = existing
 		remaining -= moved
-		changed = append(changed, slot)
+		if changed == nil && changedCount < len(changedBuf) {
+			changedBuf[changedCount] = slot
+			changedCount++
+		} else {
+			if changed == nil {
+				changed = make([]int, changedCount, changedCount+4)
+				copy(changed, changedBuf[:changedCount])
+			}
+			changed = append(changed, slot)
+		}
 	}
 	// 再放入空槽位。
 	if firstEmpty >= 0 {
@@ -86,54 +97,73 @@ func (inv *Inventory) Add(stack Stack) (remaining int32, changed []int) {
 			placed.Count = min(limit, remaining)
 			inv.slots[slot] = placed
 			remaining -= placed.Count
-			changed = append(changed, slot)
+			if changed == nil && changedCount < len(changedBuf) {
+				changedBuf[changedCount] = slot
+				changedCount++
+			} else {
+				if changed == nil {
+					changed = make([]int, changedCount, changedCount+4)
+					copy(changed, changedBuf[:changedCount])
+				}
+				changed = append(changed, slot)
+			}
 		}
+	}
+	if changed == nil && changedCount > 0 {
+		changed = make([]int, changedCount)
+		copy(changed, changedBuf[:changedCount])
 	}
 	return remaining, changed
 }
 
 // Get 返回槽位中的物品；越界返回空堆栈。
 func (inv *Inventory) Get(slot int) Stack {
-	inv.mu.Lock()
-	defer inv.mu.Unlock()
 	if slot < 0 || slot >= InventorySlots {
 		return Empty()
 	}
-	return inv.slots[slot]
+	inv.mu.Lock()
+	s := inv.slots[slot]
+	inv.mu.Unlock()
+	return s
 }
 
 // Set 设置槽位中的物品；越界时忽略。空堆栈表示清空槽位。
 func (inv *Inventory) Set(slot int, stack Stack) {
+	if slot < 0 || slot >= InventorySlots {
+		return
+	}
 	if stack.IsEmpty() {
 		stack = Empty()
 	}
 	inv.mu.Lock()
-	defer inv.mu.Unlock()
-	if slot < 0 || slot >= InventorySlots {
-		return
-	}
 	inv.slots[slot] = stack
+	inv.mu.Unlock()
 }
 
 // SetIfEmpty 在持锁状态下仅当槽位为空时写入 stack，返回是否成功写入。
 func (inv *Inventory) SetIfEmpty(slot int, stack Stack) bool {
+	if slot < 0 || slot >= InventorySlots {
+		return false
+	}
 	if stack.IsEmpty() {
 		stack = Empty()
 	}
 	inv.mu.Lock()
-	defer inv.mu.Unlock()
-	if slot < 0 || slot >= InventorySlots || !inv.slots[slot].IsEmpty() {
+	if !inv.slots[slot].IsEmpty() {
+		inv.mu.Unlock()
 		return false
 	}
 	inv.slots[slot] = stack
+	inv.mu.Unlock()
 	return true
 }
 
 // Slots 返回全部槽位的快照。
 func (inv *Inventory) Slots() [InventorySlots]Stack {
 	inv.mu.Lock()
-	defer inv.mu.Unlock()
-	return inv.slots
+	snapshot := inv.slots
+	inv.mu.Unlock()
+	return snapshot
 }
 
 // Take 在持锁状态下取走槽位物品并清空槽位。
@@ -149,19 +179,17 @@ func (inv *Inventory) WithLock(fn func(slots *[InventorySlots]Stack)) {
 // ConsumeMatching 在持锁状态下原子扣减指定槽位 count 个物品；
 // 若 expectedItemID > 0，则要求槽位当前 ItemID 与之一致。
 func (inv *Inventory) ConsumeMatching(slot int, expectedItemID, count int32) (Stack, bool) {
-	if count <= 0 {
+	if count <= 0 || slot < 0 || slot >= InventorySlots {
 		return Empty(), false
 	}
 	inv.mu.Lock()
-	defer inv.mu.Unlock()
-	if slot < 0 || slot >= InventorySlots {
-		return Empty(), false
-	}
 	current := inv.slots[slot]
 	if current.IsEmpty() || current.Count < count {
+		inv.mu.Unlock()
 		return current, false
 	}
 	if expectedItemID > 0 && current.ItemID != expectedItemID {
+		inv.mu.Unlock()
 		return current, false
 	}
 	current.Count -= count
@@ -169,19 +197,17 @@ func (inv *Inventory) ConsumeMatching(slot int, expectedItemID, count int32) (St
 		current = Empty()
 	}
 	inv.slots[slot] = current
+	inv.mu.Unlock()
 	return current, true
 }
 
 // DamageMatching 在持锁状态下校验槽位物品满足 match 后原子扣除耐久。
 func (inv *Inventory) DamageMatching(slot int, amount int32, match func(Stack) bool) (Stack, int32, bool) {
-	if amount <= 0 {
+	if amount <= 0 || slot < 0 || slot >= InventorySlots {
 		return Empty(), 0, false
 	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
-	if slot < 0 || slot >= InventorySlots {
-		return Empty(), 0, false
-	}
 	current := inv.slots[slot]
 	if current.IsEmpty() || (match != nil && !match(current)) {
 		return current, 0, false
@@ -205,13 +231,13 @@ func (inv *Inventory) DamageMatching(slot int, amount int32, match func(Stack) b
 }
 
 func (inv *Inventory) Take(slot int) Stack {
-	inv.mu.Lock()
-	defer inv.mu.Unlock()
 	if slot < 0 || slot >= InventorySlots {
 		return Empty()
 	}
+	inv.mu.Lock()
 	stack := inv.slots[slot]
 	inv.slots[slot] = Empty()
+	inv.mu.Unlock()
 	return stack
 }
 
@@ -222,14 +248,11 @@ func (inv *Inventory) Take(slot int) Stack {
 // 耐久达到上限时槽位被清空，返回的堆栈仍保留 Damage 值（调用方可据此
 // 播放损坏音效）；否则返回更新后的堆栈。
 func (inv *Inventory) Damage(slot int, amount int32) (stack Stack, maxDamage int32, ok bool) {
-	if amount <= 0 {
+	if amount <= 0 || slot < 0 || slot >= InventorySlots {
 		return Empty(), 0, false
 	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
-	if slot < 0 || slot >= InventorySlots {
-		return Empty(), 0, false
-	}
 	current := inv.slots[slot]
 	if current.IsEmpty() {
 		return current, 0, false
@@ -257,14 +280,11 @@ func (inv *Inventory) Damage(slot int, amount int32) (stack Stack, maxDamage int
 // points 是本次可用于修复的经验点数。返回修复后的堆栈与实际消耗的经验点
 // （向上取整）。槽位越界、为空、不可损坏或没有耐久损耗时返回 ok=false。
 func (inv *Inventory) Repair(slot int, points int32) (stack Stack, used int32, ok bool) {
-	if points <= 0 {
+	if points <= 0 || slot < 0 || slot >= InventorySlots {
 		return Empty(), 0, false
 	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
-	if slot < 0 || slot >= InventorySlots {
-		return Empty(), 0, false
-	}
 	current := inv.slots[slot]
 	if current.IsEmpty() {
 		return current, 0, false

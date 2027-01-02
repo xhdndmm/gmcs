@@ -27,16 +27,12 @@ const (
 	mansionNoDirection mansionDirection = -1
 )
 
+var r1802MansionDirStep = [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
+
 func (d mansionDirection) step() (int, int) {
-	switch d {
-	case mansionNorth:
-		return 0, -1
-	case mansionEast:
-		return 1, 0
-	case mansionSouth:
-		return 0, 1
-	case mansionWest:
-		return -1, 0
+	if uint(d) < 4 {
+		s := r1802MansionDirStep[d]
+		return s[0], s[1]
 	}
 	return 0, 0
 }
@@ -79,9 +75,15 @@ func (g *mansionGrid) adjacent(x, z, value int) bool {
 		g.get(x, z+1) == value || g.get(x, z-1) == value
 }
 
+func r1802MansionIsHouse(value int) bool {
+	return uint(value-1) < 4
+}
+
 func (g *mansionGrid) house(x, z int) bool {
-	value := g.get(x, z)
-	return value >= 1 && value <= 4
+	if x < 0 || x >= 11 || z < 0 || z >= 11 {
+		return false
+	}
+	return r1802MansionIsHouse(g[x][z])
 }
 
 type mansionLayout struct {
@@ -153,7 +155,43 @@ func (m *mansionLayout) cleanEdges(grid *mansionGrid) bool {
 			if grid[x][z] != 0 {
 				continue
 			}
-			neighbors := 0
+			var neighbors, diagonals int
+			if x > 0 && x < 10 && z > 0 && z < 10 {
+				if r1802MansionIsHouse(grid[x][z-1]) {
+					neighbors++
+				}
+				if r1802MansionIsHouse(grid[x+1][z]) {
+					neighbors++
+				}
+				if r1802MansionIsHouse(grid[x][z+1]) {
+					neighbors++
+				}
+				if r1802MansionIsHouse(grid[x-1][z]) {
+					neighbors++
+				}
+				if neighbors >= 3 {
+					grid[x][z] = 2
+					changed = true
+				} else if neighbors == 2 {
+					if r1802MansionIsHouse(grid[x+1][z+1]) {
+						diagonals++
+					}
+					if r1802MansionIsHouse(grid[x-1][z+1]) {
+						diagonals++
+					}
+					if r1802MansionIsHouse(grid[x+1][z-1]) {
+						diagonals++
+					}
+					if r1802MansionIsHouse(grid[x-1][z-1]) {
+						diagonals++
+					}
+					if diagonals <= 1 {
+						grid[x][z] = 2
+						changed = true
+					}
+				}
+				continue
+			}
 			if grid.house(x, z-1) {
 				neighbors++
 			}
@@ -170,7 +208,6 @@ func (m *mansionLayout) cleanEdges(grid *mansionGrid) bool {
 				grid[x][z] = 2
 				changed = true
 			} else if neighbors == 2 {
-				diagonals := 0
 				if grid.house(x+1, z+1) {
 					diagonals++
 				}
@@ -198,10 +235,9 @@ func (m *mansionLayout) sameRoom(x, z, floor, id int) bool {
 }
 
 func (m *mansionLayout) roomDirection(x, z, floor, id int) mansionDirection {
-	dirs := [4]mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest}
-	for _, d := range dirs {
-		dx, dz := d.step()
-		if m.sameRoom(x+dx, z+dz, floor, id) {
+	for d := mansionNorth; d <= mansionWest; d++ {
+		s := r1802MansionDirStep[d]
+		if m.sameRoom(x+s[0], z+s[1], floor, id) {
 			return d
 		}
 	}
@@ -244,10 +280,9 @@ func (m *mansionLayout) setupThirdFloor() {
 	}
 	var dirBuf [4]mansionDirection
 	directions := dirBuf[:0]
-	dirs := [4]mansionDirection{mansionNorth, mansionEast, mansionSouth, mansionWest}
-	for _, d := range dirs {
-		dx, dz := d.step()
-		if m.third.get(endX+dx, endZ+dz) == 0 {
+	for d := mansionNorth; d <= mansionWest; d++ {
+		s := r1802MansionDirStep[d]
+		if m.third.get(endX+s[0], endZ+s[1]) == 0 {
 			directions = append(directions, d)
 		}
 	}
@@ -285,32 +320,33 @@ func (m *mansionLayout) identifyRooms(grid, rooms *mansionGrid) {
 		}
 		minX, maxX, minZ, maxZ := x, x, z, z
 		shape := mansionRoom1x1
+		eFree := rooms.get(x+1, z) == 0 && grid.get(x+1, z) == 2
+		sFree := rooms.get(x, z+1) == 0 && grid.get(x, z+1) == 2
+		wFree := rooms.get(x-1, z) == 0 && grid.get(x-1, z) == 2
+		nFree := rooms.get(x, z-1) == 0 && grid.get(x, z-1) == 2
 		switch {
-		case rooms.get(x+1, z) == 0 && rooms.get(x, z+1) == 0 && rooms.get(x+1, z+1) == 0 &&
-			grid.get(x+1, z) == 2 && grid.get(x, z+1) == 2 && grid.get(x+1, z+1) == 2:
+		case eFree && sFree && rooms.get(x+1, z+1) == 0 && grid.get(x+1, z+1) == 2:
 			maxX++
 			maxZ++
 			shape = mansionRoom2x2
-		case rooms.get(x-1, z) == 0 && rooms.get(x, z+1) == 0 && rooms.get(x-1, z+1) == 0 &&
-			grid.get(x-1, z) == 2 && grid.get(x, z+1) == 2 && grid.get(x-1, z+1) == 2:
+		case wFree && sFree && rooms.get(x-1, z+1) == 0 && grid.get(x-1, z+1) == 2:
 			minX--
 			maxZ++
 			shape = mansionRoom2x2
-		case rooms.get(x-1, z) == 0 && rooms.get(x, z-1) == 0 && rooms.get(x-1, z-1) == 0 &&
-			grid.get(x-1, z) == 2 && grid.get(x, z-1) == 2 && grid.get(x-1, z-1) == 2:
+		case wFree && nFree && rooms.get(x-1, z-1) == 0 && grid.get(x-1, z-1) == 2:
 			minX--
 			minZ--
 			shape = mansionRoom2x2
-		case rooms.get(x+1, z) == 0 && grid.get(x+1, z) == 2:
+		case eFree:
 			maxX++
 			shape = mansionRoom1x2
-		case rooms.get(x, z+1) == 0 && grid.get(x, z+1) == 2:
+		case sFree:
 			maxZ++
 			shape = mansionRoom1x2
-		case rooms.get(x-1, z) == 0 && grid.get(x-1, z) == 2:
+		case wFree:
 			minX--
 			shape = mansionRoom1x2
-		case rooms.get(x, z-1) == 0 && grid.get(x, z-1) == 2:
+		case nFree:
 			minZ--
 			shape = mansionRoom1x2
 		}

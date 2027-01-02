@@ -183,6 +183,11 @@ func r1307IsAxeItemID(t *r1307CopperTableData, itemID int32) bool {
 	return false
 }
 
+var r1807CopperTablePtr = sync.OnceValue(func() *r1307CopperTableData {
+	data := r1307CopperTable()
+	return &data
+})
+
 func (s *Server) r1307SetCopperStateID(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
 	if !w.SetBlock(x, y, z, state) {
 		return false
@@ -212,7 +217,7 @@ func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimensi
 	if state == world.AirBlock {
 		return false
 	}
-	t := r1307CopperTable()
+	t := r1807CopperTablePtr()
 	if !t.ok || state < t.minState || state > t.maxState {
 		return false
 	}
@@ -246,7 +251,7 @@ func (s *Server) tryUseCopper(player *session, w *world.World, dim world.Dimensi
 		}
 		return true
 	}
-	if r1307IsAxeItemID(&t, held.ItemID) {
+	if r1307IsAxeItemID(t, held.ItemID) {
 		var target uint16
 		var hasTarget bool
 		sounds := copperSoundIDs()

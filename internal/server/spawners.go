@@ -165,11 +165,7 @@ func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z 
 		return false
 	}
 	// 手臂行沿 X 或沿 Z 完整（原版 BlockPattern 会尝试 4 个水平朝向）。
-	arms := [2][2][2]int{
-		{{-1, 0}, {1, 0}},
-		{{0, -1}, {0, 1}},
-	}
-	for _, offsets := range arms {
+	for _, offsets := range r1806IronGolemArms {
 		left := [3]int{x + offsets[0][0], y - 1, z + offsets[0][1]}
 		right := [3]int{x + offsets[1][0], y - 1, z + offsets[1][1]}
 		if !isIronGolemBuildBodyState(w.BlockAtNoLoad(left[0], left[1], left[2])) ||
@@ -186,6 +182,11 @@ func (s *Server) tryBuildIronGolem(dim world.Dimension, w *world.World, x, y, z 
 		return true
 	}
 	return false
+}
+
+var r1806IronGolemArms = [2][2][2]int{
+	{{-1, 0}, {1, 0}},
+	{{0, -1}, {0, 1}},
 }
 
 const (
@@ -241,15 +242,17 @@ func (s *Server) tickSpawners(players []*session) {
 	if s == nil || !s.mobsEnabled || !s.rules.spawnerBlocksWorkEnabled() {
 		return
 	}
+	var worldsBuf [4]*world.World
+	worlds := worldsBuf[:0]
 	s.worldMu.Lock()
-	worlds := make([]*world.World, 0, len(s.worlds))
 	for _, gameWorld := range s.worlds {
 		if gameWorld != nil {
 			worlds = append(worlds, gameWorld)
 		}
 	}
 	s.worldMu.Unlock()
-	var entries []spawnerEntry
+	var entriesBuf [16]spawnerEntry
+	entries := entriesBuf[:0]
 	for _, gameWorld := range worlds {
 		gameWorld.ForEachBlockEntity(func(dim world.Dimension, x, y, z int, entity world.BlockEntity) {
 			if entity.SpawnerEntity != "" {
@@ -278,6 +281,8 @@ func (s *Server) tickSpawners(players []*session) {
 			continue
 		}
 		near := false
+		ex := float64(entry.x) + 0.5
+		ez := float64(entry.z) + 0.5
 		for _, player := range players {
 			if player == nil || !player.isJoined() || player.dimensionID() != entry.dim ||
 				player.gameModeID() == uint8(config.GameModeSpectator) {
@@ -287,7 +292,8 @@ func (s *Server) tickSpawners(players []*session) {
 			if !isFiniteFloat64(px) || !isFiniteFloat64(pz) {
 				continue
 			}
-			if math.Hypot(px-(float64(entry.x)+0.5), pz-(float64(entry.z)+0.5)) <= 16 {
+			dx, dz := px-ex, pz-ez
+			if dx*dx+dz*dz <= 256 {
 				near = true
 				break
 			}
@@ -295,7 +301,7 @@ func (s *Server) tickSpawners(players []*session) {
 		if near && entry.y >= world.WorldMinY && entry.y+1 < world.WorldMinY+world.WorldHeight &&
 			s.spawnLightAllowed(gameWorld, entry.dim, entry.x, entry.y+1, entry.z, false) &&
 			s.canSpawnerSpawn(entry.dim, entry.x, entry.y, entry.z, kind) {
-			s.addMob(entry.dim, kind, float64(entry.x)+0.5, float64(entry.y), float64(entry.z)+0.5)
+			s.addMob(entry.dim, kind, ex, float64(entry.y), ez)
 		}
 		// 200–800 tick 的近似原版延迟；写回前重新核验，避免覆盖已破坏/替换的方块实体。
 		current, ok = currentSpawnerEntity(gameWorld, entry)

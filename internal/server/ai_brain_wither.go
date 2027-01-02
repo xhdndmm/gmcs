@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/registry"
 	"gmcs/internal/world"
@@ -53,11 +54,28 @@ func witherFightCanUse(ctx *aiContext) bool {
 	return ctx.senses.nearestDistance <= ctx.stats.followRange
 }
 
+var r1805WitherBreakableBitset = sync.OnceValue(func() *r1805BlockStateBitset {
+	bs := new(r1805BlockStateBitset)
+	for id := uint16(0); int(id) < registry.BlockWaterloggedStateCount; id++ {
+		if id == world.AirBlock {
+			continue
+		}
+		name, ok := registry.BlockNameByState(id)
+		if !ok || explosionResistantBlocks[name] {
+			continue
+		}
+		bs.set(id)
+	}
+	return bs
+})
+
 func r1303AppendWitherBreakTargets(dst []pendingWitherBreak, w *world.World, m *mob) []pendingWitherBreak {
 	if w == nil || m == nil || m.Dead {
 		return dst
 	}
+	breakable := r1805WitherBreakableBitset()
 	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	mDim := m.Dim
 	for dx := -1; dx <= 1; dx++ {
 		for dy := -1; dy <= 2; dy++ {
 			for dz := -1; dz <= 1; dz++ {
@@ -69,14 +87,10 @@ func r1303AppendWitherBreakTargets(dst []pendingWitherBreak, w *world.World, m *
 					continue
 				}
 				state := w.BlockAtNoLoad(x, y, z)
-				if state == world.AirBlock {
+				if !breakable.has(state) {
 					continue
 				}
-				name, ok := registry.BlockNameByState(state)
-				if !ok || explosionResistantBlocks[name] {
-					continue
-				}
-				dst = append(dst, pendingWitherBreak{dim: m.Dim, x: x, y: y, z: z})
+				dst = append(dst, pendingWitherBreak{dim: mDim, x: x, y: y, z: z})
 			}
 		}
 	}

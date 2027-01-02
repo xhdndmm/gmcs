@@ -7,7 +7,6 @@ package server
 import (
 	"crypto/md5"
 	"encoding/binary"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -19,6 +18,8 @@ const (
 	maxRandomSequences     = 256
 	maxRandomSequenceIDLen = 128
 )
+
+var r1810RandomSeqLimitMsg = "随机序列数量已达上限（" + strconv.Itoa(maxRandomSequences) + "）"
 
 // randomSequenceState 保存一个命名随机序列的确定性 PRNG 状态（SplitMix64 步进）。
 type randomSequenceState struct {
@@ -101,12 +102,13 @@ func (s *Server) handleRandomCommand(player *session, argument string) commandRe
 	if s == nil || player == nil {
 		return commandFailure()
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat(randomCommandUsage))
 		return commandFailure()
 	}
-	action := strings.ToLower(fields[0])
+	action := r1810ToLowerASCII(fields[0])
 	switch action {
 	case "value", "roll":
 		return s.handleRandomDraw(player, action == "roll", fields[1:])
@@ -190,9 +192,21 @@ func (s *Server) handleRandomDraw(player *session, broadcast bool, args []string
 		offset = rnd % span
 	}
 	value := minVal + int64(offset)
-	msg := fmt.Sprintf("随机结果：%d", value)
+	var msgBuf [48]byte
+	mb := append(msgBuf[:0], "随机结果："...)
+	mb = strconv.AppendInt(mb, value, 10)
+	msg := string(mb)
 	if broadcast {
-		pkt := protocol.EncodeSystemChat(fmt.Sprintf("%s 掷出了 %d（范围 %d–%d）", player.name, value, minVal, maxVal))
+		var bcastBuf [160]byte
+		bb := append(bcastBuf[:0], player.name...)
+		bb = append(bb, " 掷出了 "...)
+		bb = strconv.AppendInt(bb, value, 10)
+		bb = append(bb, "（范围 "...)
+		bb = strconv.AppendInt(bb, minVal, 10)
+		bb = append(bb, "–"...)
+		bb = strconv.AppendInt(bb, maxVal, 10)
+		bb = append(bb, "）"...)
+		pkt := protocol.EncodeSystemChat(string(bb))
 		for _, p := range s.playerSnapshot() {
 			if p != nil && p.isJoined() {
 				p.tryWrite(pkt)
@@ -226,7 +240,7 @@ func (s *Server) handleRandomReset(player *session, args []string) commandResult
 	}
 	includeWorldSeed := true
 	if len(args) >= 3 {
-		v, err := strconv.ParseBool(strings.ToLower(args[2]))
+		v, err := strconv.ParseBool(r1810ToLowerASCII(args[2]))
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("includeWorldSeed 必须是 true 或 false"))
 			return commandFailure()
@@ -235,7 +249,7 @@ func (s *Server) handleRandomReset(player *session, args []string) commandResult
 	}
 	includeSeqID := true
 	if len(args) >= 4 {
-		v, err := strconv.ParseBool(strings.ToLower(args[3]))
+		v, err := strconv.ParseBool(r1810ToLowerASCII(args[3]))
 		if err != nil {
 			player.tryWrite(protocol.EncodeSystemChat("includeSequenceId 必须是 true 或 false"))
 			return commandFailure()
@@ -255,7 +269,11 @@ func (s *Server) handleRandomReset(player *session, args []string) commandResult
 		s.randomSeqIncludeSeqID = includeSeqID
 		s.randomSeqCustomDefaults = true
 		s.randomSeqMu.Unlock()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置全部随机序列（共 %d 个）", count)))
+		var buf [64]byte
+		b := append(buf[:0], "已重置全部随机序列（共 "...)
+		b = strconv.AppendInt(b, int64(count), 10)
+		b = append(b, " 个）"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return commandSuccess(count)
 	}
 	seqID, ok := normalizeStopwatchID(target)
@@ -266,11 +284,11 @@ func (s *Server) handleRandomReset(player *session, args []string) commandResult
 	}
 	if _, exists := s.randomSeqs[seqID]; !exists && len(s.randomSeqs) >= maxRandomSequences {
 		s.randomSeqMu.Unlock()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("随机序列数量已达上限（%d）", maxRandomSequences)))
+		player.tryWrite(protocol.EncodeSystemChat(r1810RandomSeqLimitMsg))
 		return commandFailure()
 	}
 	s.randomSeqs[seqID] = newRandomSequenceState(s.config.WorldSeed, salt, seqID, includeWorldSeed, includeSeqID)
 	s.randomSeqMu.Unlock()
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置随机序列 %s", seqID)))
+	player.tryWrite(protocol.EncodeSystemChat("已重置随机序列 " + seqID))
 	return commandSuccess(1)
 }

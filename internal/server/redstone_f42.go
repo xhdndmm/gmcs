@@ -58,6 +58,161 @@ func redstoneButtonSoundName(name string, pressed bool) string {
 	return "minecraft:block." + group + "." + suffix
 }
 
+const (
+	r1807RSNone uint8 = iota
+	r1807RSLever
+	r1807RSButton
+	r1807RSComparator
+	r1807RSRepeater
+	r1807RSCopperBulb
+)
+
+type r1807RedstoneSoundEntry struct {
+	kind uint8
+	val  uint8
+}
+
+type r1807RedstoneSoundTableData struct {
+	states           []r1807RedstoneSoundEntry
+	leverClickID     int32
+	leverClickOK     bool
+	compClickID      int32
+	compClickOK      bool
+	bulbOnID         int32
+	bulbOnOK         bool
+	bulbOffID        int32
+	bulbOffOK        bool
+	pistonExtendID   int32
+	pistonExtendOK   bool
+	pistonContractID int32
+	pistonContractOK bool
+	bellUseID        int32
+	bellUseOK        bool
+	btnOnID          [5]int32
+	btnOnOK          [5]bool
+	btnOffID         [5]int32
+	btnOffOK         [5]bool
+}
+
+func r1807ButtonGroupIndex(name string) uint8 {
+	switch {
+	case name == stoneButtonName || name == "minecraft:polished_blackstone_button":
+		return 1
+	case strings.HasPrefix(name, "minecraft:cherry_"):
+		return 2
+	case strings.HasPrefix(name, "minecraft:bamboo_"):
+		return 3
+	case strings.HasPrefix(name, "minecraft:crimson_"), strings.HasPrefix(name, "minecraft:warped_"):
+		return 4
+	default:
+		return 0
+	}
+}
+
+var r1807RedstoneSoundTable = sync.OnceValue(func() *r1807RedstoneSoundTableData {
+	d := &r1807RedstoneSoundTableData{}
+	d.leverClickID, d.leverClickOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.lever.click")
+	d.compClickID, d.compClickOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.comparator.click")
+	d.bulbOnID, d.bulbOnOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.copper_bulb.turn_on")
+	d.bulbOffID, d.bulbOffOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.copper_bulb.turn_off")
+	d.pistonExtendID, d.pistonExtendOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.piston.extend")
+	d.pistonContractID, d.pistonContractOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.piston.contract")
+	d.bellUseID, d.bellUseOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.use")
+
+	groups := [5]string{
+		"wooden_button", "stone_button", "cherry_wood_button", "bamboo_wood_button", "nether_wood_button",
+	}
+	for i, g := range groups {
+		d.btnOnID[i], d.btnOnOK[i] = registry.StaticEntryID("minecraft:sound_event", "minecraft:block."+g+".click_on")
+		d.btnOffID[i], d.btnOffOK[i] = registry.StaticEntryID("minecraft:sound_event", "minecraft:block."+g+".click_off")
+	}
+
+	maxState := uint16(0)
+	for _, base := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	states := make([]r1807RedstoneSoundEntry, int(maxState)+1)
+	for name, base := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(base)
+		if !ok {
+			continue
+		}
+		var kind uint8
+		var btnGroup uint8
+		switch {
+		case name == leverName:
+			kind = r1807RSLever
+		case isButtonName(name):
+			kind = r1807RSButton
+			btnGroup = r1807ButtonGroupIndex(name)
+		case name == comparatorName:
+			kind = r1807RSComparator
+		case name == repeaterName:
+			kind = r1807RSRepeater
+		case strings.Contains(name, "copper_bulb"):
+			kind = r1807RSCopperBulb
+		default:
+			continue
+		}
+		for st := r.Start; st <= r.End; st++ {
+			_, props, ok := registry.StateProps(st)
+			if !ok {
+				continue
+			}
+			var val uint8
+			switch kind {
+			case r1807RSLever:
+				if props["powered"] == "true" {
+					val = 1
+				}
+			case r1807RSButton:
+				val = btnGroup << 1
+				if props["powered"] == "true" {
+					val |= 1
+				}
+			case r1807RSComparator:
+				if props["mode"] == "subtract" {
+					val = 1
+				}
+			case r1807RSRepeater:
+				switch props["delay"] {
+				case "1":
+					val = 1
+				case "2":
+					val = 2
+				case "3":
+					val = 3
+				case "4":
+					val = 4
+				}
+			case r1807RSCopperBulb:
+				if props["lit"] == "true" {
+					val = 1
+				}
+			}
+			states[st] = r1807RedstoneSoundEntry{kind: kind, val: val}
+		}
+	}
+	d.states = states
+	return d
+})
+
+func (s *Server) r1807PlayRedstoneSoundID(dim world.Dimension, pos [3]int, soundID int32, volume, pitch float32) bool {
+	if s == nil || !isFiniteFloat32(volume) || !isFiniteFloat32(pitch) {
+		return false
+	}
+	if _, ok := world.SectionIndex(pos[1]); !ok {
+		return false
+	}
+	x := float64(pos[0]) + 0.5
+	y := float64(pos[1]) + 0.5
+	z := float64(pos[2]) + 0.5
+	s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock, x, y, z, volume, pitch, 0), dim, x, z, nil)
+	return true
+}
+
 // playRedstoneComponentSound 在 setRedstoneBlock 成功写回状态后播放元件
 // 自身的交互/切换音效。只处理由方块状态差异能明确识别的音效，避免在
 // tick 热路径产生无意义查询。
@@ -65,60 +220,76 @@ func (s *Server) playRedstoneComponentSound(dim world.Dimension, pos [3]int, old
 	if s == nil || oldState == newState || oldState == world.AirBlock || newState == world.AirBlock {
 		return
 	}
-	oldName, oldProps, oldOK := registry.StateProps(oldState)
-	newName, newProps, newOK := registry.StateProps(newState)
-	if !oldOK || !newOK {
+	t := r1807RedstoneSoundTable()
+	if int(oldState) >= len(t.states) || int(newState) >= len(t.states) {
 		return
 	}
-	switch {
-	case newName == leverName:
-		if oldName != leverName || oldProps["powered"] == newProps["powered"] {
-			return
-		}
-		pitch := float32(0.5)
-		if newProps["powered"] == "true" {
-			pitch = 0.6
-		}
-		s.playRedstoneSoundAt(dim, pos, "minecraft:block.lever.click", 0.3, pitch)
-	case isButtonName(newName):
-		if oldName != newName || oldProps["powered"] == newProps["powered"] {
-			return
-		}
-		pressed := newProps["powered"] == "true"
-		pitch := float32(0.5)
-		if pressed {
-			pitch = 0.6
-		}
-		s.playRedstoneSoundAt(dim, pos, redstoneButtonSoundName(newName, pressed), 0.3, pitch)
-	case newName == comparatorName:
-		if oldName == comparatorName && oldProps["mode"] != newProps["mode"] {
-			s.playRedstoneSoundAt(dim, pos, "minecraft:block.comparator.click", 0.3, 0.5)
-		}
-	case newName == repeaterName:
-		// 原版没有独立的 repeater.click 事件；右键改变延迟使用二极管
-		// 共用的 comparator.click。
-		if oldName == repeaterName && oldProps["delay"] != newProps["delay"] {
-			s.playRedstoneSoundAt(dim, pos, "minecraft:block.comparator.click", 0.3, 0.5)
-		}
+	oldE := t.states[oldState]
+	newE := t.states[newState]
+	if newE.kind == r1807RSNone || oldE.kind != newE.kind {
+		return
 	}
-	if isCopperBulbState(newState) && isCopperBulbState(oldState) && oldProps["lit"] != newProps["lit"] {
-		sound := "minecraft:block.copper_bulb.turn_off"
-		if newProps["lit"] == "true" {
-			sound = "minecraft:block.copper_bulb.turn_on"
+	switch newE.kind {
+	case r1807RSLever:
+		if oldE.val == newE.val || !t.leverClickOK {
+			return
 		}
-		s.playRedstoneSoundAt(dim, pos, sound, 1, 1)
+		pitch := float32(0.5)
+		if newE.val != 0 {
+			pitch = 0.6
+		}
+		s.r1807PlayRedstoneSoundID(dim, pos, t.leverClickID, 0.3, pitch)
+	case r1807RSButton:
+		oldGroup, newGroup := oldE.val>>1, newE.val>>1
+		oldPow, newPow := oldE.val&1, newE.val&1
+		if oldGroup != newGroup || oldPow == newPow {
+			return
+		}
+		if newPow != 0 {
+			if t.btnOnOK[newGroup] {
+				s.r1807PlayRedstoneSoundID(dim, pos, t.btnOnID[newGroup], 0.3, 0.6)
+			}
+		} else {
+			if t.btnOffOK[newGroup] {
+				s.r1807PlayRedstoneSoundID(dim, pos, t.btnOffID[newGroup], 0.3, 0.5)
+			}
+		}
+	case r1807RSComparator:
+		if oldE.val != newE.val && t.compClickOK {
+			s.r1807PlayRedstoneSoundID(dim, pos, t.compClickID, 0.3, 0.5)
+		}
+	case r1807RSRepeater:
+		if oldE.val != newE.val && t.compClickOK {
+			s.r1807PlayRedstoneSoundID(dim, pos, t.compClickID, 0.3, 0.5)
+		}
+	case r1807RSCopperBulb:
+		if oldE.val == newE.val {
+			return
+		}
+		if newE.val != 0 {
+			if t.bulbOnOK {
+				s.r1807PlayRedstoneSoundID(dim, pos, t.bulbOnID, 1, 1)
+			}
+		} else {
+			if t.bulbOffOK {
+				s.r1807PlayRedstoneSoundID(dim, pos, t.bulbOffID, 1, 1)
+			}
+		}
 	}
 }
 
 // playPistonSound 播放活塞伸展/收回音效。
 func (s *Server) playPistonSound(dim world.Dimension, pos [3]int, extending bool) {
-	name := "minecraft:block.piston.contract"
-	pitch := float32(0.7)
+	t := r1807RedstoneSoundTable()
 	if extending {
-		name = "minecraft:block.piston.extend"
-		pitch = 0.6
+		if t.pistonExtendOK {
+			s.r1807PlayRedstoneSoundID(dim, pos, t.pistonExtendID, 0.5, 0.6)
+		}
+		return
 	}
-	s.playRedstoneSoundAt(dim, pos, name, 0.5, pitch)
+	if t.pistonContractOK {
+		s.r1807PlayRedstoneSoundID(dim, pos, t.pistonContractID, 0.5, 0.7)
+	}
 }
 
 // bellBlockStateCount 是 minecraft:bell 的连续状态数：
@@ -212,8 +383,8 @@ func (s *Server) ringBellAt(dim world.Dimension, pos [3]int, state uint16) {
 	}
 	x := float64(pos[0]) + 0.5
 	z := float64(pos[2]) + 0.5
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:block.bell.use"); ok {
-		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(soundID, protocol.SoundCategoryBlock,
+	if t := r1807RedstoneSoundTable(); t.bellUseOK {
+		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(t.bellUseID, protocol.SoundCategoryBlock,
 			x, float64(pos[1])+0.5, z, 1, 1, 0), dim, x, z, nil)
 	}
 	s.broadcastToNearby(dim, protocol.EncodeBlockAction(pos[0], pos[1], pos[2], 1, 0, int32(state)), x, z, s.playerSnapshot())

@@ -6,6 +6,7 @@ package vanilla
 
 import (
 	"encoding/json"
+	"sync"
 
 	"gmcs/internal/registry"
 )
@@ -77,7 +78,20 @@ var (
 		Properties: map[string]string{"can_summon": "true", "waterlogged": "false"},
 	}
 	sculkDirections = [6][3]int{{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}}
+
+	r1802SculkIDsOnce    sync.Once
+	r1802SculkBlockID    uint16
+	r1802SculkCatalystID uint16
+	r1802SculkShriekerID uint16
 )
+
+func r1802InitSculkIDs() {
+	r1802SculkIDsOnce.Do(func() {
+		r1802SculkBlockID = internBlock(sculkBlock)
+		r1802SculkCatalystID = internBlock(sculkCatalystBlock)
+		r1802SculkShriekerID = internBlock(sculkShriekerBlock)
+	})
+}
 
 func sculkReplaceable(block SurfaceBlock) bool {
 	if block.IsAir() {
@@ -121,18 +135,18 @@ func (r *Router) sculkCanSpreadFromAt(chunk *GeneratedChunk, world *featureWorld
 	if !treeViewInRange(chunk, world, x, y, z) {
 		return false
 	}
-	block := treeViewBlockAt(chunk, world, x, y, z)
-	switch block.Name {
-	case "minecraft:sculk", "minecraft:sculk_vein", "minecraft:sculk_catalyst",
-		"minecraft:sculk_sensor", "minecraft:calibrated_sculk_sensor", "minecraft:sculk_shrieker":
+	entries := blockInternSnap.Load().entries
+	entry := r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, x, y, z))
+	if entry.r1802Flags&r1802FlagSculkBehaviour != 0 {
 		return true
 	}
-	waterSource := block.Name == "minecraft:water" && surfaceBlockFluidSource(block)
-	if !block.IsAir() && !waterSource {
+	waterSource := entry.isWater && entry.r1802FluidLevel == 0
+	if !entry.isAir && !waterSource {
 		return false
 	}
 	for _, direction := range sculkDirections {
-		if surfaceBlockFullCollision(treeViewBlockAt(chunk, world, x+direction[0], y+direction[1], z+direction[2])) {
+		n := r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, x+direction[0], y+direction[1], z+direction[2]))
+		if n.r1802Flags&r1802FlagFullCollision != 0 {
 			return true
 		}
 	}
@@ -148,6 +162,14 @@ func sculkSetBlock(chunk *GeneratedChunk, world *featureWorld, px, py, pz int, s
 		world.SetBlock(px, py, pz, state)
 	} else {
 		chunk.SetBlock(px, py, pz, state)
+	}
+}
+
+func r1802SculkSetBlockID(chunk *GeneratedChunk, world *featureWorld, px, py, pz int, id uint16) {
+	if world != nil {
+		world.SetBlockID(px, py, pz, id)
+	} else {
+		chunk.SetBlockID(px, py, pz, id)
 	}
 }
 
@@ -170,6 +192,8 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 	if !r.sculkCanSpreadFromAt(chunk, world, x, y, z) {
 		return
 	}
+	r1802InitSculkIDs()
+	entries := blockInternSnap.Load().entries
 	type sculkCursor struct{ x, y, z int }
 	var cursorBuf [16]sculkCursor
 	cursors := cursorBuf[:0]
@@ -179,8 +203,11 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 	for charge := 0; charge < config.chargeCount; charge++ {
 		cursor := sculkCursor{x: x, y: y, z: z}
 		for step := 0; step < config.amountPerCharge; step++ {
-			if treeViewInRange(chunk, world, cursor.x, cursor.y, cursor.z) && sculkReplaceable(treeViewBlockAt(chunk, world, cursor.x, cursor.y, cursor.z)) {
-				sculkSetBlock(chunk, world, cursor.x, cursor.y, cursor.z, sculkBlock)
+			if treeViewInRange(chunk, world, cursor.x, cursor.y, cursor.z) {
+				entry := r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, cursor.x, cursor.y, cursor.z))
+				if entry.r1802Flags&r1802FlagSculkReplaceable != 0 {
+					r1802SculkSetBlockID(chunk, world, cursor.x, cursor.y, cursor.z, r1802SculkBlockID)
+				}
 			}
 			switch random.nextIntBounded(6) {
 			case 0:
@@ -206,14 +233,17 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 			px := base.x + random.nextIntBounded(9) - 4
 			py := base.y + random.nextIntBounded(9) - 4
 			pz := base.z + random.nextIntBounded(9) - 4
-			if treeViewInRange(chunk, world, px, py, pz) && sculkReplaceable(treeViewBlockAt(chunk, world, px, py, pz)) {
-				sculkSetBlock(chunk, world, px, py, pz, sculkBlock)
+			if treeViewInRange(chunk, world, px, py, pz) {
+				entry := r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, px, py, pz))
+				if entry.r1802Flags&r1802FlagSculkReplaceable != 0 {
+					r1802SculkSetBlockID(chunk, world, px, py, pz, r1802SculkBlockID)
+				}
 			}
 		}
 	}
 	if random.nextFloat() <= float32(config.catalystChance) &&
-		surfaceBlockFullCollision(treeViewBlockAt(chunk, world, x, y+1, z)) {
-		sculkSetBlock(chunk, world, x, y, z, sculkCatalystBlock)
+		r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, x, y+1, z)).r1802Flags&r1802FlagFullCollision != 0 {
+		r1802SculkSetBlockID(chunk, world, x, y, z, r1802SculkCatalystID)
 	}
 	extraRareGrowths := config.extraRareGrowths.sample(random)
 	for growth := 0; growth < extraRareGrowths; growth++ {
@@ -222,9 +252,10 @@ func (r *Router) placeSculkPatchWithConfig(chunk *GeneratedChunk, world *feature
 		if !treeViewInRange(chunk, world, px, y, pz) {
 			continue
 		}
-		if !treeViewBlockAt(chunk, world, px, y, pz).IsAir() || !surfaceBlockFullCollision(treeViewBlockAt(chunk, world, px, y-1, pz)) {
+		if !r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, px, y, pz)).isAir ||
+			r1802BlockEntrySafe(&entries, treeViewBlockIDAt(chunk, world, px, y-1, pz)).r1802Flags&r1802FlagFullCollision == 0 {
 			continue
 		}
-		sculkSetBlock(chunk, world, px, y, pz, sculkShriekerBlock)
+		r1802SculkSetBlockID(chunk, world, px, y, pz, r1802SculkShriekerID)
 	}
 }

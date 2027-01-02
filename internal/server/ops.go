@@ -5,11 +5,12 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,7 +74,7 @@ func (s *Server) loadOps() error {
 		if len(ops) >= maxOpsEntries {
 			break
 		}
-		entry = strings.TrimSpace(entry)
+		entry = r1809TrimSpaceASCII(entry)
 		if entry == "" {
 			continue
 		}
@@ -81,7 +82,7 @@ func (s *Server) loadOps() error {
 		if !isValidOpName(entryName) {
 			continue
 		}
-		key := strings.ToLower(entryName)
+		key := r1809LowerASCII(entryName)
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -108,10 +109,10 @@ func (s *Server) saveOps() error {
 	s.opsMu.Lock()
 	ops := append([]string(nil), s.config.Ops...)
 	s.opsMu.Unlock()
-	sort.Slice(ops, func(i, j int) bool {
-		left, _ := splitOpEntry(ops[i])
-		right, _ := splitOpEntry(ops[j])
-		return strings.ToLower(left) < strings.ToLower(right)
+	slices.SortFunc(ops, func(a, b string) int {
+		left, _ := splitOpEntry(a)
+		right, _ := splitOpEntry(b)
+		return cmp.Compare(r1809LowerASCII(left), r1809LowerASCII(right))
 	})
 	// 空名单也要写文件：ops.json 是权威覆盖，避免 /deop 后重启又从
 	// 未修改的 gmcs.json ops 恢复权限。

@@ -244,10 +244,11 @@ func breezeCanLongJump(w *world.World, m *mob) bool {
 		!isFiniteFloat64(m.X) || !isFiniteFloat64(m.Y) || !isFiniteFloat64(m.Z) {
 		return false
 	}
-	if _, ok := world.SectionIndex(int(math.Floor(m.Y))); !ok {
+	by := int(math.Floor(m.Y))
+	if _, ok := world.SectionIndex(by); !ok {
 		return false
 	}
-	bx, by, bz := int(math.Floor(m.X)), int(math.Floor(m.Y)), int(math.Floor(m.Z))
+	bx, bz := int(math.Floor(m.X)), int(math.Floor(m.Z))
 	if honeyID, ok := breezeHoneyBlockState(); ok && w.BlockAtNoLoad(bx, by-1, bz) == honeyID {
 		return false
 	}

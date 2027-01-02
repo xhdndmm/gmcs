@@ -135,8 +135,9 @@ func (s *Server) tickDragonDeathLocked(d *dragonEntity, players []*session) drag
 				s.dragonGateways = append(s.dragonGateways, len(s.dragonGateways))
 			}
 			s.dragonFightMu.Unlock()
+			r1806DestroyID := [1]int32{d.ID}
 			actions.packets = append(actions.packets,
-				protocol.EncodeEntityDestroy([]int32{d.ID}),
+				protocol.EncodeEntityDestroy(r1806DestroyID[:]),
 				protocol.EncodeGameEvent(gameEventWinGame, 0),
 			)
 			// 首次击杀才需要构建出口传送门、龙蛋与折跃门。

@@ -6,8 +6,10 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
 
@@ -81,14 +83,37 @@ func axolotlPlayDeadTick(ctx *aiContext) {
 	}
 }
 
-func axolotlHuntsKind(kind mobKind) bool {
-	switch kind {
-	case mobDrowned, mobGuardian, mobElderGuardian,
-		mobCod, mobGlowSquid, mobPufferfish, mobSalmon, mobSquid, mobTadpole, mobTropicalFish:
-		return true
-	default:
+const r1805BlockStateBitsetWords = (registry.BlockWaterloggedStateCount + 63) / 64
+
+type r1805BlockStateBitset [r1805BlockStateBitsetWords]uint64
+
+func (b *r1805BlockStateBitset) set(state uint16) {
+	if int(state) < registry.BlockWaterloggedStateCount {
+		b[state>>6] |= 1 << (state & 63)
+	}
+}
+
+func (b *r1805BlockStateBitset) has(state uint16) bool {
+	if int(state) >= registry.BlockWaterloggedStateCount {
 		return false
 	}
+	return b[state>>6]&(1<<(state&63)) != 0
+}
+
+var r1805AxolotlHuntKinds = sync.OnceValue(func() *[4]uint64 {
+	bits := new([4]uint64)
+	for _, k := range []mobKind{
+		mobDrowned, mobGuardian, mobElderGuardian,
+		mobCod, mobGlowSquid, mobPufferfish, mobSalmon, mobSquid, mobTadpole, mobTropicalFish,
+	} {
+		bits[k>>6] |= 1 << (k & 63)
+	}
+	return bits
+})
+
+func axolotlHuntsKind(kind mobKind) bool {
+	bits := r1805AxolotlHuntKinds()
+	return bits[kind>>6]&(1<<(kind&63)) != 0
 }
 
 // senseAxolotl 复用通用玩家感知，并扫描同维度 8 格内最近的水生猎物。
@@ -99,18 +124,27 @@ func senseAxolotl(ctx *aiContext) {
 	}
 	ctx.s.senseMob(ctx)
 	m := ctx.m
+	mx, my, mz, mDim := m.X, m.Y, m.Z, m.Dim
+	if !finiteFloat(mx) || !finiteFloat(my) || !finiteFloat(mz) {
+		ctx.mobPrey = nil
+		m.AxolotlTargetID = 0
+		return
+	}
+	huntKinds := r1805AxolotlHuntKinds()
 	var best *mob
 	bestDistSq := axolotlHuntRange * axolotlHuntRange
 	var bestID int32
 	for _, other := range ctx.s.mobs {
-		if other == nil || other == m || other.Dead || other.Dim != m.Dim || !axolotlHuntsKind(other.Kind) {
+		if other == nil || other == m || other.Dead || other.Dim != mDim {
 			continue
 		}
-		if !finiteFloat(m.X) || !finiteFloat(m.Y) || !finiteFloat(m.Z) ||
-			!finiteFloat(other.X) || !finiteFloat(other.Y) || !finiteFloat(other.Z) {
+		if huntKinds[other.Kind>>6]&(1<<(other.Kind&63)) == 0 {
 			continue
 		}
-		dx, dy, dz := other.X-m.X, other.Y-m.Y, other.Z-m.Z
+		if !finiteFloat(other.X) || !finiteFloat(other.Y) || !finiteFloat(other.Z) {
+			continue
+		}
+		dx, dy, dz := other.X-mx, other.Y-my, other.Z-mz
 		distSq := dx*dx + dy*dy + dz*dz
 		if !finiteFloat(distSq) || distSq > bestDistSq || (distSq == bestDistSq && best != nil && other.ID >= bestID) {
 			continue

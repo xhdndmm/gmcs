@@ -5,7 +5,6 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"math"
 
@@ -45,7 +44,7 @@ func advancementTriggerRideEntityInLava(server *Server, player *session, startX,
 }
 
 func advancementDistanceTriggerConditionsMatch(raw json.RawMessage, startX, startY, startZ, endX, endY, endZ float64) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
@@ -116,7 +115,7 @@ func advancementTriggerAllayDropItemOnBlock(server *Server, player *session, dim
 }
 
 func advancementAllayDropConditionsMatch(raw json.RawMessage, blockName string, dropped item.Stack) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if isEmptyAdvancementJSON(trimmed) {
 		return true
 	}
@@ -143,7 +142,7 @@ func advancementAllayDropConditionsMatch(raw json.RawMessage, blockName string, 
 }
 
 func advancementAllayLocationListMatch(raw json.RawMessage, blockName string, dropped item.Stack) bool {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := r1809TrimJSONSpace(raw)
 	if len(trimmed) == 0 || (len(trimmed) == 4 && string(trimmed) == "null") {
 		return true
 	}

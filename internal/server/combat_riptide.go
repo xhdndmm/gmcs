@@ -142,12 +142,12 @@ func (s *Server) applyRiptideCollision(player *session, level int32, dirX, dirY,
 	}
 	// hit 报告实体中心 (cx, cy, cz) 与 halfWidth 半径是否与胶囊相交。
 	hit := func(cx, cy, cz, halfWidth float64) bool {
-		limit := reach + riptideHitRadius + halfWidth
+		radius := riptideHitRadius + halfWidth
+		limit := reach + radius
 		if math.Abs(cx-px) > limit || math.Abs(cy-originY) > limit || math.Abs(cz-pz) > limit {
 			return false
 		}
-		return segmentDistance(px, originY, pz, dirX, dirY, dirZ, reach, cx, cy, cz) <=
-			riptideHitRadius+halfWidth
+		return r1304SegmentDistanceSq(px, originY, pz, dirX, dirY, dirZ, reach, cx, cy, cz) <= radius*radius
 	}
 
 	var hitsBuf [8]riptideHit

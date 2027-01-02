@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -25,6 +26,22 @@ const (
 	// worldEventEyeOfEnderShatter 对应原版 LevelEvent.PARTICLES_EYE_OF_ENDER_DEATH (2003)。
 	worldEventEyeOfEnderShatter = 2003
 )
+
+type r1808EnderEyeIDs struct {
+	launchSound    cachedStaticID
+	deathSound     cachedStaticID
+	enderEyeItemID int32
+}
+
+var r1808EnderEyeTable = sync.OnceValue(func() r1808EnderEyeIDs {
+	launchID, launchOK := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ender_eye.launch")
+	deathID, deathOK := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ender_eye.death")
+	return r1808EnderEyeIDs{
+		launchSound:    cachedStaticID{id: launchID, ok: launchOK},
+		deathSound:     cachedStaticID{id: deathID, ok: deathOK},
+		enderEyeItemID: r1808LookupItemID("minecraft:ender_eye"),
+	}
+})
 
 // eyeOfEnderEntity 是原版 EyeOfEnder（minecraft:eye_of_ender）飞行实体。
 // 投掷后朝目标要塞水平飞行并缓慢抬升，80 tick 后按 80% 概率掉落末影之眼或
@@ -100,8 +117,8 @@ func (s *Server) spawnEyeOfEnder(dim world.Dimension, x, y, z, targetX, targetY,
 
 	addPkt := protocol.EncodeAddEntity(eye.ID, eye.UUID, s.eyeOfEnderTypeID, x, y, z, 0, 0, 0, 0, 0)
 	s.writeToNearbyPlayers(addPkt, dim, x, z, nil)
-	if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ender_eye.launch"); ok {
-		s.playSoundAt(dim, x, y, z, soundID)
+	if launch := r1808EnderEyeTable().launchSound; launch.ok {
+		s.playSoundAt(dim, x, y, z, launch.id)
 	}
 	return eye
 }
@@ -112,7 +129,8 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 		return
 	}
 	s.entityMu.Lock()
-	if len(s.eyeOfEnders) == 0 {
+	n := len(s.eyeOfEnders)
+	if n == 0 {
 		s.entityMu.Unlock()
 		return
 	}
@@ -121,11 +139,13 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 		x, z   float64
 		packet []byte
 	}
-	var moves []moveBroadcast
-	if len(players) > 0 {
-		moves = make([]moveBroadcast, 0, len(s.eyeOfEnders))
+	var movesBuf [8]moveBroadcast
+	moves := movesBuf[:0]
+	if len(players) > 0 && n > len(movesBuf) {
+		moves = make([]moveBroadcast, 0, n)
 	}
-	var finished []eyeOfEnderFinish
+	var finishedBuf [4]eyeOfEnderFinish
+	finished := finishedBuf[:0]
 	for id, eye := range s.eyeOfEnders {
 		if eye == nil || !finitePosition(eye.X, eye.Y, eye.Z) ||
 			!finitePosition(eye.TargetX, eye.TargetY, eye.TargetZ) {
@@ -194,8 +214,14 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 			}
 		}
 	}
+	if len(finished) == 0 {
+		return
+	}
+	ids := r1808EnderEyeTable()
+	var rmIDs [1]int32
 	for _, fin := range finished {
-		rmPkt := protocol.EncodeRemoveEntities([]int32{fin.id})
+		rmIDs[0] = fin.id
+		rmPkt := protocol.EncodeRemoveEntities(rmIDs[:])
 		for _, p := range players {
 			if p == nil {
 				continue
@@ -205,12 +231,12 @@ func (s *Server) tickEyeOfEnders(players []*session) {
 			}
 		}
 		if fin.survive {
-			if stack, err := item.FromName("minecraft:ender_eye", 1); err == nil {
-				s.spawnItem(fin.dim, stack, fin.x, fin.y, fin.z, 0, 0.05, 0, 10)
+			if ids.enderEyeItemID > 0 {
+				s.spawnItem(fin.dim, item.Stack{ItemID: ids.enderEyeItemID, Count: 1}, fin.x, fin.y, fin.z, 0, 0.05, 0, 10)
 			}
 		} else {
-			if soundID, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.ender_eye.death"); ok {
-				s.playSoundAt(fin.dim, fin.x, fin.y, fin.z, soundID)
+			if ids.deathSound.ok {
+				s.playSoundAt(fin.dim, fin.x, fin.y, fin.z, ids.deathSound.id)
 			}
 			evPkt := protocol.EncodeWorldEvent(worldEventEyeOfEnderShatter,
 				int(math.Floor(fin.x)), int(math.Floor(fin.y)), int(math.Floor(fin.z)), 0, false)

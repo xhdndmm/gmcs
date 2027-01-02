@@ -16,10 +16,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 const snapshotManifestName = "snapshot_manifest.json"
+
+var r1809SnapshotCopyBufPool = sync.Pool{
+	New: func() any {
+		return new([64 * 1024]byte)
+	},
+}
 
 // WorldSnapshotInfo 描述一次增量世界快照的元数据。
 type WorldSnapshotInfo struct {
@@ -92,7 +99,8 @@ func (s *Server) CreateWorldSnapshot() (WorldSnapshotInfo, error) {
 		CreatedAt: now,
 	}
 	absRoot, _ := filepath.Abs(root)
-	var copyBuf [64 * 1024]byte
+	copyBuf := r1809SnapshotCopyBufPool.Get().(*[64 * 1024]byte)
+	defer r1809SnapshotCopyBufPool.Put(copyBuf)
 	lastDir := tmpDir
 	err := filepath.WalkDir(s.config.WorldDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -228,7 +236,8 @@ func (s *Server) RestoreWorldSnapshot(id string) error {
 	if mfi, err := os.Lstat(filepath.Join(snapDir, snapshotManifestName)); err != nil || !mfi.Mode().IsRegular() {
 		return fmt.Errorf("快照 %q 清单缺失或不是常规文件", id)
 	}
-	var copyBuf [64 * 1024]byte
+	copyBuf := r1809SnapshotCopyBufPool.Get().(*[64 * 1024]byte)
+	defer r1809SnapshotCopyBufPool.Put(copyBuf)
 	lastDir := ""
 	return filepath.WalkDir(snapDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -304,7 +313,8 @@ func (s *Server) pruneOldSnapshots(root string, keep int) {
 }
 
 func copyFilePreserveModTime(src, dst string, modTime time.Time) error {
-	var buf [64 * 1024]byte
+	buf := r1809SnapshotCopyBufPool.Get().(*[64 * 1024]byte)
+	defer r1809SnapshotCopyBufPool.Put(buf)
 	return copyFilePreserveModTimeBuf(src, dst, modTime, buf[:])
 }
 

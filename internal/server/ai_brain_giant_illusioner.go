@@ -194,9 +194,8 @@ func illusionerFightTick(ctx *aiContext) {
 			return
 		}
 		targetID := int32(nearest.entityID)
-		if (st == nil || st.BlindnessCooldown <= 0) &&
-			ctx.s.difficultyID() == uint8(config.DifficultyHard) &&
-			(st == nil || targetID != st.LastBlindTargetID) {
+		if (st == nil || (st.BlindnessCooldown <= 0 && targetID != st.LastBlindTargetID)) &&
+			ctx.s.difficultyID() == uint8(config.DifficultyHard) {
 			st = m.illusionerState()
 			st.LastBlindTargetID = targetID
 			illusionerStartSpell(ctx, illusionerSpellBlindnessID, &st.BlindnessCooldown, illusionerBlindnessIntervalTicks)

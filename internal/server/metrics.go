@@ -251,10 +251,8 @@ func ringPercentiles(samples *[tickDurationSamples]atomic.Int64, total uint64) (
 	}
 	var buf [tickDurationSamples]int64
 	values := buf[:0]
-	const mask = tickDurationSamples - 1
 	for i := 0; i < count; i++ {
-		index := int((total - 1 - uint64(i)) & mask)
-		if value := samples[index].Load(); value > 0 {
+		if value := samples[i].Load(); value > 0 {
 			values = append(values, value)
 		}
 	}

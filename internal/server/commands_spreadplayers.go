@@ -5,8 +5,6 @@
 package server
 
 import (
-	"fmt"
-
 	"errors"
 	"math"
 	"strconv"
@@ -26,10 +24,84 @@ const (
 )
 
 var (
-	spreadplayersMaxRangeMsg  = "maxRange 不能超过 10000。"
-	spreadplayersMaxGroupsMsg = "分散目标组数超过上限 " + strconv.Itoa(spreadplayersMaxGroups) + "。"
-	errR1202NoLocalCoord      = errors.New("不支持 ^ 局部坐标")
+	spreadplayersMaxRangeMsg      = "maxRange 不能超过 10000。"
+	spreadplayersMaxGroupsMsg     = "分散目标组数超过上限 " + strconv.Itoa(spreadplayersMaxGroups) + "。"
+	errR1202NoLocalCoord          = errors.New("不支持 ^ 局部坐标")
+	r1810ErrSpreadCoordOutOfBound = errors.New("坐标超出世界边界 ±30000000")
 )
+
+type r1810SpreadSurfaceCache struct {
+	below map[uint16]bool
+	feet  map[uint16]bool
+}
+
+func (c *r1810SpreadSurfaceCache) isSafe(s *Server, w *world.World, x, y, z float64) bool {
+	bx := int(math.Floor(x))
+	by := int(math.Floor(y)) - 1
+	bz := int(math.Floor(z))
+	belowState := w.BlockAt(bx, by, bz)
+	var belowOK bool
+	if c != nil && c.below != nil {
+		if ok, cached := c.below[belowState]; cached {
+			belowOK = ok
+		} else {
+			belowOK = r1810IsSpreadBelowSafe(s, belowState)
+			c.below[belowState] = belowOK
+		}
+	} else {
+		belowOK = r1810IsSpreadBelowSafe(s, belowState)
+		if c != nil {
+			c.below = make(map[uint16]bool, 16)
+			c.below[belowState] = belowOK
+		}
+	}
+	if !belowOK {
+		return false
+	}
+	feetState := w.BlockAt(bx, by+1, bz)
+	if feetState == world.AirBlock {
+		return true
+	}
+	if c != nil && c.feet != nil {
+		if ok, cached := c.feet[feetState]; cached {
+			return ok
+		}
+		ok := r1810IsSpreadFeetSafe(s, feetState)
+		c.feet[feetState] = ok
+		return ok
+	}
+	ok := r1810IsSpreadFeetSafe(s, feetState)
+	if c != nil {
+		c.feet = make(map[uint16]bool, 16)
+		c.feet[feetState] = ok
+	}
+	return ok
+}
+
+func r1810IsSpreadBelowSafe(s *Server, state uint16) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	belowName, _ := s.blockNameOf(state)
+	switch belowName {
+	case "", "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+		"minecraft:water", "minecraft:lava", "minecraft:fire", "minecraft:soul_fire",
+		"minecraft:magma_block", "minecraft:cactus", "minecraft:sweet_berry_bush",
+		"minecraft:powder_snow":
+		return false
+	}
+	return true
+}
+
+func r1810IsSpreadFeetSafe(s *Server, state uint16) bool {
+	feetName, _ := s.blockNameOf(state)
+	switch feetName {
+	case "minecraft:water", "minecraft:lava", "minecraft:fire", "minecraft:soul_fire",
+		"minecraft:powder_snow", "minecraft:cactus", "minecraft:sweet_berry_bush":
+		return false
+	}
+	return true
+}
 
 // spreadEntityGroup 是 /spreadplayers 共享同一落点的一组实体（玩家或非玩家）。
 type spreadEntityGroup struct {
@@ -46,7 +118,7 @@ type spreadPlayerPlacement struct {
 // 时同队实体共享一个落点，未加入队伍的实体各自独立；每个落点运行完整 spawn_safety 校验。
 func (s *Server) handleSpreadPlayersCommand(player *session, source commandSource, argument string) {
 	var fieldBuf [8]string
-	fields := r1202FieldsASCII(argument, fieldBuf[:0])
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) != 6 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/spreadplayers <x> <z> <spreadDistance> <maxRange> <respectTeams> <targets>"))
 		return
@@ -107,8 +179,9 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 	}
 	probedChunks := make(map[world.ChunkPos]struct{}, len(groups))
 	placed := make([]spreadPlayerPlacement, 0, len(groups))
+	var cache r1810SpreadSurfaceCache
 	for range groups {
-		placement, ok := s.findSpreadPlacement(source.dim, centerX, centerZ, maxRange, spreadDistance, placed, probedChunks)
+		placement, ok := s.r1810FindSpreadPlacementCached(source.dim, centerX, centerZ, maxRange, spreadDistance, placed, probedChunks, &cache)
 		if !ok {
 			player.tryWrite(protocol.EncodeSystemChat("无法为所有目标找到合适的分散位置。"))
 			return
@@ -134,7 +207,7 @@ func (s *Server) handleSpreadPlayersCommand(player *session, source commandSourc
 
 // parseSpreadCoordinate 解析单个水平坐标：绝对坐标或 ~ 相对坐标。
 func parseSpreadCoordinate(base float64, text string) (float64, error) {
-	text = r1202TrimSpaceASCII(text)
+	text = r1810TrimSpaceASCII(text)
 	if text == "" {
 		return 0, errR1202EmptyCoord
 	}
@@ -159,7 +232,7 @@ func parseSpreadCoordinate(base float64, text string) (float64, error) {
 		return 0, errR1202NonFiniteCoord
 	}
 	if math.Abs(value) > spreadplayersMaxCoord {
-		return 0, fmt.Errorf("坐标超出世界边界 ±%.0f", spreadplayersMaxCoord)
+		return 0, r1810ErrSpreadCoordOutOfBound
 	}
 	return value, nil
 }
@@ -201,30 +274,19 @@ func (s *Server) spreadEntitiesGroups(targets []commandEntity, respectTeams bool
 
 // isSpreadSurfaceSafe 校验落点脚下方块是否安全（原版 SpreadPlayersCommand 排除液体与火焰/危险方块）。
 func (s *Server) isSpreadSurfaceSafe(w *world.World, x, y, z float64) bool {
-	bx := int(math.Floor(x))
-	by := int(math.Floor(y)) - 1
-	bz := int(math.Floor(z))
-	belowName, _ := s.blockNameOf(w.BlockAt(bx, by, bz))
-	switch belowName {
-	case "", "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
-		"minecraft:water", "minecraft:lava", "minecraft:fire", "minecraft:soul_fire",
-		"minecraft:magma_block", "minecraft:cactus", "minecraft:sweet_berry_bush",
-		"minecraft:powder_snow":
-		return false
-	}
-	feetName, _ := s.blockNameOf(w.BlockAt(bx, by+1, bz))
-	switch feetName {
-	case "minecraft:water", "minecraft:lava", "minecraft:fire", "minecraft:soul_fire",
-		"minecraft:powder_snow", "minecraft:cactus", "minecraft:sweet_berry_bush":
-		return false
-	}
-	return true
+	var cache *r1810SpreadSurfaceCache
+	return cache.isSafe(s, w, x, y, z)
 }
 
 // findSpreadPlacement 在中心周围 [-maxRange, maxRange] 内寻找一个与已选
 // 落点水平距离均不小于 spreadDistance 且通过完整 spawn_safety（无卡方块、
 // 非液体/火焰地面）的落点。找不到时返回 false。
 func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxRange, spreadDistance float64, placed []spreadPlayerPlacement, probedChunks map[world.ChunkPos]struct{}) (spreadPlayerPlacement, bool) {
+	var cache r1810SpreadSurfaceCache
+	return s.r1810FindSpreadPlacementCached(dim, centerX, centerZ, maxRange, spreadDistance, placed, probedChunks, &cache)
+}
+
+func (s *Server) r1810FindSpreadPlacementCached(dim world.Dimension, centerX, centerZ, maxRange, spreadDistance float64, placed []spreadPlayerPlacement, probedChunks map[world.ChunkPos]struct{}, cache *r1810SpreadSurfaceCache) (spreadPlayerPlacement, bool) {
 	if !isFiniteFloat64(centerX) || !isFiniteFloat64(centerZ) || !isFiniteFloat64(maxRange) || !isFiniteFloat64(spreadDistance) || maxRange < 0 || spreadDistance < 0 {
 		return spreadPlayerPlacement{}, false
 	}
@@ -266,7 +328,7 @@ func (s *Server) findSpreadPlacement(dim world.Dimension, centerX, centerZ, maxR
 		if !positionClear(gameWorld, nx, ny, nz) {
 			continue
 		}
-		if !s.isSpreadSurfaceSafe(gameWorld, nx, ny, nz) {
+		if !cache.isSafe(s, gameWorld, nx, ny, nz) {
 			continue
 		}
 		if adjusted {

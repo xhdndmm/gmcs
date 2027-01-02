@@ -12,6 +12,170 @@ import (
 	"gmcs/internal/protocol"
 )
 
+const r1810HexDigits = "0123456789abcdef"
+
+func r1810IsASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+}
+
+func r1810TrimSpaceASCII(s string) string {
+	start := 0
+	for start < len(s) {
+		c := s[start]
+		if c >= 0x80 {
+			return strings.TrimSpace(s[start:])
+		}
+		if !r1810IsASCIISpace(c) {
+			break
+		}
+		start++
+	}
+	end := len(s)
+	for end > start {
+		c := s[end-1]
+		if c >= 0x80 {
+			return strings.TrimSpace(s[start:end])
+		}
+		if !r1810IsASCIISpace(c) {
+			break
+		}
+		end--
+	}
+	return s[start:end]
+}
+
+func r1810FieldsASCII(s string, dst []string) []string {
+	out := dst[:0]
+	n := len(s)
+	i := 0
+	for i < n {
+		for i < n {
+			c := s[i]
+			if c >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			if !r1810IsASCIISpace(c) {
+				break
+			}
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		for i < n {
+			c := s[i]
+			if c >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			if r1810IsASCIISpace(c) {
+				break
+			}
+			i++
+		}
+		out = append(out, s[start:i])
+	}
+	return out
+}
+
+func r1810ToLowerASCII(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	if len(s) <= 64 {
+		var buf [64]byte
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		return string(buf[:len(s)])
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func r1810EqualFoldASCII(a, lowerB string) bool {
+	if len(a) != len(lowerB) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func r1810ContainsInvalidIDByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n', 0:
+			return true
+		}
+	}
+	return false
+}
+
+func r1810Hex16(u [16]byte) string {
+	var buf [32]byte
+	for i, b := range u {
+		buf[i*2] = r1810HexDigits[b>>4]
+		buf[i*2+1] = r1810HexDigits[b&0x0f]
+	}
+	return string(buf[:])
+}
+
+func r1810FormatUUID(u [16]byte) string {
+	var buf [36]byte
+	j := 0
+	for i, b := range u {
+		if i == 4 || i == 6 || i == 8 || i == 10 {
+			buf[j] = '-'
+			j++
+		}
+		buf[j] = r1810HexDigits[b>>4]
+		buf[j+1] = r1810HexDigits[b&0x0f]
+		j += 2
+	}
+	return string(buf[:])
+}
+
+func r1810JoinArgs(fields []string) string {
+	switch len(fields) {
+	case 0:
+		return ""
+	case 1:
+		return fields[0]
+	default:
+		return strings.Join(fields, " ")
+	}
+}
+
 // commandResult 是命令执行后的统一结果：result 对应原版命令返回值
 // （/execute store result 写入的整数），success 表示命令是否成功
 // （/execute store success 写入 1 或 0）。
@@ -57,7 +221,7 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 	if len(fields) == 0 {
 		return commandFailure()
 	}
-	name := r1102ToLowerASCII(strings.TrimPrefix(fields[0], "/"))
+	name := r1810ToLowerASCII(strings.TrimPrefix(fields[0], "/"))
 	command, ok := commandByName(name)
 	if !ok {
 		s.writeUnknownCommand(executor, player, name)
@@ -75,21 +239,21 @@ func (s *Server) executeCommandWithResult(executor, player *session, source comm
 	case "fill":
 		return s.handleFillCommand(player, source, rawCommandArgument(commandLine))
 	case "clear":
-		return s.handleClearCommand(player, source, strings.Join(fields[1:], " "))
+		return s.handleClearCommand(player, source, r1810JoinArgs(fields[1:]))
 	case "function":
 		return s.handleFunctionCommand(executor, player, source, rawCommandArgument(commandLine), 0)
 	case "execute":
 		return s.handleExecuteCommand(executor, player, source, rawCommandArgument(commandLine))
 	case "place":
-		return s.handlePlaceCommand(player, source, strings.Join(fields[1:], " "))
+		return s.handlePlaceCommand(player, source, r1810JoinArgs(fields[1:]))
 	case "stopwatch":
-		return s.handleStopwatchCommand(player, strings.Join(fields[1:], " "))
+		return s.handleStopwatchCommand(player, r1810JoinArgs(fields[1:]))
 	case "waypoint":
-		return s.handleWaypointCommand(player, source, strings.Join(fields[1:], " "))
+		return s.handleWaypointCommand(player, source, r1810JoinArgs(fields[1:]))
 	case "datapack":
 		return s.handleDatapackCommand(player, rawCommandArgument(commandLine))
 	case "random":
-		return s.handleRandomCommand(player, strings.Join(fields[1:], " "))
+		return s.handleRandomCommand(player, r1810JoinArgs(fields[1:]))
 	}
 	s.auditLog("command", "player", executor.name, "command", commandLine)
 	s.handleCommandWithSource(executor, player, source, commandLine)
@@ -115,8 +279,11 @@ func (s *Server) executeSeedCommandResult(player *session, fields []string) comm
 		player.tryWrite(protocol.EncodeSystemChat("用法：/seed"))
 		return commandFailure()
 	}
-	s.auditLog("command", "player", player.name, "command", strings.Join(fields, " "))
-	player.tryWrite(protocol.EncodeSystemChat("世界种子：" + strconv.FormatInt(s.config.WorldSeed, 10)))
+	s.auditLog("command", "player", player.name, "command", r1810JoinArgs(fields))
+	var buf [48]byte
+	b := append(buf[:0], "世界种子："...)
+	b = strconv.AppendInt(b, s.config.WorldSeed, 10)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 	// 原版 /seed 的结果就是世界种子；scoreboard 只能存 32 位整数，赋值时
 	// 由 setExecuteStoreScore 截断，与 GameCommand 的 int 返回值一致。
 	return commandSuccess(int(int32(s.config.WorldSeed)))
@@ -136,11 +303,11 @@ func (s *Server) executeDataCommandResult(player *session, source commandSource,
 	if len(fields) >= 1 && s.handleDataMutation(player, source, fields) {
 		return commandSuccess(1)
 	}
-	if len(fields) < 2 || !r1102EqualFoldASCII(fields[0], "get") {
+	if len(fields) < 2 || !r1810EqualFoldASCII(fields[0], "get") {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/data get|merge|modify|remove entity|block ..."))
 		return commandFailure()
 	}
-	switch r1102ToLowerASCII(fields[1]) {
+	switch r1810ToLowerASCII(fields[1]) {
 	case "entity":
 		if len(fields) < 3 || len(fields) > 5 {
 			player.tryWrite(protocol.EncodeSystemChat("用法：/data get entity <目标> [路径] [scale]"))
@@ -148,7 +315,7 @@ func (s *Server) executeDataCommandResult(player *session, source commandSource,
 		}
 		scale := 1
 		if len(fields) == 5 {
-			parsed, err := strconv.Atoi(strings.TrimSpace(fields[4]))
+			parsed, err := strconv.Atoi(r1810TrimSpaceASCII(fields[4]))
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat("scale 必须是整数：" + fields[4]))
 				return commandFailure()
@@ -203,7 +370,7 @@ func (s *Server) executeDataCommandResult(player *session, source commandSource,
 			path = fields[5]
 		}
 		if len(fields) == 7 {
-			parsed, err := strconv.Atoi(strings.TrimSpace(fields[6]))
+			parsed, err := strconv.Atoi(r1810TrimSpaceASCII(fields[6]))
 			if err != nil {
 				player.tryWrite(protocol.EncodeSystemChat("scale 必须是整数：" + fields[6]))
 				return commandFailure()
@@ -238,7 +405,7 @@ func (s *Server) executeDataCommandResult(player *session, source commandSource,
 // commandDataResultValue 按原版 DataCommands.getData 规则计算命令结果：
 // 数值标签返回 floor(value * scale)，非数值/整复合查询返回 1。
 func commandDataResultValue(value, path string, scale int) int {
-	if strings.TrimSpace(path) == "" {
+	if r1810TrimSpaceASCII(path) == "" {
 		return 1
 	}
 	number, ok := parseDataNumericValue(value)
@@ -267,7 +434,7 @@ func commandDataResultValue(value, path string, scale int) int {
 
 // parseDataNumericValue 解析命令数据文本中的数值 SNBT 标量（支持类型后缀）。
 func parseDataNumericValue(value string) (float64, bool) {
-	text := strings.TrimSpace(value)
+	text := r1810TrimSpaceASCII(value)
 	if text == "" {
 		return 0, false
 	}

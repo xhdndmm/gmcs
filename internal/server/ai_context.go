@@ -6,9 +6,42 @@ package server
 
 import (
 	"math"
+	"sync"
 
+	"gmcs/internal/protocol"
+	"gmcs/internal/registry"
 	"gmcs/internal/world"
 )
+
+var r1804TridentItemID = sync.OnceValues(func() (int32, bool) {
+	id, ok := registry.ItemIDs["minecraft:trident"]
+	return id, ok
+})
+
+var r1804TamableNotZombieNautilus = sync.OnceValue(func() [mobKindCount]bool {
+	var table [mobKindCount]bool
+	for kind := mobKind(0); kind < mobKindCount; kind++ {
+		if isTamableMob(kind) && kind != mobZombieNautilus {
+			table[kind] = true
+		}
+	}
+	return table
+})
+
+func r1804HoldsTrident(m *mob) bool {
+	if m == nil {
+		return false
+	}
+	stack := m.Equipment[protocol.EquipmentMainHand]
+	if stack.IsEmpty() {
+		return false
+	}
+	id, ok := r1804TridentItemID()
+	if !ok {
+		return false
+	}
+	return stack.ItemID == id
+}
 
 // aiQueues 是本 tick 的副作用队列视图。goal 不能直接广播/生成/写方块，
 // 只能通过这些指针 append；tickMobs 在解锁后统一 flush。

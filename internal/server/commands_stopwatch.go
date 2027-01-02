@@ -5,6 +5,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -20,6 +21,11 @@ const (
 	maxStopwatchIDLen = 128
 )
 
+var (
+	r1810StopwatchLimitMsg    = "秒表数量已达上限（" + strconv.Itoa(maxStopwatches) + "）"
+	r1810ErrStopwatchEmptyRng = errors.New("范围不能为空")
+)
+
 // stopwatchNowTime 返回当前秒表时钟；测试可通过 s.stopwatchNow 注入确定性时钟。
 func (s *Server) stopwatchNowTime() time.Time {
 	if s.stopwatchNow != nil {
@@ -30,21 +36,19 @@ func (s *Server) stopwatchNowTime() time.Time {
 
 // normalizeStopwatchID 规范化秒表资源定位符（缺省命名空间补 minecraft:）。
 func normalizeStopwatchID(raw string) (string, bool) {
-	id := strings.TrimSpace(raw)
-	if id == "" || strings.ContainsAny(id, " \t\r\n\x00") {
+	id := r1810TrimSpaceASCII(raw)
+	if id == "" || r1810ContainsInvalidIDByte(id) {
 		return "", false
 	}
-	if !strings.Contains(id, ":") {
+	colon := strings.IndexByte(id, ':')
+	if colon < 0 {
 		id = "minecraft:" + id
+		colon = len("minecraft")
 	}
-	if len(id) > maxStopwatchIDLen {
+	if len(id) > maxStopwatchIDLen || colon == 0 || colon == len(id)-1 {
 		return "", false
 	}
-	parts := strings.SplitN(id, ":", 2)
-	if parts[0] == "" || parts[1] == "" {
-		return "", false
-	}
-	return strings.ToLower(id), true
+	return r1810ToLowerASCII(id), true
 }
 
 // handleStopwatchCommand 处理 /stopwatch create|query|restart|remove。
@@ -52,12 +56,13 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 	if s == nil || player == nil {
 		return commandFailure()
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [8]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) < 2 {
 		player.tryWrite(protocol.EncodeSystemChat(stopwatchUsage))
 		return commandFailure()
 	}
-	action := strings.ToLower(fields[0])
+	action := r1810ToLowerASCII(fields[0])
 	id, ok := normalizeStopwatchID(fields[1])
 	if !ok {
 		player.tryWrite(protocol.EncodeSystemChat("无效的秒表 ID：" + fields[1]))
@@ -78,17 +83,17 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 		}
 		if _, exists := s.stopwatches[id]; exists {
 			s.stopwatchMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 已存在", id)))
+			player.tryWrite(protocol.EncodeSystemChat("秒表 " + id + " 已存在"))
 			return commandFailure()
 		}
 		if len(s.stopwatches) >= maxStopwatches {
 			s.stopwatchMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表数量已达上限（%d）", maxStopwatches)))
+			player.tryWrite(protocol.EncodeSystemChat(r1810StopwatchLimitMsg))
 			return commandFailure()
 		}
 		s.stopwatches[id] = now
 		s.stopwatchMu.Unlock()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已创建秒表 %s", id)))
+		player.tryWrite(protocol.EncodeSystemChat("已创建秒表 " + id))
 		return commandSuccess(1)
 
 	case "query":
@@ -110,7 +115,7 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 		started, exists := s.stopwatches[id]
 		s.stopwatchMu.Unlock()
 		if !exists {
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 不存在", id)))
+			player.tryWrite(protocol.EncodeSystemChat("秒表 " + id + " 不存在"))
 			return commandFailure()
 		}
 		elapsed := now.Sub(started).Seconds()
@@ -128,7 +133,15 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 		} else if floored < math.MinInt32 {
 			floored = math.MinInt32
 		}
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 已计时 %.3f 秒（缩放后 %.3f）", id, elapsed, scaled)))
+		var buf [224]byte
+		b := append(buf[:0], "秒表 "...)
+		b = append(b, id...)
+		b = append(b, " 已计时 "...)
+		b = strconv.AppendFloat(b, elapsed, 'f', 3, 64)
+		b = append(b, " 秒（缩放后 "...)
+		b = strconv.AppendFloat(b, scaled, 'f', 3, 64)
+		b = append(b, "）"...)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return commandSuccess(int(floored))
 
 	case "restart":
@@ -139,12 +152,12 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 		}
 		if _, exists := s.stopwatches[id]; !exists {
 			s.stopwatchMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 不存在", id)))
+			player.tryWrite(protocol.EncodeSystemChat("秒表 " + id + " 不存在"))
 			return commandFailure()
 		}
 		s.stopwatches[id] = now
 		s.stopwatchMu.Unlock()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已重置秒表 %s", id)))
+		player.tryWrite(protocol.EncodeSystemChat("已重置秒表 " + id))
 		return commandSuccess(1)
 
 	case "remove":
@@ -155,12 +168,12 @@ func (s *Server) handleStopwatchCommand(player *session, argument string) comman
 		}
 		if _, exists := s.stopwatches[id]; !exists {
 			s.stopwatchMu.Unlock()
-			player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("秒表 %s 不存在", id)))
+			player.tryWrite(protocol.EncodeSystemChat("秒表 " + id + " 不存在"))
 			return commandFailure()
 		}
 		delete(s.stopwatches, id)
 		s.stopwatchMu.Unlock()
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已移除秒表 %s", id)))
+		player.tryWrite(protocol.EncodeSystemChat("已移除秒表 " + id))
 		return commandSuccess(1)
 
 	default:
@@ -179,24 +192,24 @@ type stopwatchFloatRange struct {
 }
 
 func parseStopwatchFloatRange(raw string) (stopwatchFloatRange, error) {
-	raw = strings.TrimSpace(raw)
+	raw = r1810TrimSpaceASCII(raw)
 	if raw == "" {
-		return stopwatchFloatRange{}, fmt.Errorf("范围不能为空")
+		return stopwatchFloatRange{}, r1810ErrStopwatchEmptyRng
 	}
 	if idx := strings.Index(raw, ".."); idx >= 0 {
 		left := raw[:idx]
 		right := raw[idx+2:]
 		if strings.Contains(right, "..") {
-			return stopwatchFloatRange{}, fmt.Errorf("无效的范围：%s", raw)
+			return stopwatchFloatRange{}, errors.New("无效的范围：" + raw)
 		}
 		if left == "" && right == "" {
-			return stopwatchFloatRange{}, fmt.Errorf("范围至少需要一侧边界：%s", raw)
+			return stopwatchFloatRange{}, errors.New("范围至少需要一侧边界：" + raw)
 		}
 		var r stopwatchFloatRange
 		if left != "" {
 			v, err := strconv.ParseFloat(left, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return stopwatchFloatRange{}, fmt.Errorf("无效的下限：%s", left)
+				return stopwatchFloatRange{}, errors.New("无效的下限：" + left)
 			}
 			r.hasMin = true
 			r.min = v
@@ -204,7 +217,7 @@ func parseStopwatchFloatRange(raw string) (stopwatchFloatRange, error) {
 		if right != "" {
 			v, err := strconv.ParseFloat(right, 64)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return stopwatchFloatRange{}, fmt.Errorf("无效的上限：%s", right)
+				return stopwatchFloatRange{}, errors.New("无效的上限：" + right)
 			}
 			r.hasMax = true
 			r.max = v
@@ -216,7 +229,7 @@ func parseStopwatchFloatRange(raw string) (stopwatchFloatRange, error) {
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return stopwatchFloatRange{}, fmt.Errorf("无效的浮点范围值：%s", raw)
+		return stopwatchFloatRange{}, errors.New("无效的浮点范围值：" + raw)
 	}
 	return stopwatchFloatRange{hasMin: true, min: v, hasMax: true, max: v}, nil
 }
@@ -239,7 +252,7 @@ func (s *Server) evaluateExecuteStopwatch(rawID, rawRange string) (bool, error) 
 	}
 	id, ok := normalizeStopwatchID(rawID)
 	if !ok {
-		return false, fmt.Errorf("无效的秒表 ID：%s", rawID)
+		return false, errors.New("无效的秒表 ID：" + rawID)
 	}
 	rng, err := parseStopwatchFloatRange(rawRange)
 	if err != nil {

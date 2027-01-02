@@ -122,11 +122,12 @@ func fishSchoolLeaderCleanup(ctx *aiContext) {
 		return
 	}
 	count := 0
+	mx, my, mz, mKind, mDim := m.X, m.Y, m.Z, m.Kind, m.Dim
 	for _, other := range ctx.s.mobs {
-		if other == nil || other.Dead || other.Kind != m.Kind || other.Dim != m.Dim {
+		if other == nil || other.Dead || other.Kind != mKind || other.Dim != mDim {
 			continue
 		}
-		if math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8 {
+		if math.Abs(other.X-mx) <= 8 && math.Abs(other.Y-my) <= 8 && math.Abs(other.Z-mz) <= 8 {
 			count++
 			if count > 1 {
 				return
@@ -161,12 +162,14 @@ func fishSchoolTryJoin(ctx *aiContext) {
 	}
 	next := (200 + ctx.nextInt(200)%20 + 1) / 2 // reducedTickDelay(200 + rand(200)%20)
 	m.FishSchoolNextJoinTicks = next
-	var ids []int32
+	var idBuf [32]int32
+	ids := idBuf[:0]
+	mx, my, mz, mKind, mDim := m.X, m.Y, m.Z, m.Kind, m.Dim
 	for id, other := range ctx.s.mobs {
-		if other == nil || other == m || other.Dead || other.Kind != m.Kind || other.Dim != m.Dim {
+		if other == nil || other == m || other.Dead || other.Kind != mKind || other.Dim != mDim {
 			continue
 		}
-		if math.Abs(other.X-m.X) <= 8 && math.Abs(other.Y-m.Y) <= 8 && math.Abs(other.Z-m.Z) <= 8 {
+		if math.Abs(other.X-mx) <= 8 && math.Abs(other.Y-my) <= 8 && math.Abs(other.Z-mz) <= 8 {
 			ids = append(ids, id)
 		}
 	}
@@ -282,6 +285,10 @@ func sensePufferfish(ctx *aiContext) {
 		return
 	}
 	m := ctx.m
+	mx, mz, mDim := m.X, m.Z, m.Dim
+	if !finiteFloat(mx) || !finiteFloat(mz) {
+		return
+	}
 	var nearest *session
 	bestSq := math.MaxFloat64
 	for i := range ctx.targets {
@@ -289,15 +296,15 @@ func sensePufferfish(ctx *aiContext) {
 		if t.player == nil {
 			continue
 		}
-		if !finiteFloat(t.x) || !finiteFloat(t.z) || !finiteFloat(m.X) || !finiteFloat(m.Z) {
+		if !finiteFloat(t.x) || !finiteFloat(t.z) {
 			continue
 		}
-		dx, dz := t.x-m.X, t.z-m.Z
+		dx, dz := t.x-mx, t.z-mz
 		distSq := dx*dx + dz*dz
 		if distSq >= bestSq {
 			continue
 		}
-		if !t.player.isJoined() || t.player.isDead() || t.player.dimensionID() != m.Dim ||
+		if !t.player.isJoined() || t.player.isDead() || t.player.dimensionID() != mDim ||
 			t.player.gameModeID() == uint8(config.GameModeSpectator) {
 			continue
 		}
@@ -320,7 +327,7 @@ func pufferPanicCanUse(ctx *aiContext) bool {
 	if ctx.m.PufferPuffState > 0 {
 		return true
 	}
-	return ctx.playerTarget != nil && ctx.senses.playerDistance <= pufferDeflateRadius
+	return ctx.playerTarget != nil && ctx.senses.playerDistanceSq <= pufferDeflateRadius*pufferDeflateRadius
 }
 
 func pufferfishPuffMetadata(id int32, state uint8) []byte {
@@ -346,13 +353,13 @@ func pufferSetState(ctx *aiContext, state uint8) {
 func pufferPanicTick(ctx *aiContext) {
 	m := ctx.m
 	target := ctx.playerTarget
-	dist := ctx.senses.playerDistance
+	distSq := ctx.senses.playerDistanceSq
 	state := m.PufferPuffState
 	if target != nil {
 		// 3 格内逐级膨胀；3–5 格保持当前膨胀；5 格外逐级回落。
-		if dist <= pufferPuffRadius && state < 2 {
+		if distSq <= pufferPuffRadius*pufferPuffRadius && state < 2 {
 			state++
-		} else if dist > pufferDeflateRadius && state > 0 {
+		} else if distSq > pufferDeflateRadius*pufferDeflateRadius && state > 0 {
 			state--
 		}
 	} else if state > 0 {
@@ -363,14 +370,14 @@ func pufferPanicTick(ctx *aiContext) {
 	if m.PufferPoisonCooldown > 0 {
 		m.PufferPoisonCooldown--
 	}
-	if target != nil && m.PufferPuffState > 0 && dist <= pufferPoisonRadius && m.PufferPoisonCooldown <= 0 {
+	if target != nil && m.PufferPuffState > 0 && distSq <= pufferPoisonRadius*pufferPoisonRadius && m.PufferPoisonCooldown <= 0 {
 		m.PufferPoisonCooldown = pufferPoisonCooldown
 		ctx.q.pufferPoison = append(ctx.q.pufferPoison, target)
 	}
 	if m.AttackCooldown > 0 {
 		m.AttackCooldown--
 	}
-	if target != nil && m.PufferPuffState > 0 && dist <= pufferContactRadius && m.AttackCooldown <= 0 {
+	if target != nil && m.PufferPuffState > 0 && distSq <= pufferContactRadius*pufferContactRadius && m.AttackCooldown <= 0 {
 		m.AttackCooldown = pufferContactCooldown
 		ctx.attackPlayer(target, float32(1+m.PufferPuffState))
 	}

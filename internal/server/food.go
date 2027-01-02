@@ -147,15 +147,50 @@ var foodConsumeProfilesByID = sync.OnceValue(func() map[int32]foodConsumeProfile
 	return table
 })
 
+type r1808FoodProfileEntry struct {
+	profile foodConsumeProfile
+	ok      bool
+}
+
+var r1808FoodProfileTable = sync.OnceValue(func() []r1808FoodProfileEntry {
+	var maxID int32
+	for id := range foodConsumeProfilesByID() {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	for _, name := range registry.ItemNames() {
+		if id, err := registry.ItemID(name); err == nil && id > maxID {
+			maxID = id
+		}
+	}
+	table := make([]r1808FoodProfileEntry, maxID+1)
+	for id := int32(1); id <= maxID; id++ {
+		if _, ok := registry.Food(id); ok {
+			table[id] = r1808FoodProfileEntry{
+				profile: foodConsumeProfile{Duration: eatDuration, Animation: foodUseAnimationEat},
+				ok:      true,
+			}
+		}
+	}
+	for id, profile := range foodConsumeProfilesByID() {
+		if id >= 0 && int(id) < len(table) {
+			table[id] = r1808FoodProfileEntry{profile: profile, ok: true}
+		}
+	}
+	return table
+})
+
 // foodConsumeProfileFor 返回物品的使用参数。所有带 minecraft:food 组件的
 // 物品默认使用 1.6 秒进食动画；非食物但可饮用的药水/牛奶/不祥之瓶由表
 // 显式覆盖。
 func foodConsumeProfileFor(itemID int32) (foodConsumeProfile, bool) {
-	if profile, ok := foodConsumeProfilesByID()[itemID]; ok {
-		return profile, true
-	}
-	if _, ok := registry.Food(itemID); ok {
-		return foodConsumeProfile{Duration: eatDuration, Animation: foodUseAnimationEat}, true
+	if itemID >= 0 {
+		table := r1808FoodProfileTable()
+		if int(itemID) < len(table) {
+			e := table[itemID]
+			return e.profile, e.ok
+		}
 	}
 	return foodConsumeProfile{}, false
 }

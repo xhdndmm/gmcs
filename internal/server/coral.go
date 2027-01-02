@@ -22,14 +22,24 @@ const (
 	coralDeathDelayMax = 99
 )
 
-type coralStateMeta struct {
+type r1807CoralStateEntry struct {
 	name      string
 	deadState uint16
 	hasDead   bool
+	valid     bool
 }
 
-var coralStateTable = sync.OnceValue(func() map[uint16]coralStateMeta {
-	table := make(map[uint16]coralStateMeta, 128)
+type r1807CoralTableData struct {
+	minState uint16
+	maxState uint16
+	entries  []r1807CoralStateEntry
+	ok       bool
+}
+
+var r1807CoralStateTable = sync.OnceValue(func() *r1807CoralTableData {
+	data := &r1807CoralTableData{}
+	tmp := make(map[uint16]r1807CoralStateEntry, 128)
+	first := true
 	for name, def := range registry.BlockStateIDs {
 		liveName, ok := coralNameOfStateName(name)
 		if !ok {
@@ -53,25 +63,77 @@ var coralStateTable = sync.OnceValue(func() map[uint16]coralStateMeta {
 			if okDead && liveRange.End-liveRange.Start == deadRange.End-deadRange.Start {
 				next = deadRange.Start + (state - liveRange.Start)
 			}
-			table[state] = coralStateMeta{
+			tmp[state] = r1807CoralStateEntry{
 				name:      liveName,
 				deadState: next,
 				hasDead:   hasDead,
+				valid:     true,
+			}
+			if first {
+				data.minState, data.maxState = state, state
+				first = false
+			} else {
+				if state < data.minState {
+					data.minState = state
+				}
+				if state > data.maxState {
+					data.maxState = state
+				}
 			}
 			if state == liveRange.End {
 				break
 			}
 		}
 	}
+	if first {
+		return data
+	}
+	data.entries = make([]r1807CoralStateEntry, int(data.maxState-data.minState)+1)
+	for st, entry := range tmp {
+		data.entries[st-data.minState] = entry
+	}
+	data.ok = true
+	return data
+})
+
+func r1807LookupCoral(t *r1807CoralTableData, state uint16) (r1807CoralStateEntry, bool) {
+	if !t.ok || state < t.minState || state > t.maxState {
+		return r1807CoralStateEntry{}, false
+	}
+	entry := t.entries[state-t.minState]
+	return entry, entry.valid
+}
+
+var r1807CoralWaterTable = sync.OnceValue(func() []bool {
+	maxState := uint16(0)
+	for _, base := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(base); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	table := make([]bool, int(maxState)+1)
+	for st := 1; st <= int(maxState); st++ {
+		u := uint16(st)
+		if isWaterState(u) || registry.IsWaterloggedState(u) {
+			table[st] = true
+		}
+	}
 	return table
 })
+
+func r1807IsWaterOrWaterlogged(table []bool, state uint16) bool {
+	if state == world.AirBlock || int(state) >= len(table) {
+		return false
+	}
+	return table[state]
+}
 
 // coralNameOfState 返回活珊瑚方块名；dead_ 或非珊瑚返回 false。
 func coralNameOfState(state uint16) (string, bool) {
 	if state == world.AirBlock {
 		return "", false
 	}
-	meta, ok := coralStateTable()[state]
+	meta, ok := r1807LookupCoral(r1807CoralStateTable(), state)
 	if !ok {
 		return "", false
 	}
@@ -110,15 +172,13 @@ func coralHasWater(w *world.World, x, y, z int, state uint16) bool {
 	if w == nil {
 		return false
 	}
-	if registry.IsWaterloggedState(state) {
+	waterTable := r1807CoralWaterTable()
+	if r1807IsWaterOrWaterlogged(waterTable, state) {
 		return true
 	}
 	for _, d := range neighborOffsets6 {
 		neighbor := w.BlockAtNoLoad(x+d[0], y+d[1], z+d[2])
-		if neighbor == world.AirBlock {
-			continue
-		}
-		if isWaterState(neighbor) || registry.IsWaterloggedState(neighbor) {
+		if r1807IsWaterOrWaterlogged(waterTable, neighbor) {
 			return true
 		}
 	}
@@ -127,7 +187,7 @@ func coralHasWater(w *world.World, x, y, z int, state uint16) bool {
 
 // scheduleCoralDeathIfNeeded 检查珊瑚是否需要安排脱水死亡。
 func (s *Server) scheduleCoralDeathIfNeeded(dim world.Dimension, w *world.World, x, y, z int, state uint16) {
-	if _, ok := coralNameOfState(state); !ok || coralHasWater(w, x, y, z, state) {
+	if _, ok := r1807LookupCoral(r1807CoralStateTable(), state); !ok || coralHasWater(w, x, y, z, state) {
 		return
 	}
 	s.scheduleRedstoneTick(dim, [3]int{x, y, z},
@@ -139,7 +199,7 @@ func (s *Server) tickCoral(w *world.World, dim world.Dimension, x, y, z int, sta
 	if state == world.AirBlock {
 		return
 	}
-	meta, ok := coralStateTable()[state]
+	meta, ok := r1807LookupCoral(r1807CoralStateTable(), state)
 	if !ok || !meta.hasDead || coralHasWater(w, x, y, z, state) {
 		return
 	}

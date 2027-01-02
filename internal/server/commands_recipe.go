@@ -5,8 +5,7 @@
 package server
 
 import (
-	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"gmcs/internal/protocol"
@@ -35,12 +34,13 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 	if s == nil || player == nil {
 		return
 	}
-	fields := strings.Fields(argument)
+	var fieldBuf [6]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) != 3 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/recipe give|take <目标> <配方>"))
 		return
 	}
-	action := strings.ToLower(fields[0])
+	action := r1810ToLowerASCII(fields[0])
 	if action != "give" && action != "take" {
 		player.tryWrite(protocol.EncodeSystemChat("未知操作：" + fields[0] + "（可用：give、take）"))
 		return
@@ -76,16 +76,16 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 				target.tryWrite(protocol.EncodeRecipeBookAdd(entries, false))
 			}
 			if recipeName == "*" {
-				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁全部配方", target.name)))
+				player.tryWrite(protocol.EncodeSystemChat("已为 " + target.name + " 解锁全部配方"))
 			} else {
-				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 解锁配方 %s", target.name, recipeName)))
+				player.tryWrite(protocol.EncodeSystemChat("已为 " + target.name + " 解锁配方 " + recipeName))
 			}
 		} else {
 			target.tryWrite(protocol.EncodeRecipeBookRemove(displayIDs))
 			if recipeName == "*" {
-				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除全部配方", target.name)))
+				player.tryWrite(protocol.EncodeSystemChat("已为 " + target.name + " 移除全部配方"))
 			} else {
-				player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已为 %s 移除配方 %s", target.name, recipeName)))
+				player.tryWrite(protocol.EncodeSystemChat("已为 " + target.name + " 移除配方 " + recipeName))
 			}
 		}
 		if recipeName == "*" {
@@ -93,7 +93,7 @@ func (s *Server) handleRecipeCommand(player *session, source commandSource, argu
 		} else {
 			target.setRecipeOverride(recipeName, action == "give")
 		}
-		if strings.TrimSpace(s.config.WorldDir) != "" {
+		if r1810TrimSpaceASCII(s.config.WorldDir) != "" {
 			s.savePlayerData(target)
 		}
 	}
@@ -120,7 +120,7 @@ func (player *session) setRecipeOverride(name string, unlocked bool) {
 	if player == nil {
 		return
 	}
-	name = strings.ToLower(strings.TrimSpace(name))
+	name = r1810ToLowerASCII(r1810TrimSpaceASCII(name))
 	if name == "" || len(name) > maxRecipeNameLen {
 		return
 	}
@@ -163,7 +163,7 @@ func storedRecipeOverrides(player *session) []recipeOverrideRecord {
 	for name := range overrides {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	records := make([]recipeOverrideRecord, 0, len(names))
 	for _, name := range names {
 		records = append(records, recipeOverrideRecord{Name: name, Unlocked: overrides[name]})
@@ -220,7 +220,7 @@ func (s *Server) playerRecipeRestorePackets(player *session) [][]byte {
 	for name := range overrides {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var removeIDs []int32
 	var addEntries []protocol.RecipeBookAddItem
 	for _, name := range names {
@@ -259,7 +259,7 @@ func (s *session) hasUnlockedRecipe(name string) bool {
 	if s == nil {
 		return false
 	}
-	canonical := strings.ToLower(strings.TrimSpace(name))
+	canonical := r1810ToLowerASCII(r1810TrimSpaceASCII(name))
 	if canonical != "" && canonical != "*" && !strings.Contains(canonical, ":") {
 		canonical = "minecraft:" + canonical
 	}

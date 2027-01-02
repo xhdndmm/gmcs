@@ -52,6 +52,66 @@ var mobArmorByType = [6][4]string{
 	{"minecraft:diamond_helmet", "minecraft:diamond_chestplate", "minecraft:diamond_leggings", "minecraft:diamond_boots"},
 }
 
+var r1806MobArmorStacks = sync.OnceValue(func() [6][4]item.Stack {
+	var out [6][4]item.Stack
+	for t := range mobArmorByType {
+		for i, name := range mobArmorByType[t] {
+			if stack, err := item.FromName(name, 1); err == nil {
+				out[t][i] = stack
+			}
+		}
+	}
+	return out
+})
+
+type r1806MobWeapons struct {
+	ironShovel    item.Stack
+	ironSword     item.Stack
+	ironSpear     item.Stack
+	crossbow      item.Stack
+	ironAxe       item.Stack
+	goldenAxe     item.Stack
+	trident       item.Stack
+	bow           item.Stack
+	carvedPumpkin item.Stack
+	hasIronSpear  bool
+}
+
+var r1806MobWeaponStacks = sync.OnceValue(func() r1806MobWeapons {
+	var w r1806MobWeapons
+	if s, err := item.FromName("minecraft:iron_shovel", 1); err == nil {
+		w.ironShovel = s
+	}
+	if s, err := item.FromName("minecraft:iron_sword", 1); err == nil {
+		w.ironSword = s
+	}
+	if _, err := registry.ItemID("minecraft:iron_spear"); err == nil {
+		if s, err := item.FromName("minecraft:iron_spear", 1); err == nil {
+			w.ironSpear = s
+			w.hasIronSpear = true
+		}
+	}
+	if s, err := item.FromName("minecraft:crossbow", 1); err == nil {
+		w.crossbow = s
+	}
+	if s, err := item.FromName("minecraft:iron_axe", 1); err == nil {
+		w.ironAxe = s
+	}
+	if s, err := item.FromName("minecraft:golden_axe", 1); err == nil {
+		w.goldenAxe = s
+	}
+	if s, err := item.FromName("minecraft:trident", 1); err == nil {
+		w.trident = s
+	}
+	if s, err := item.FromName("minecraft:bow", 1); err == nil {
+		w.bow = s
+	}
+	if s, err := item.FromName("minecraft:carved_pumpkin", 1); err == nil {
+		w.carvedPumpkin = s
+	}
+	return w
+})
+
 // rollMobEquipment 为自然生成的僵尸/骷髅随机装备武器与盔甲。
 // 僵尸按原版 Mob.populateDefaultEquipmentSlots + Zombie.populateDefaultEquipmentSlots：
 //   - 15% × 难度倍率触发盔甲，单次选择材质并可能向上偏移；
@@ -78,6 +138,7 @@ func (s *Server) rollMobEquipment(m *mob) {
 			if hard {
 				partialChance = 0.1
 			}
+			armorStacks := r1806MobArmorStacks()
 			first := true
 			for index, slot := range mobArmorEquipSlots {
 				if !first && s.equipmentRandomFloat() < partialChance {
@@ -87,7 +148,7 @@ func (s *Server) rollMobEquipment(m *mob) {
 				if !m.Equipment[slot].IsEmpty() {
 					continue
 				}
-				if stack, err := item.FromName(mobArmorByType[armorType][index], 1); err == nil {
+				if stack := armorStacks[armorType][index]; !stack.IsEmpty() {
 					m.Equipment[slot] = stack
 				}
 			}
@@ -97,51 +158,46 @@ func (s *Server) rollMobEquipment(m *mob) {
 			weaponChance = 0.05
 		}
 		if s.equipmentRandomFloat() < weaponChance && m.Equipment[protocol.EquipmentMainHand].IsEmpty() {
+			weapons := r1806MobWeaponStacks()
 			roll := s.nextInt(6)
-			name := "minecraft:iron_shovel"
+			stack := weapons.ironShovel
 			if roll == 0 {
-				name = "minecraft:iron_sword"
-			} else if roll == 1 {
-				ironSpearOnce.Do(func() {
-					_, err := registry.ItemID("minecraft:iron_spear")
-					ironSpearAvailable = err == nil
-				})
-				if ironSpearAvailable {
-					name = "minecraft:iron_spear"
-				}
+				stack = weapons.ironSword
+			} else if roll == 1 && weapons.hasIronSpear {
+				stack = weapons.ironSpear
 			}
-			if stack, err := item.FromName(name, 1); err == nil {
+			if !stack.IsEmpty() {
 				m.Equipment[protocol.EquipmentMainHand] = stack
 			}
 		}
 	case mobPillager:
-		if stack, err := item.FromName("minecraft:crossbow", 1); err == nil {
+		if stack := r1806MobWeaponStacks().crossbow; !stack.IsEmpty() {
 			m.Equipment[protocol.EquipmentMainHand] = stack
 		}
 	case mobVindicator:
-		if stack, err := item.FromName("minecraft:iron_axe", 1); err == nil {
+		if stack := r1806MobWeaponStacks().ironAxe; !stack.IsEmpty() {
 			m.Equipment[protocol.EquipmentMainHand] = stack
 		}
 	case mobPiglinBrute:
 		// 猪灵蛮兵默认持金斧（仅显示，近战伤害使用 mobStats）。
-		if stack, err := item.FromName("minecraft:golden_axe", 1); err == nil {
+		if stack := r1806MobWeaponStacks().goldenAxe; !stack.IsEmpty() {
 			m.Equipment[protocol.EquipmentMainHand] = stack
 		}
 	case mobDrowned:
 		// 溺尸有概率携带三叉戟并远程投掷（原版自然装备概率的简化）。
 		if s.nextRandom()%100 < 15 {
-			if stack, err := item.FromName("minecraft:trident", 1); err == nil {
+			if stack := r1806MobWeaponStacks().trident; !stack.IsEmpty() {
 				m.Equipment[protocol.EquipmentMainHand] = stack
 			}
 		}
 	case mobSkeleton:
 		// 骷髅的弓只用于显示；射击逻辑仍由现有的箭矢 AI 处理。
-		if stack, err := item.FromName("minecraft:bow", 1); err == nil {
+		if stack := r1806MobWeaponStacks().bow; !stack.IsEmpty() {
 			m.Equipment[protocol.EquipmentMainHand] = stack
 		}
 	case mobSnowGolem:
 		// 原版雪傀儡默认戴雕刻南瓜；右键剪刀可取下并掉落南瓜。
-		if stack, err := item.FromName("minecraft:carved_pumpkin", 1); err == nil {
+		if stack := r1806MobWeaponStacks().carvedPumpkin; !stack.IsEmpty() {
 			m.Equipment[protocol.EquipmentHead] = stack
 		}
 	}
@@ -174,13 +230,26 @@ func mobEquipmentPacketAlways(m *mob) []byte {
 	if m == nil {
 		return nil
 	}
+	var rawBuf [128]byte
+	raw := rawBuf[:0]
+	var offsets [protocol.EquipmentSlotCount][2]int
+	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
+		if m.Equipment[slot].IsEmpty() {
+			offsets[slot] = [2]int{-1, -1}
+			continue
+		}
+		start := len(raw)
+		raw = m.Equipment[slot].AppendSlot(raw)
+		offsets[slot] = [2]int{start, len(raw)}
+	}
 	var entries [protocol.EquipmentSlotCount]protocol.EquipmentSlotEntry
 	for slot := byte(0); slot < protocol.EquipmentSlotCount; slot++ {
+		off := offsets[slot]
 		var data []byte
-		if m.Equipment[slot].IsEmpty() {
+		if off[0] < 0 {
 			data = emptySlotBytes[:]
 		} else {
-			data = m.Equipment[slot].AppendSlot(nil)
+			data = raw[off[0]:off[1]]
 		}
 		entries[slot] = protocol.EquipmentSlotEntry{
 			Slot: slot,
@@ -274,7 +343,9 @@ func mobHoldsTrident(m *mob) bool {
 	if m == nil {
 		return false
 	}
-	return isItem(m.Equipment[protocol.EquipmentMainHand], "minecraft:trident")
+	stack := m.Equipment[protocol.EquipmentMainHand]
+	id := tridentItemID()
+	return id != 0 && !stack.IsEmpty() && stack.ItemID == id
 }
 
 // tridentItemID 返回三叉戟物品 ID（注册表缺失时为 0）。

@@ -7,6 +7,7 @@ package server
 import (
 	"math"
 	"math/bits"
+	"sync"
 
 	"gmcs/internal/world"
 )
@@ -85,10 +86,13 @@ func mthCos(value float64) float32 {
 	return mthSinTable[index]
 }
 
-// dragonNodesFor 按世界高度图计算 24 个节点坐标。world 为 nil 或高度图不可用时
-// 退回高度图值 64（与旧近似/轻量测试兼容）。
-func dragonNodesFor(w *world.World) [dragonNodeCount]dragonNode {
-	var nodes [dragonNodeCount]dragonNode
+type r1806DragonNodeBase struct {
+	x, z        int
+	yAdjustment int
+}
+
+var r1806DragonNodeBaseCoords = sync.OnceValue(func() [dragonNodeCount]r1806DragonNodeBase {
+	var base [dragonNodeCount]r1806DragonNodeBase
 	for i := 0; i < dragonNodeCount; i++ {
 		var nodeX, nodeZ int
 		yAdjustment := 5
@@ -109,13 +113,25 @@ func dragonNodesFor(w *world.World) [dragonNodeCount]dragonNode {
 			nodeX = int(math.Floor(float64(float32(20.0) * mthCos(float64(2.0*angle)))))
 			nodeZ = int(math.Floor(float64(float32(20.0) * mthSin(float64(2.0*angle)))))
 		}
+		base[i] = r1806DragonNodeBase{x: nodeX, z: nodeZ, yAdjustment: yAdjustment}
+	}
+	return base
+})
+
+// dragonNodesFor 按世界高度图计算 24 个节点坐标。world 为 nil 或高度图不可用时
+// 退回高度图值 64（与旧近似/轻量测试兼容）。
+func dragonNodesFor(w *world.World) [dragonNodeCount]dragonNode {
+	var nodes [dragonNodeCount]dragonNode
+	base := r1806DragonNodeBaseCoords()
+	for i := 0; i < dragonNodeCount; i++ {
+		nodeX, nodeZ := base[i].x, base[i].z
 		heightmapY := 64
 		if w != nil {
 			if y, err := commandHeightmapY(w, "motion_blocking_no_leaves", nodeX, nodeZ); err == nil {
 				heightmapY = y
 			}
 		}
-		nodeY := heightmapY + yAdjustment
+		nodeY := heightmapY + base[i].yAdjustment
 		if nodeY < 73 {
 			nodeY = 73
 		}
@@ -248,19 +264,27 @@ func (d *dragonEntity) dragonFindPath(startIndex, endIndex, minIndex int) []int 
 			closestDist = h[openNode]
 		}
 		closedMask |= openBit
+		curNode := d.Nodes[openNode]
+		gCur := g[openNode]
 		adj := uint32(dragonNodeAdjacency[openNode]) & minNodeMask &^ closedMask
 		for adj != 0 {
 			i := bits.TrailingZeros32(adj)
 			bit := uint32(1) << uint(i)
 			adj &^= bit
-			tentativeG := g[openNode] + dragonNodeAdaptiveDistance(d.Nodes[openNode], d.Nodes[i])
-			if openMask&bit == 0 || tentativeG < g[i] {
+			tentativeG := gCur + dragonNodeAdaptiveDistance(curNode, d.Nodes[i])
+			inOpen := openMask&bit != 0
+			if !inOpen || tentativeG < g[i] {
 				cameFrom[i] = openNode
 				g[i] = tentativeG
-				hi := dragonNodeDistance(d.Nodes[i], to)
-				h[i] = hi
+				var hi float64
+				if !inOpen {
+					hi = dragonNodeDistance(d.Nodes[i], to)
+					h[i] = hi
+					openMask |= bit
+				} else {
+					hi = h[i]
+				}
 				f[i] = tentativeG + hi
-				openMask |= bit
 			}
 		}
 	}

@@ -5,13 +5,14 @@
 package server
 
 import (
-	"fmt"
 	"math"
-	"strings"
+	"strconv"
 
 	"gmcs/internal/protocol"
 	"gmcs/internal/world"
 )
+
+var r1810CloneMaxVolMsg = "区域方块数超出上限 " + strconv.Itoa(fillMaxVolume)
 
 // handleCloneCommand 实现 /clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ>
 // [replace|masked|filtered <filter>] [force|normal]。
@@ -20,7 +21,8 @@ import (
 // 重叠，此时源区域先完整读入以保证复制结果稳定。filtered 按源方块状态或
 // 方块标签过滤；replace/masked 与命令语义一致。
 func (s *Server) handleCloneCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [16]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) < 9 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/clone <x1> <y1> <z1> <x2> <y2> <z2> <destX> <destY> <destZ> [replace|masked|filtered <方块>] [force|normal]"))
 		return
@@ -45,7 +47,7 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	forceOverlap := false
 	var filter commandBlockFilter
 	if index < len(fields) {
-		switch token := strings.ToLower(fields[index]); token {
+		switch token := r1810ToLowerASCII(fields[index]); token {
 		case "replace", "masked":
 			mode = token
 			index++
@@ -73,7 +75,7 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 		}
 	}
 	if index < len(fields) {
-		switch strings.ToLower(fields[index]) {
+		switch r1810ToLowerASCII(fields[index]) {
 		case "force":
 			forceOverlap = true
 			index++
@@ -109,13 +111,18 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	spanY := uint64(y2) - uint64(y1)
 	spanZ := uint64(z2) - uint64(z1)
 	if spanX >= uint64(fillMaxVolume) || spanY >= uint64(fillMaxVolume) || spanZ >= uint64(fillMaxVolume) {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数超出上限 %d", fillMaxVolume)))
+		player.tryWrite(protocol.EncodeSystemChat(r1810CloneMaxVolMsg))
 		return
 	}
 	sizeX, sizeY, sizeZ := int(spanX)+1, int(spanY)+1, int(spanZ)+1
 	volume := int64(sizeX) * int64(sizeY) * int64(sizeZ)
 	if volume <= 0 || volume > fillMaxVolume {
-		player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("区域方块数 %d 超出上限 %d", volume, fillMaxVolume)))
+		var buf [96]byte
+		b := append(buf[:0], "区域方块数 "...)
+		b = strconv.AppendInt(b, volume, 10)
+		b = append(b, " 超出上限 "...)
+		b = strconv.AppendInt(b, int64(fillMaxVolume), 10)
+		player.tryWrite(protocol.EncodeSystemChat(string(b)))
 		return
 	}
 	if dx > math.MaxInt-(sizeX-1) || dz > math.MaxInt-(sizeZ-1) {
@@ -151,12 +158,15 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	for y := y1; y <= y2; y++ {
 		for x := x1; x <= x2; x++ {
 			for z := z1; z <= z2; z++ {
-				states[idx] = w.BlockAt(x, y, z)
-				if entity, err := w.BlockEntityAt(x, y, z); err == nil && !entity.Empty() {
-					if entities == nil {
-						entities = make(map[int]world.BlockEntity)
+				state := w.BlockAt(x, y, z)
+				states[idx] = state
+				if state != world.AirBlock {
+					if entity, err := w.BlockEntityAt(x, y, z); err == nil && !entity.Empty() {
+						if entities == nil {
+							entities = make(map[int]world.BlockEntity)
+						}
+						entities[idx] = entity
 					}
-					entities[idx] = entity
 				}
 				idx++
 			}
@@ -176,9 +186,25 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	changed := 0
 	isFiltered := mode == "filtered"
 	isMasked := mode == "masked"
+	lastStairState := uint16(world.AirBlock)
+	lastStairVal := false
+	isStairCached := func(st uint16) bool {
+		if st == world.AirBlock {
+			return false
+		}
+		if st == lastStairState {
+			return lastStairVal
+		}
+		lastStairState = st
+		lastStairVal = s.isStairState(st)
+		return lastStairVal
+	}
 	idx = 0
 	for oy := 0; oy < sizeY; oy++ {
+		wy := dy + oy
 		for ox := 0; ox < sizeX; ox++ {
+			wx := dx + ox
+			cx := wx >> 4
 			for oz := 0; oz < sizeZ; oz++ {
 				sourceState := states[idx]
 				var entity world.BlockEntity
@@ -190,7 +216,7 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 				if isFiltered && !filter.matches(sourceState) {
 					continue
 				}
-				wx, wy, wz := dx+ox, dy+oy, dz+oz
+				wz := dz + oz
 				old := w.BlockAt(wx, wy, wz)
 				if isMasked && old != world.AirBlock {
 					continue
@@ -208,10 +234,10 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 					_ = w.SetBlockEntity(wx, wy, wz, cloneBlockEntity(entity))
 				}
 				s.broadcastBlockUpdateNoLightTo(players, dim, wx, wy, wz, int32(sourceState))
-				lightChunks[[2]int{wx >> 4, wz >> 4}] = struct{}{}
+				lightChunks[[2]int{cx, wz >> 4}] = struct{}{}
 				changedPositions = append(changedPositions, [3]int{wx, wy, wz})
 				changed++
-				if s.isStairState(old) || s.isStairState(sourceState) {
+				if isStairCached(old) || isStairCached(sourceState) {
 					if stairsCandidates == nil {
 						stairsCandidates = make(map[[3]int]struct{})
 					}
@@ -234,7 +260,11 @@ func (s *Server) handleCloneCommand(player *session, source commandSource, argum
 	for chunk := range lightChunks {
 		s.broadcastLightUpdatesAroundTo(players, dim, chunk[0]<<4, chunk[1]<<4)
 	}
-	player.tryWrite(protocol.EncodeSystemChat(fmt.Sprintf("已复制 %d 个方块。", changed)))
+	var buf [64]byte
+	b := append(buf[:0], "已复制 "...)
+	b = strconv.AppendInt(b, int64(changed), 10)
+	b = append(b, " 个方块。"...)
+	player.tryWrite(protocol.EncodeSystemChat(string(b)))
 }
 
 // commandRegionsOverlap 报告两个闭区间长方体是否相交。

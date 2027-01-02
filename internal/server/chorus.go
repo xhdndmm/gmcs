@@ -90,11 +90,21 @@ func r1306IsChorusState(m chorusStateMeta, state uint16) bool {
 		(m.hasPlant && state >= m.plantRange.Start && state <= m.plantRange.End)
 }
 
+var r1807ChorusMetaPtr = sync.OnceValue(func() *chorusStateMeta {
+	m := chorusMetaCached()
+	return &m
+})
+
+func r1807ChorusPosHash(x, y, z int) uint32 {
+	h := uint32(x)*73856093 ^ uint32(y)*19349663 ^ uint32(z)*83492791
+	return h & 127
+}
+
 func isChorusState(state uint16) bool {
 	if state == world.AirBlock {
 		return false
 	}
-	return r1306IsChorusState(chorusMetaCached(), state)
+	return r1306IsChorusState(*r1807ChorusMetaPtr(), state)
 }
 
 func (s *Server) setChorusBlock(w *world.World, dim world.Dimension, pos [3]int, state uint16) bool {
@@ -118,7 +128,7 @@ func (s *Server) r1306ChorusPlantState(w *world.World, m chorusStateMeta, pos [3
 
 // chorusPlantState 计算紫颂植物的连接属性。
 func (s *Server) chorusPlantState(w *world.World, pos [3]int) (uint16, bool) {
-	return s.r1306ChorusPlantState(w, chorusMetaCached(), pos)
+	return s.r1306ChorusPlantState(w, *r1807ChorusMetaPtr(), pos)
 }
 
 // tickChorusAt 是 ChorusFlowerBlock.randomTick 的简化但可玩实现：
@@ -128,7 +138,7 @@ func (s *Server) tickChorusAt(w *world.World, key containerKey, state uint16) {
 	if s.nextRandom()%5 != 0 {
 		return
 	}
-	m := chorusMetaCached()
+	m := r1807ChorusMetaPtr()
 	var age int
 	if m.hasFlower && m.flowerRange.End-m.flowerRange.Start == 5 {
 		if state < m.flowerRange.Start || state > m.flowerRange.End {
@@ -161,7 +171,7 @@ func (s *Server) tickChorusAt(w *world.World, key containerKey, state uint16) {
 			if below == world.AirBlock {
 				continue
 			}
-			if !r1306IsChorusState(m, below) && (!m.hasEndStone || below != m.endStoneState) {
+			if !r1306IsChorusState(*m, below) && (!m.hasEndStone || below != m.endStoneState) {
 				continue
 			}
 			s.growChorusFlower(w, key.dim, [3]int{tx, ty, tz}, age+1)
@@ -170,7 +180,7 @@ func (s *Server) tickChorusAt(w *world.World, key containerKey, state uint16) {
 	}
 	// 当前花在尝试生长后变为植物；没有可生长方向时保留花并进入成熟态。
 	pos := [3]int{key.x, key.y, key.z}
-	if plant, ok := s.r1306ChorusPlantState(w, m, pos); ok {
+	if plant, ok := s.r1306ChorusPlantState(w, *m, pos); ok {
 		s.setChorusBlock(w, key.dim, pos, plant)
 	}
 	if age >= 4 && m.flowerAgeOK[5] {
@@ -182,7 +192,7 @@ func (s *Server) growChorusFlower(w *world.World, dim world.Dimension, pos [3]in
 	if age < 0 || age > 5 {
 		return
 	}
-	m := chorusMetaCached()
+	m := r1807ChorusMetaPtr()
 	if !m.flowerAgeOK[age] {
 		return
 	}
@@ -195,11 +205,18 @@ func (s *Server) growChorusFlower(w *world.World, dim world.Dimension, pos [3]in
 // 避免留下悬浮的紫颂方块。
 func (s *Server) removeChorusConnected(w *world.World, dim world.Dimension, x, y, z int) {
 	type pos [3]int
-	m := chorusMetaCached()
-	var queueBuf [32]pos
+	m := *r1807ChorusMetaPtr()
+	var queueBuf [64]pos
 	queueBuf[0] = pos{x, y, z}
 	queue := queueBuf[:1]
+	// Stack-allocated open-addressed set for fast O(1) dedup up to 64 nodes.
+	var htKeys [128]pos
+	var htUsed [128]bool
+	startSlot := r1807ChorusPosHash(x, y, z)
+	htKeys[startSlot] = pos{x, y, z}
+	htUsed[startSlot] = true
 	var seen map[pos]struct{}
+
 	for head := 0; head < len(queue); head++ {
 		current := queue[head]
 		for _, dir := range chorusNeighborOffsets {
@@ -209,12 +226,14 @@ func (s *Server) removeChorusConnected(w *world.World, dim world.Dimension, x, y
 					continue
 				}
 			} else {
+				slot := r1807ChorusPosHash(next[0], next[1], next[2])
 				dup := false
-				for _, prev := range queue {
-					if prev == next {
+				for htUsed[slot] {
+					if htKeys[slot] == next {
 						dup = true
 						break
 					}
+					slot = (slot + 1) & 127
 				}
 				if dup {
 					continue
@@ -232,6 +251,13 @@ func (s *Server) removeChorusConnected(w *world.World, dim world.Dimension, x, y
 			}
 			if seen != nil {
 				seen[next] = struct{}{}
+			} else {
+				slot := r1807ChorusPosHash(next[0], next[1], next[2])
+				for htUsed[slot] {
+					slot = (slot + 1) & 127
+				}
+				htKeys[slot] = next
+				htUsed[slot] = true
 			}
 			queue = append(queue, next)
 			if w.SetBlockLoaded(next[0], next[1], next[2], world.AirBlock) {

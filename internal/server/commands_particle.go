@@ -108,12 +108,13 @@ func simpleParticleRegistryID(name string) (int32, bool) {
 // 坐标支持 ~/^；delta 支持 ~ 作为相对零点。省略 viewers 时发送给来源维度
 // 的全部已加入玩家。
 func (s *Server) handleParticleCommand(player *session, source commandSource, argument string) {
-	fields := strings.Fields(argument)
+	var fieldBuf [12]string
+	fields := r1810FieldsASCII(argument, fieldBuf[:0])
 	if len(fields) < 3 || len(fields) > 11 {
 		player.tryWrite(protocol.EncodeSystemChat("用法：/particle <粒子> [x y z [dx dy dz]] <speed> <count> [force|normal] [viewers]"))
 		return
 	}
-	name := r1102ToLowerASCII(strings.TrimSpace(fields[0]))
+	name := r1810ToLowerASCII(r1810TrimSpaceASCII(fields[0]))
 	if !strings.Contains(name, ":") {
 		name = "minecraft:" + name
 	}
@@ -186,7 +187,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 
 	force := false
 	if modeIndex < len(fields) {
-		switch r1102ToLowerASCII(fields[modeIndex]) {
+		switch r1810ToLowerASCII(fields[modeIndex]) {
 		case "force":
 			force = true
 		case "normal":
@@ -231,7 +232,7 @@ func (s *Server) handleParticleCommand(player *session, source commandSource, ar
 }
 
 func parseParticleFloat(text string) (float32, error) {
-	value, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	value, err := strconv.ParseFloat(r1810TrimSpaceASCII(text), 64)
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, fmt.Errorf("无效数值 %q", text)
 	}
@@ -243,9 +244,9 @@ func parseParticleFloat(text string) (float32, error) {
 }
 
 func parseParticleOffset(text string) (float32, error) {
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "~") {
-		text = strings.TrimPrefix(text, "~")
+	text = r1810TrimSpaceASCII(text)
+	if len(text) > 0 && text[0] == '~' {
+		text = text[1:]
 		if text == "" {
 			return 0, nil
 		}

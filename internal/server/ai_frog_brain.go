@@ -133,7 +133,8 @@ func frogIdleTick(ctx *aiContext) {
 	followingParent := false
 	if !panicked && m.Baby {
 		if parent := ctx.s.findParentLocked(m); parent != nil {
-			if distance := math.Hypot(parent.X-m.X, parent.Z-m.Z); distance > 3 {
+			dx, dz := parent.X-m.X, parent.Z-m.Z
+			if dx*dx+dz*dz > 9 {
 				attemptedMove = true
 				moved = ctx.navigateCore(parent.X, parent.Y, parent.Z, ctx.stats.walkSpeed)
 				followingParent = true

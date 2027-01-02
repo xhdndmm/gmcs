@@ -23,6 +23,19 @@ const (
 	maxRaidMobUUIDsPerRaid = 1024
 )
 
+func r1809DecodeUUIDHex(s string) ([16]byte, bool) {
+	var u [16]byte
+	if len(s) != 32 {
+		return u, false
+	}
+	var src [32]byte
+	copy(src[:], s)
+	if _, err := hex.Decode(u[:], src[:]); err != nil {
+		return u, false
+	}
+	return u, true
+}
+
 type raidRecord struct {
 	ID           int32    `json:"id"`
 	UUID         string   `json:"uuid"`
@@ -131,6 +144,7 @@ func (s *Server) loadRaids() error {
 	}
 
 	// 确保涉及维度的实体已加载，以便按 UUID 重新绑定袭击者。
+	var loadedDims map[world.Dimension]struct{}
 	for _, rec := range records {
 		if !isFiniteFloat64(rec.CenterX) || !isFiniteFloat64(rec.CenterY) || !isFiniteFloat64(rec.CenterZ) {
 			continue
@@ -139,14 +153,21 @@ func (s *Server) loadRaids() error {
 		if !ok {
 			dim = world.DimensionOverworld
 		}
+		if loadedDims == nil {
+			loadedDims = make(map[world.Dimension]struct{}, 3)
+		}
+		if _, seen := loadedDims[dim]; seen {
+			continue
+		}
+		loadedDims[dim] = struct{}{}
 		s.ensureEntitiesLoaded(dim)
 	}
 
 	s.entityMu.Lock()
-	byUUID := make(map[string]int32, len(s.mobs))
+	byUUID := make(map[[16]byte]int32, len(s.mobs))
 	for id, m := range s.mobs {
 		if m != nil && !m.Dead {
-			byUUID[hex.EncodeToString(m.UUID[:])] = id
+			byUUID[m.UUID] = id
 		}
 	}
 	s.entityMu.Unlock()
@@ -164,10 +185,8 @@ func (s *Server) loadRaids() error {
 		if !ok {
 			dim = world.DimensionOverworld
 		}
-		var u [16]byte
-		if raw, err := hex.DecodeString(rec.UUID); err == nil && len(raw) == 16 {
-			copy(u[:], raw)
-		} else {
+		u, uOK := r1809DecodeUUIDHex(rec.UUID)
+		if !uOK {
 			u = newEntityUUID()
 		}
 		mobLimit := len(rec.MobUUIDs)
@@ -176,8 +195,10 @@ func (s *Server) loadRaids() error {
 		}
 		mobIDs := make(map[int32]struct{}, mobLimit)
 		for _, mu := range rec.MobUUIDs[:mobLimit] {
-			if id, found := byUUID[mu]; found {
-				mobIDs[id] = struct{}{}
+			if parsed, ok := r1809DecodeUUIDHex(mu); ok {
+				if id, found := byUUID[parsed]; found {
+					mobIDs[id] = struct{}{}
+				}
 			}
 		}
 		id := rec.ID

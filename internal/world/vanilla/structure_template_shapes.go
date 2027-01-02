@@ -12,6 +12,8 @@ import (
 	"gmcs/internal/registry"
 )
 
+var r1802TemplateWaterSteps = [5][3]int{{0, 1, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}}
+
 // StructureTemplate.placeInWorld retains the liquid replaced by a template
 // and resolves empty or flowing waterlogged blocks against adjacent sources.
 func templateWaterSource(state SurfaceBlock) bool {
@@ -27,7 +29,7 @@ func updateTemplateWater(chunk *GeneratedChunk, world templateWorld, pending [][
 		for _, pos := range pending {
 			x, y, z := pos[0], pos[1], pos[2]
 			found := false
-			for _, step := range [...][3]int{{0, 1, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1}, {-1, 0, 0}} {
+			for _, step := range r1802TemplateWaterSteps {
 				neighbor := [3]int{x + step[0], y + step[1], z + step[2]}
 				if !placedSources[neighbor] && templateWaterSource(world.BlockAt(neighbor[0], neighbor[1], neighbor[2])) {
 					found = true
@@ -51,6 +53,7 @@ func updateTemplateWater(chunk *GeneratedChunk, world templateWorld, pending [][
 }
 
 var templateHorizontalDirections = [...]string{"north", "east", "south", "west"}
+var r1802TemplateWallArms = [4][4]int{{7, 0, 9, 9}, {7, 7, 16, 9}, {7, 7, 9, 16}, {0, 7, 9, 9}}
 
 func templateBlockHasTag(block SurfaceBlock, tag string) bool {
 	id, ok := blockStateIDForPredicate(block)
@@ -134,22 +137,23 @@ func templateFacing(facing string) int {
 }
 
 func templateConnects(state, neighbor SurfaceBlock, dir int) bool {
-	wall := strings.HasSuffix(state.Name, "_wall")
-	fence := strings.HasSuffix(state.Name, "_fence")
-	gate := strings.HasSuffix(neighbor.Name, "_fence_gate")
-	pane := strings.HasSuffix(neighbor.Name, "_glass_pane") || neighbor.Name == "minecraft:glass_pane" || neighbor.Name == "minecraft:iron_bars"
+	sk := r1802ClassifyBlockKind(state.Name)
+	nk := r1802ClassifyBlockKind(neighbor.Name)
+	wall := sk == r1802KindWall
+	fence := sk == r1802KindFence
+	gate := nk == r1802KindFenceGate
+	pane := nk == r1802KindPane
 	if gate && (wall || fence) && (templateFacing(neighbor.Properties["facing"])&1) == (dir&1) {
 		return true
 	}
-	if wall && (strings.HasSuffix(neighbor.Name, "_wall") || pane) || !wall && !fence && pane {
+	if wall && (nk == r1802KindWall || pane) || !wall && !fence && pane {
 		return true
 	}
-	if fence && strings.HasSuffix(neighbor.Name, "_fence") && (state.Name == "minecraft:nether_brick_fence") == (neighbor.Name == "minecraft:nether_brick_fence") {
+	if fence && nk == r1802KindFence && (state.Name == "minecraft:nether_brick_fence") == (neighbor.Name == "minecraft:nether_brick_fence") {
 		return true
 	}
 	// Block.isExceptionForConnection includes leaves, glass blocks, ice and barrier.
-	if strings.HasSuffix(neighbor.Name, "_leaves") || strings.HasSuffix(neighbor.Name, "_glass") || neighbor.Name == "minecraft:glass" ||
-		neighbor.Name == "minecraft:ice" || neighbor.Name == "minecraft:packed_ice" || neighbor.Name == "minecraft:barrier" {
+	if nk == r1802KindLeaves || nk == r1802KindGlass || nk == r1802KindNoConnect {
 		return false
 	}
 	return templateFaceCovers(neighbor, (dir+2)&3, 0, 0, 16, 16)
@@ -163,17 +167,19 @@ func templateStairShape(state SurfaceBlock, world templateWorld, x, y, z int) st
 	if dir < 0 {
 		return "straight"
 	}
-	for _, corner := range [...]struct {
+	stateHalf := state.Properties["half"]
+	stateFacing := state.Properties["facing"]
+	for _, corner := range [2]struct {
 		offset int
 		name   string
 	}{{0, "outer"}, {2, "inner"}} {
 		other := templateDirectionalNeighbor(world, x, y, z, (dir+corner.offset)&3)
 		facing := templateFacing(other.Properties["facing"])
-		if !strings.HasSuffix(other.Name, "_stairs") || other.Properties["half"] != state.Properties["half"] || facing < 0 || (facing&1) == (dir&1) {
+		if !strings.HasSuffix(other.Name, "_stairs") || other.Properties["half"] != stateHalf || facing < 0 || (facing&1) == (dir&1) {
 			continue
 		}
 		blocker := templateDirectionalNeighbor(world, x, y, z, (facing+corner.offset+2)&3)
-		if strings.HasSuffix(blocker.Name, "_stairs") && blocker.Properties["facing"] == state.Properties["facing"] && blocker.Properties["half"] == state.Properties["half"] {
+		if strings.HasSuffix(blocker.Name, "_stairs") && blocker.Properties["facing"] == stateFacing && blocker.Properties["half"] == stateHalf {
 			continue
 		}
 		if facing == (dir+3)&3 {
@@ -188,17 +194,18 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 	if chunk == nil || world == nil || !chunk.InRange(x, y, z) {
 		return
 	}
-	state := chunk.BlockAt(x, y, z)
-	switch {
-	case strings.HasSuffix(state.Name, "_wall"):
+	entries := blockInternSnap.Load().entries
+	entry := r1802BlockEntrySafe(&entries, chunk.BlockIDAt(x, y, z))
+	state := entry.block
+	switch entry.r1802Kind {
+	case r1802KindWall:
 		above := world.BlockAt(x, y+1, z)
 		connected, tall := [4]bool{}, [4]bool{}
-		arms := [4][4]int{{7, 0, 9, 9}, {7, 7, 16, 9}, {7, 7, 9, 16}, {0, 7, 9, 9}}
 		var desired [4]string
 		changed := false
 		for dir, name := range templateHorizontalDirections {
 			connected[dir] = templateConnects(state, templateDirectionalNeighbor(world, x, y, z, dir), dir)
-			arm := arms[dir]
+			arm := r1802TemplateWallArms[dir]
 			tall[dir] = connected[dir] && templateFaceCovers(above, 4, arm[0], arm[1], arm[2], arm[3])
 			val := "none"
 			if tall[dir] {
@@ -231,7 +238,7 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 		}
 		props["up"] = upStr
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
-	case strings.HasSuffix(state.Name, "_fence"), strings.HasSuffix(state.Name, "_pane"), state.Name == "minecraft:iron_bars":
+	case r1802KindFence, r1802KindPane:
 		var desired [4]string
 		changed := false
 		for dir, name := range templateHorizontalDirections {
@@ -252,7 +259,7 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 			props[name] = desired[dir]
 		}
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
-	case strings.HasSuffix(state.Name, "_stairs"):
+	case r1802KindStairs:
 		shape := templateStairShape(state, world, x, y, z)
 		if cur, ok := state.Properties["shape"]; ok && cur == shape {
 			return
@@ -263,7 +270,10 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 		}
 		props["shape"] = shape
 		chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
-	case state.Name == "minecraft:chest" && state.Properties["type"] != "single":
+	case r1802KindChest:
+		if state.Properties["type"] == "single" {
+			return
+		}
 		dir := templateFacing(state.Properties["facing"])
 		if dir < 0 {
 			return
@@ -278,9 +288,9 @@ func refreshTemplateShape(chunk *GeneratedChunk, world templateWorld, x, y, z in
 			props["type"] = "single"
 			chunk.SetBlock(x, y, z, SurfaceBlock{Name: state.Name, Properties: props})
 		}
-	case state.Name == "minecraft:wheat" || state.Name == "minecraft:carrots" || state.Name == "minecraft:potatoes" || state.Name == "minecraft:beetroots":
+	case r1802KindCrop:
 		if world.BlockAt(x, y-1, z).Name != "minecraft:farmland" {
-			chunk.SetBlock(x, y, z, airState)
+			chunk.SetBlockID(x, y, z, blockIDAir)
 		}
 	}
 }

@@ -60,16 +60,33 @@ type TagRegistry struct {
 	Tags     []TagEntry
 }
 
+// r1801PutVarInt writes a VarInt into dst[pos:] and returns the new offset.
+func r1801PutVarInt(dst []byte, pos int, value int32) int {
+	encoded := uint32(value)
+	for encoded > 0x7f {
+		dst[pos] = byte(encoded&0x7f) | 0x80
+		pos++
+		encoded >>= 7
+	}
+	dst[pos] = byte(encoded)
+	return pos + 1
+}
+
+// r1801PutString writes a length-prefixed UTF-8 string into dst[pos:] and returns the new offset.
+func r1801PutString(dst []byte, pos int, value string) int {
+	pos = r1801PutVarInt(dst, pos, int32(len(value)))
+	return pos + copy(dst[pos:], value)
+}
+
 // EncodeBrand 编码 Brand 插件消息（minecraft:brand 通道）。
 func EncodeBrand(brand string) []byte {
 	const channel = "minecraft:brand"
-	size := varIntLen(ConfigPacketIDPluginMessage) +
-		varIntLen(int32(len(channel))) + len(channel) +
-		varIntLen(int32(len(brand))) + len(brand)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(ConfigPacketIDPluginMessage))
-	packet = appendString(packet, channel)
-	packet = appendString(packet, brand)
+	size := 1 + 1 + len(channel) + varIntLen(int32(len(brand))) + len(brand)
+	packet := make([]byte, size)
+	packet[0] = ConfigPacketIDPluginMessage
+	packet[1] = byte(len(channel))
+	pos := 2 + copy(packet[2:], channel)
+	r1801PutString(packet, pos, brand)
 	return packet
 }
 
@@ -79,11 +96,11 @@ func EncodeFeatureFlags(flags []string) []byte {
 	for _, flag := range flags {
 		size += varIntLen(int32(len(flag))) + len(flag)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(ConfigPacketIDFeatureFlags))
-	packet = AppendVarInt(packet, int32(len(flags)))
+	packet := make([]byte, size)
+	pos := r1801PutVarInt(packet, 0, int32(ConfigPacketIDFeatureFlags))
+	pos = r1801PutVarInt(packet, pos, int32(len(flags)))
 	for _, flag := range flags {
-		packet = appendString(packet, flag)
+		pos = r1801PutString(packet, pos, flag)
 	}
 	return packet
 }
@@ -96,13 +113,13 @@ func EncodeKnownPacks(packs []KnownPack) []byte {
 			varIntLen(int32(len(pack.ID))) + len(pack.ID) +
 			varIntLen(int32(len(pack.Version))) + len(pack.Version)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(ConfigPacketIDKnownPacks))
-	packet = AppendVarInt(packet, int32(len(packs)))
+	packet := make([]byte, size)
+	pos := r1801PutVarInt(packet, 0, int32(ConfigPacketIDKnownPacks))
+	pos = r1801PutVarInt(packet, pos, int32(len(packs)))
 	for _, pack := range packs {
-		packet = appendString(packet, pack.Namespace)
-		packet = appendString(packet, pack.ID)
-		packet = appendString(packet, pack.Version)
+		pos = r1801PutString(packet, pos, pack.Namespace)
+		pos = r1801PutString(packet, pos, pack.ID)
+		pos = r1801PutString(packet, pos, pack.Version)
 	}
 	return packet
 }
@@ -117,19 +134,17 @@ func ParseKnownPacksResponse(packet []byte) ([]KnownPack, error) {
 	if err != nil || count < 0 || count > 64 {
 		return nil, fmt.Errorf("invalid known packs count")
 	}
-	packs := make([]KnownPack, 0, count)
+	packs := make([]KnownPack, count)
 	for i := int32(0); i < count; i++ {
-		var pack KnownPack
-		if pack.Namespace, offset, err = readStringAt(packet, offset); err != nil {
+		if packs[i].Namespace, offset, err = readStringAt(packet, offset); err != nil {
 			return nil, fmt.Errorf("read known pack namespace: %w", err)
 		}
-		if pack.ID, offset, err = readStringAt(packet, offset); err != nil {
+		if packs[i].ID, offset, err = readStringAt(packet, offset); err != nil {
 			return nil, fmt.Errorf("read known pack id: %w", err)
 		}
-		if pack.Version, offset, err = readStringAt(packet, offset); err != nil {
+		if packs[i].Version, offset, err = readStringAt(packet, offset); err != nil {
 			return nil, fmt.Errorf("read known pack version: %w", err)
 		}
-		packs = append(packs, pack)
 	}
 	if offset != len(packet) {
 		return nil, fmt.Errorf("trailing data in known packs response")
@@ -143,21 +158,23 @@ func EncodeRegistryData(registry string, entries []RegistryEntry) []byte {
 	size := varIntLen(ConfigPacketIDRegistryData) +
 		varIntLen(int32(len(registry))) + len(registry) +
 		varIntLen(int32(len(entries)))
-	for _, entry := range entries {
-		size += varIntLen(int32(len(entry.Name))) + len(entry.Name) + 1 + len(entry.Data)
+	for i := range entries {
+		size += varIntLen(int32(len(entries[i].Name))) + len(entries[i].Name) + 1 + len(entries[i].Data)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(ConfigPacketIDRegistryData))
-	packet = appendString(packet, registry)
-	packet = AppendVarInt(packet, int32(len(entries)))
-	for _, entry := range entries {
-		packet = appendString(packet, entry.Name)
-		if entry.Data == nil {
-			packet = append(packet, 0x00)
+	packet := make([]byte, size)
+	pos := r1801PutVarInt(packet, 0, int32(ConfigPacketIDRegistryData))
+	pos = r1801PutString(packet, pos, registry)
+	pos = r1801PutVarInt(packet, pos, int32(len(entries)))
+	for i := range entries {
+		pos = r1801PutString(packet, pos, entries[i].Name)
+		if entries[i].Data == nil {
+			packet[pos] = 0x00
+			pos++
 			continue
 		}
-		packet = append(packet, 0x01)
-		packet = append(packet, entry.Data...)
+		packet[pos] = 0x01
+		pos++
+		pos += copy(packet[pos:], entries[i].Data)
 	}
 	return packet
 }
@@ -172,10 +189,12 @@ func EncodeFinishConfiguration() []byte {
 // 标签数据不能从 Known Packs 获取，配置阶段必须完整发送同步注册表的标签。
 func EncodeUpdateTags(registries []TagRegistry) []byte {
 	size := varIntLen(ConfigPacketIDTags) + varIntLen(int32(len(registries)))
-	for _, registry := range registries {
-		size += varIntLen(int32(len(registry.Registry))) + len(registry.Registry) +
-			varIntLen(int32(len(registry.Tags)))
-		for _, tag := range registry.Tags {
+	for i := range registries {
+		reg := &registries[i]
+		size += varIntLen(int32(len(reg.Registry))) + len(reg.Registry) +
+			varIntLen(int32(len(reg.Tags)))
+		for j := range reg.Tags {
+			tag := &reg.Tags[j]
 			size += varIntLen(int32(len(tag.Name))) + len(tag.Name) +
 				varIntLen(int32(len(tag.Entries)))
 			for _, id := range tag.Entries {
@@ -183,17 +202,19 @@ func EncodeUpdateTags(registries []TagRegistry) []byte {
 			}
 		}
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(ConfigPacketIDTags))
-	packet = AppendVarInt(packet, int32(len(registries)))
-	for _, registry := range registries {
-		packet = appendString(packet, registry.Registry)
-		packet = AppendVarInt(packet, int32(len(registry.Tags)))
-		for _, tag := range registry.Tags {
-			packet = appendString(packet, tag.Name)
-			packet = AppendVarInt(packet, int32(len(tag.Entries)))
+	packet := make([]byte, size)
+	pos := r1801PutVarInt(packet, 0, int32(ConfigPacketIDTags))
+	pos = r1801PutVarInt(packet, pos, int32(len(registries)))
+	for i := range registries {
+		reg := &registries[i]
+		pos = r1801PutString(packet, pos, reg.Registry)
+		pos = r1801PutVarInt(packet, pos, int32(len(reg.Tags)))
+		for j := range reg.Tags {
+			tag := &reg.Tags[j]
+			pos = r1801PutString(packet, pos, tag.Name)
+			pos = r1801PutVarInt(packet, pos, int32(len(tag.Entries)))
 			for _, id := range tag.Entries {
-				packet = AppendVarInt(packet, id)
+				pos = r1801PutVarInt(packet, pos, id)
 			}
 		}
 	}

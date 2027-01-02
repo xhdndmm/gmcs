@@ -317,31 +317,54 @@ type r1308BlockSoundEntry struct {
 	step  cachedStaticID
 }
 
-var (
-	r1308BlockSoundMu    sync.RWMutex
-	r1308BlockSoundCache = make(map[uint16]r1308BlockSoundEntry, 128)
-)
+type r1808BlockSoundTableData struct {
+	stateGroup []uint8
+	groups     []r1308BlockSoundEntry
+}
+
+var r1808BlockSoundTable = sync.OnceValue(func() r1808BlockSoundTableData {
+	var maxState uint16
+	for _, def := range registry.BlockStateIDs {
+		if r, ok := registry.BlockStateRangeOf(def); ok && r.End > maxState {
+			maxState = r.End
+		}
+	}
+	stateGroup := make([]uint8, int(maxState)+1)
+	groups := make([]r1308BlockSoundEntry, 1, 48) // index 0 = unknown
+	groupIdx := make(map[string]uint8, 48)
+	for name, def := range registry.BlockStateIDs {
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		group := cachedBlockSoundGroupF45(name)
+		idx, exists := groupIdx[group]
+		if !exists {
+			if len(groups) >= 255 {
+				continue
+			}
+			idx = uint8(len(groups))
+			groupIdx[group] = idx
+			groups = append(groups, r1308BlockSoundEntry{
+				place: r1308CachedSoundID(cachedPlaceSoundNameF45(group)),
+				step:  r1308CachedSoundID(cachedStepSoundNameF45(group)),
+			})
+		}
+		for st := int(r.Start); st <= int(r.End) && st < len(stateGroup); st++ {
+			stateGroup[st] = idx
+		}
+	}
+	return r1808BlockSoundTableData{stateGroup: stateGroup, groups: groups}
+})
 
 func (s *Server) r1308BlockSoundForState(state uint16) (r1308BlockSoundEntry, bool) {
-	r1308BlockSoundMu.RLock()
-	entry, ok := r1308BlockSoundCache[state]
-	r1308BlockSoundMu.RUnlock()
-	if ok {
-		return entry, true
+	t := r1808BlockSoundTable()
+	if int(state) < len(t.stateGroup) {
+		if idx := t.stateGroup[state]; idx > 0 {
+			return t.groups[idx], true
+		}
 	}
-	name, ok := s.blockNameOf(state)
-	if !ok {
-		return r1308BlockSoundEntry{}, false
-	}
-	group := cachedBlockSoundGroupF45(name)
-	entry = r1308BlockSoundEntry{
-		place: r1308CachedSoundID(cachedPlaceSoundNameF45(group)),
-		step:  r1308CachedSoundID(cachedStepSoundNameF45(group)),
-	}
-	r1308BlockSoundMu.Lock()
-	r1308BlockSoundCache[state] = entry
-	r1308BlockSoundMu.Unlock()
-	return entry, true
+	return r1308BlockSoundEntry{}, false
 }
 
 // playBlockPlaceSoundF45 广播方块放置音效（原版 BlockItem.place 的
@@ -620,25 +643,42 @@ func (s *Server) playCampfireCrackleSoundF45(state *campfireState) {
 		r1308FXStaticTable().campfireCrackle, protocol.SoundCategoryBlock, 0.5, 1)
 }
 
-var (
-	r1308CampfireSignalMu    sync.RWMutex
-	r1308CampfireSignalCache = make(map[uint16]bool, 32)
-)
+var r1808CampfireSignalTable = sync.OnceValue(func() []r1808CampfireSignalRange {
+	names := [2]string{"minecraft:campfire", "minecraft:soul_campfire"}
+	ranges := make([]r1808CampfireSignalRange, 0, 2)
+	for _, name := range names {
+		def, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok || r.End < r.Start || r.End-r.Start >= 64 {
+			continue
+		}
+		var mask uint64
+		for st := r.Start; st <= r.End; st++ {
+			if _, props, exists := registry.StateProps(st); exists && props["signal_fire"] == "true" {
+				mask |= 1 << (st - r.Start)
+			}
+		}
+		ranges = append(ranges, r1808CampfireSignalRange{start: r.Start, end: r.End, mask: mask})
+	}
+	return ranges
+})
+
+type r1808CampfireSignalRange struct {
+	start uint16
+	end   uint16
+	mask  uint64
+}
 
 func r1308IsSignalFireState(st uint16) bool {
-	r1308CampfireSignalMu.RLock()
-	sig, ok := r1308CampfireSignalCache[st]
-	r1308CampfireSignalMu.RUnlock()
-	if ok {
-		return sig
+	for _, r := range r1808CampfireSignalTable() {
+		if st >= r.start && st <= r.end {
+			return (r.mask>>(st-r.start))&1 != 0
+		}
 	}
-	if _, props, exists := registry.StateProps(st); exists {
-		sig = props["signal_fire"] == "true"
-	}
-	r1308CampfireSignalMu.Lock()
-	r1308CampfireSignalCache[st] = sig
-	r1308CampfireSignalMu.Unlock()
-	return sig
+	return false
 }
 
 // playCampfireSmokeParticlesF45 广播营火烟雾粒子。信号火（signal_fire=true）

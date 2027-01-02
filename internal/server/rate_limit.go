@@ -42,18 +42,22 @@ type ipBucketTable struct {
 	perSec        float64
 	perSecPerNano float64
 	buckets       map[string]*ipTokenBucket
+	r1803Disabled atomic.Bool
+	r1803Count    atomic.Int64
 }
 
 func newIPBucketTable(burst, perSec float64) *ipBucketTable {
 	if !isFiniteFloat64(burst) || !isFiniteFloat64(perSec) || burst < 0 || perSec < 0 {
 		burst, perSec = 0, 0
 	}
-	return &ipBucketTable{
+	t := &ipBucketTable{
 		burst:         burst,
 		perSec:        perSec,
 		perSecPerNano: perSec * 1e-9,
 		buckets:       make(map[string]*ipTokenBucket, 64),
 	}
+	t.r1803Disabled.Store(burst <= 0 || perSec <= 0)
+	return t
 }
 
 func (t *ipBucketTable) configure(burst, perSec float64) {
@@ -64,12 +68,14 @@ func (t *ipBucketTable) configure(burst, perSec float64) {
 	t.burst = burst
 	t.perSec = perSec
 	t.perSecPerNano = perSec * 1e-9
+	t.r1803Disabled.Store(burst <= 0 || perSec <= 0)
 	clear(t.buckets)
+	t.r1803Count.Store(0)
 	t.mu.Unlock()
 }
 
 func (t *ipBucketTable) allow(ip string, now time.Time) bool {
-	if ip == "" {
+	if ip == "" || t.r1803Disabled.Load() {
 		return true
 	}
 	t.mu.Lock()
@@ -86,6 +92,7 @@ func (t *ipBucketTable) allow(ip string, now time.Time) bool {
 			tokens:   t.burst - 1,
 			lastTime: now,
 		}
+		t.r1803Count.Store(int64(len(t.buckets)))
 		t.mu.Unlock()
 		return true
 	}
@@ -113,6 +120,7 @@ func (t *ipBucketTable) evictLocked(now time.Time) {
 		}
 	}
 	if len(t.buckets) < maxTrackedRateLimitIPs {
+		t.r1803Count.Store(int64(len(t.buckets)))
 		return
 	}
 	// 极端洪泛下若全部条目均未过期，按最久未活跃优先淘汰健康桶（tokens >= 1），
@@ -142,18 +150,16 @@ func (t *ipBucketTable) evictLocked(now time.Time) {
 			break
 		}
 	}
+	t.r1803Count.Store(int64(len(t.buckets)))
 }
 
 func (t *ipBucketTable) trackedCount() int {
-	t.mu.Lock()
-	n := len(t.buckets)
-	t.mu.Unlock()
-	return n
+	return int(t.r1803Count.Load())
 }
 
 // isDepleted 仅检查该 IP 令牌桶是否已耗尽（不消耗令牌），用于鉴权失败限流判定。
 func (t *ipBucketTable) isDepleted(ip string, now time.Time) bool {
-	if ip == "" {
+	if ip == "" || t.r1803Disabled.Load() || t.r1803Count.Load() == 0 {
 		return false
 	}
 	t.mu.Lock()

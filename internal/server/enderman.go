@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 
 	"gmcs/internal/item"
 	"gmcs/internal/protocol"
@@ -98,10 +99,36 @@ func endermanHoldableState(state uint16) bool {
 	return registry.BlockTagContains("minecraft:enderman_holdable", state)
 }
 
+var r1806EndermanDefaultStates = sync.OnceValue(func() map[uint16]uint16 {
+	m := make(map[uint16]uint16, 32)
+	for name, defaultState := range registry.BlockStateIDs {
+		if !registry.BlockNameInTag("minecraft:enderman_holdable", name) {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(defaultState); ok {
+			for st := r.Start; st <= r.End; st++ {
+				m[st] = defaultState
+				if st == r.End {
+					break
+				}
+			}
+		} else {
+			m[defaultState] = defaultState
+		}
+	}
+	return m
+})
+
 // endermanDefaultCarriedState 返回方块默认状态 ID（原版拾取时保存
 // Block.defaultBlockState()，例如雪地草方块会变成普通草方块、仙人掌
 // age 归零）。未知方块返回 0。
 func endermanDefaultCarriedState(state uint16) uint16 {
+	if state == world.AirBlock {
+		return 0
+	}
+	if def, ok := r1806EndermanDefaultStates()[state]; ok {
+		return def
+	}
 	name, ok := registry.BlockNameByState(state)
 	if !ok {
 		return 0
@@ -247,8 +274,9 @@ func (s *Server) tickEndermanTeleport(m *mob) (env mobEnvironment, teleported bo
 		return mobEnvironment{}, false
 	}
 	// F45：起点与终点各广播一簇 portal 粒子。
-	packets := [][]byte{protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
-		protocol.SoundCategoryHostile, m.ID, 1, 1, 0)}
+	packets := make([][]byte, 1, 3)
+	packets[0] = protocol.EncodeEntitySoundEffect(s.soundEndermanTeleport,
+		protocol.SoundCategoryHostile, m.ID, 1, 1, 0)
 	if packet := endermanTeleportParticlePacketF45(fromX, fromY, fromZ); packet != nil {
 		packets = append(packets, packet)
 	}
