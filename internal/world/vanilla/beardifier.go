@@ -268,8 +268,12 @@ func beardKernelOffset(dx, dy, dz, height int) float64 {
 	if !beardKernelInRange(x) || !beardKernelInRange(y) || !beardKernelInRange(z) {
 		return 0
 	}
+	idx := uint((z*beardKernelSize+x)*beardKernelSize + y)
+	if idx >= uint(len(beardKernelTable)) {
+		return 0
+	}
 	d := float64(height) + 0.5
-	kernel := float64(beardKernelTable[(z*beardKernelSize+x)*beardKernelSize+y])
+	kernel := float64(beardKernelTable[idx])
 	factor := -d * invSqrtApprox((float64(dx*dx)+d*d+float64(dz*dz))/2) / 2
 	return factor * kernel
 }

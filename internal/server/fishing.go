@@ -468,6 +468,27 @@ var fishingWaterFluidBlocks = map[string]bool{
 	"minecraft:bubble_column": true,
 }
 
+var r1508FishingWaterStateIDs = sync.OnceValue(func() map[uint16]bool {
+	ids := make(map[uint16]bool, 32)
+	for name := range fishingWaterFluidBlocks {
+		id, ok := registry.BlockStateIDs[name]
+		if !ok {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(id); ok && r.Name == name {
+			for s := r.Start; s <= r.End; s++ {
+				ids[s] = true
+				if s == r.End {
+					break
+				}
+			}
+		} else {
+			ids[id] = true
+		}
+	}
+	return ids
+})
+
 // fishingWaterAt 报告坐标中心是否处于水或水下方块（任意 level）。
 // waterlogged 固体不在此列：它们的碰撞形状会阻止浮标进入，若按水处理会把
 // 浮标高度贴到方块内部；open_water 谓词另行按 source+空碰撞判定。
@@ -487,8 +508,7 @@ func fishingWaterAt(w *world.World, x, y, z float64) bool {
 	if registry.IsWaterloggedState(state) && !registry.BlockStateCollides(state) {
 		return true
 	}
-	name, ok := registry.BlockNameByState(state)
-	return ok && fishingWaterFluidBlocks[name]
+	return r1508FishingWaterStateIDs()[state]
 }
 
 // fishingWaitTicks 返回下一次咬钩的等待 tick（原版 100–599，鱼饵每级 −100）。
@@ -688,8 +708,7 @@ func fishingOpenWaterState(state uint16) bool {
 	if info, ok := fluidInfoForFlow(state); ok {
 		return info.name == waterBlockName && info.source
 	}
-	name, ok := registry.BlockNameByState(state)
-	return ok && fishingWaterFluidBlocks[name]
+	return r1508FishingWaterStateIDs()[state]
 }
 
 // fishingOpenWater 复刻原版 FishingHook.isOpenWater 的方块谓词：以浮标
@@ -862,24 +881,32 @@ func (s *Server) rollFishingLootLuck(luck float64, openWater bool) item.Stack {
 	return stack
 }
 
+var r1508TreasureEnchantCache sync.Map // int32 -> []int32
+
 // fishingTreasureEnchantCandidates 返回原版 treasure 表 enchant_randomly 的
 // 候选附魔池：附魔书使用 #minecraft:on_random_loot 标签（原版带 options
 // 时不再额外过滤诅咒）；弓/鱼竿等普通物品只取 supported_items 命中且
 // 非诅咒的附魔（原版 enchant_randomly 无 options 时的 canEnchant 过滤）。
 func fishingTreasureEnchantCandidates(itemID int32) []int32 {
+	if cached, ok := r1508TreasureEnchantCache.Load(itemID); ok {
+		return cached.([]int32)
+	}
+	var candidates []int32
 	if registry.HasStoredEnchantments(itemID) {
-		return append([]int32(nil),
+		candidates = append([]int32(nil),
 			registry.SyncTagEntries("minecraft:enchantment", "minecraft:on_random_loot")...)
-	}
-	candidates := make([]int32, 0, len(registry.EnchantmentNames))
-	for id := int32(0); id < int32(len(registry.EnchantmentNames)); id++ {
-		if registry.EnchantmentIsCurse(id) {
-			continue
+	} else {
+		candidates = make([]int32, 0, len(registry.EnchantmentNames))
+		for id := int32(0); id < int32(len(registry.EnchantmentNames)); id++ {
+			if registry.EnchantmentIsCurse(id) {
+				continue
+			}
+			if registry.EnchantmentSupported(id, itemID) {
+				candidates = append(candidates, id)
+			}
 		}
-		if registry.EnchantmentSupported(id, itemID) {
-			candidates = append(candidates, id)
-		}
 	}
+	r1508TreasureEnchantCache.Store(itemID, candidates)
 	return candidates
 }
 

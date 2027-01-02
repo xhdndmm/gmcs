@@ -441,51 +441,7 @@ func decodeKineticWeapon(packet []byte, offset int) (int, error) {
 // either(GAME_PROFILE, Partial) 后跟 PlayerSkin.Patch。只做边界校验与跳过，
 // 语义校验由 item.ParseProfilePayload 在保存组件时执行。
 func decodeResolvableProfile(packet []byte, offset int) (int, error) {
-	readBool := func() (bool, error) {
-		if offset >= len(packet) || packet[offset] > 1 {
-			return false, fmt.Errorf("invalid profile boolean")
-		}
-		value := packet[offset] == 1
-		offset++
-		return value, nil
-	}
-	readString := func() error {
-		_, next, err := readStringAt(packet, offset)
-		if err != nil {
-			return err
-		}
-		offset = next
-		return nil
-	}
-	readProperties := func() error {
-		count, next, err := decodeVarIntAt(packet, offset)
-		if err != nil {
-			return err
-		}
-		if count < 0 || count > 16 {
-			return fmt.Errorf("invalid profile property count %d", count)
-		}
-		offset = next
-		for i := int32(0); i < count; i++ {
-			if err := readString(); err != nil {
-				return err
-			}
-			if err := readString(); err != nil {
-				return err
-			}
-			signed, err := readBool()
-			if err != nil {
-				return err
-			}
-			if signed {
-				if err := readString(); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	full, err := readBool()
+	full, offset, err := r1501ReadProfileBool(packet, offset)
 	if err != nil {
 		return offset, err
 	}
@@ -494,23 +450,26 @@ func decodeResolvableProfile(packet []byte, offset int) (int, error) {
 			return offset, fmt.Errorf("truncated profile uuid")
 		}
 		offset += 16
-		if err := readString(); err != nil {
+		_, offset, err = r1501SkipStringAt(packet, offset)
+		if err != nil {
 			return offset, err
 		}
 	} else {
-		hasName, err := readBool()
+		hasName, next, err := r1501ReadProfileBool(packet, offset)
 		if err != nil {
-			return offset, err
+			return next, err
 		}
+		offset = next
 		if hasName {
-			if err := readString(); err != nil {
+			if _, offset, err = r1501SkipStringAt(packet, offset); err != nil {
 				return offset, err
 			}
 		}
-		hasUUID, err := readBool()
+		hasUUID, next, err := r1501ReadProfileBool(packet, offset)
 		if err != nil {
-			return offset, err
+			return next, err
 		}
+		offset = next
 		if hasUUID {
 			if offset+16 > len(packet) {
 				return offset, fmt.Errorf("truncated partial profile uuid")
@@ -518,22 +477,63 @@ func decodeResolvableProfile(packet []byte, offset int) (int, error) {
 			offset += 16
 		}
 	}
-	if err := readProperties(); err != nil {
+	count, offset, err := decodeVarIntAt(packet, offset)
+	if err != nil {
 		return offset, err
+	}
+	if count < 0 || count > 16 {
+		return offset, fmt.Errorf("invalid profile property count %d", count)
+	}
+	for i := int32(0); i < count; i++ {
+		if _, offset, err = r1501SkipStringAt(packet, offset); err != nil {
+			return offset, err
+		}
+		if _, offset, err = r1501SkipStringAt(packet, offset); err != nil {
+			return offset, err
+		}
+		signed, next, err := r1501ReadProfileBool(packet, offset)
+		if err != nil {
+			return next, err
+		}
+		offset = next
+		if signed {
+			if _, offset, err = r1501SkipStringAt(packet, offset); err != nil {
+				return offset, err
+			}
+		}
 	}
 	// PlayerSkin.Patch：body/cape/elytra/model 四个 optional<ResourceLocation>。
 	for i := 0; i < 4; i++ {
-		present, err := readBool()
+		present, next, err := r1501ReadProfileBool(packet, offset)
 		if err != nil {
-			return offset, err
+			return next, err
 		}
+		offset = next
 		if present {
-			if err := readString(); err != nil {
+			if _, offset, err = r1501SkipStringAt(packet, offset); err != nil {
 				return offset, err
 			}
 		}
 	}
 	return offset, nil
+}
+
+func r1501SkipStringAt(packet []byte, offset int) (int, int, error) {
+	length, next, err := decodeVarIntAt(packet, offset)
+	if err != nil {
+		return 0, offset, err
+	}
+	if length < 0 || int(length) > len(packet)-next {
+		return 0, offset, fmt.Errorf("string length %d out of range", length)
+	}
+	return int(length), next + int(length), nil
+}
+
+func r1501ReadProfileBool(packet []byte, offset int) (bool, int, error) {
+	if offset >= len(packet) || packet[offset] > 1 {
+		return false, offset, fmt.Errorf("invalid profile boolean")
+	}
+	return packet[offset] == 1, offset + 1, nil
 }
 
 // decodeCustomModelData 跳过 CustomModelData.STREAM_CODEC 负载：

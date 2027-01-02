@@ -96,13 +96,15 @@ type lootPool struct {
 
 // lootEntry 是池中的一个条目；Children 仅用于 alternatives/group。
 type lootEntry struct {
-	Type       string
-	Name       string
-	Weight     int32
-	Quality    int32
-	Children   []lootEntry
-	Functions  []lootFunction
-	Conditions []lootCondition
+	Type              string
+	Name              string
+	Weight            int32
+	Quality           int32
+	Children          []lootEntry
+	Functions         []lootFunction
+	Conditions        []lootCondition
+	r1507ItemID       int32
+	r1507ItemResolved bool
 }
 
 // lootFunction 是解析后的战利品函数；Raw 保留原始 JSON 对象供扩展/回退使用。
@@ -243,6 +245,12 @@ func parseLootEntry(wire lootEntryJSON, depth int) (lootEntry, error) {
 		if wire.Name == "" {
 			return lootEntry{}, fmt.Errorf("minecraft:item 条目缺少 name")
 		}
+		if stack, err := item.FromName(wire.Name, 1); err == nil {
+			entry.r1507ItemID = stack.ItemID
+		} else {
+			entry.r1507ItemID = -1
+		}
+		entry.r1507ItemResolved = true
 	case lootEntryEmpty:
 	case lootEntryTag:
 		entry.Name = normalizeLootItemTag(wire.Name)
@@ -596,7 +604,40 @@ func selectLootEntry(server *Server, entries []lootEntry, ctx lootRollContext) (
 	if len(entries) == 0 {
 		return lootEntry{}, false
 	}
+	if len(entries) == 1 {
+		total := lootEntryWeight(entries[0], ctx.Luck)
+		_ = server.nextInt(int(total))
+		return entries[0], true
+	}
 	var total int64
+	if ctx.Luck == 0 {
+		for i := range entries {
+			w := int64(entries[i].Weight)
+			if w < 1 {
+				w = 1
+			} else if w > int64(lootMaxInt32) {
+				w = int64(lootMaxInt32)
+			}
+			total += w
+		}
+		if total > int64(lootMaxInt32) {
+			total = int64(lootMaxInt32)
+		}
+		roll := int64(server.nextInt(int(total)))
+		for i := range entries {
+			w := int64(entries[i].Weight)
+			if w < 1 {
+				w = 1
+			} else if w > int64(lootMaxInt32) {
+				w = int64(lootMaxInt32)
+			}
+			roll -= w
+			if roll < 0 {
+				return entries[i], true
+			}
+		}
+		return entries[len(entries)-1], true
+	}
 	for i := range entries {
 		total += lootEntryWeight(entries[i], ctx.Luck)
 	}
@@ -836,6 +877,13 @@ func appendLootEntryStacksAfterConditions(dst []item.Stack, server *Server, entr
 	start := len(dst)
 	switch entry.Type {
 	case lootEntryItem:
+		if entry.r1507ItemResolved {
+			if entry.r1507ItemID < 0 {
+				return dst
+			}
+			dst = append(dst, item.Stack{ItemID: entry.r1507ItemID, Count: 1})
+			break
+		}
 		stack, err := item.FromName(entry.Name, 1)
 		if err != nil {
 			// 未知/不合法的物品名直接跳过，避免数据包错误导致 panic。
@@ -852,11 +900,11 @@ func appendLootEntryStacksAfterConditions(dst []item.Stack, server *Server, entr
 		dst = append(dst, stack)
 	case lootEntryAlternatives:
 		for i := range entry.Children {
-			child := entry.Children[i]
+			child := &entry.Children[i]
 			if !lootConditionsPass(server, child.Conditions, ctx) {
 				continue
 			}
-			dst = appendLootEntryStacksAfterConditions(dst, server, child, ctx)
+			dst = appendLootEntryStacksAfterConditions(dst, server, *child, ctx)
 			break
 		}
 		if len(dst) == start {

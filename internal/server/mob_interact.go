@@ -160,8 +160,32 @@ func r1201OutOfMobInteractRange(px, py, pz, mx, my, mz, maxHoriz, maxVert float6
 	if math.Abs(dx) > maxHoriz || math.Abs(dz) > maxHoriz {
 		return true
 	}
-	return math.Hypot(dx, dz) > maxHoriz
+	return dx*dx+dz*dz > maxHoriz*maxHoriz
 }
+
+type r1508MobArmorCache struct {
+	horseArmor    map[int32]bool
+	nautilusArmor map[int32]bool
+}
+
+var r1508MobArmorIDs = sync.OnceValue(func() r1508MobArmorCache {
+	c := r1508MobArmorCache{
+		horseArmor:    make(map[int32]bool, 8),
+		nautilusArmor: make(map[int32]bool, 8),
+	}
+	for _, name := range registry.ItemNames() {
+		if strings.HasSuffix(name, "_horse_armor") {
+			if id, ok := registry.ItemIDs[name]; ok {
+				c.horseArmor[id] = true
+			}
+		} else if strings.HasSuffix(name, "_nautilus_armor") {
+			if id, ok := registry.ItemIDs[name]; ok {
+				c.nautilusArmor[id] = true
+			}
+		}
+	}
+	return c
+})
 
 func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 	if stack.IsEmpty() {
@@ -177,11 +201,9 @@ func mobBodyEquipmentAllowed(kind mobKind, stack item.Stack) bool {
 		// 物品标签（16 种颜色的挽具），不是 SADDLE 槽。
 		return registry.ItemInTag("minecraft:harnesses", stack.ItemID)
 	case mobHorse, mobZombieHorse:
-		name, ok := registry.ItemName(stack.ItemID)
-		return ok && strings.HasSuffix(name, "_horse_armor")
+		return r1508MobArmorIDs().horseArmor[stack.ItemID]
 	case mobNautilus, mobZombieNautilus:
-		name, ok := registry.ItemName(stack.ItemID)
-		return ok && strings.HasSuffix(name, "_nautilus_armor")
+		return r1508MobArmorIDs().nautilusArmor[stack.ItemID]
 	}
 	return false
 }
@@ -1308,7 +1330,7 @@ func (s *Server) tryTransferLeashToMob(player *session, details protocol.Interac
 			continue
 		}
 		dx, dz := other.X-target.X, other.Z-target.Z
-		if math.Abs(dx) > 10 || math.Abs(dz) > 10 || math.Hypot(dx, dz) > 10 {
+		if math.Abs(dx) > 10 || math.Abs(dz) > 10 || dx*dx+dz*dz > 100 {
 			continue
 		}
 		other.LeashHolder = target.UUID

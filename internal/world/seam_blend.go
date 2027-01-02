@@ -259,18 +259,20 @@ func (w *World) blendGeneratedChunkSeams(chunk *Chunk) {
 	}
 	offsets := [4][2]int{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
 	var neighbors seamBlendNeighbors
+	w.mu.RLock()
 	for i, off := range offsets {
-		nx, nz := chunk.X+off[0], chunk.Z+off[1]
-		pos := ChunkPos{X: nx, Z: nz}
-		w.mu.RLock()
-		n := w.chunks[pos]
-		w.mu.RUnlock()
-		if n == nil && w.dir != "" {
-			if loaded, err := LoadChunk(w.dir, nx, nz); err == nil && loaded != nil {
-				n = loaded
+		neighbors[i] = w.chunks[ChunkPos{X: chunk.X + off[0], Z: chunk.Z + off[1]}]
+	}
+	w.mu.RUnlock()
+	if w.dir != "" {
+		for i, off := range offsets {
+			if neighbors[i] != nil {
+				continue
+			}
+			if loaded, err := LoadChunk(w.dir, chunk.X+off[0], chunk.Z+off[1]); err == nil && loaded != nil {
+				neighbors[i] = loaded
 			}
 		}
-		neighbors[i] = n
 	}
 	BlendChunkSeams(chunk, neighbors)
 }

@@ -61,35 +61,31 @@ func pathSupportingState(state uint16) bool {
 // surfacePathFeet 从列顶向下寻找最近的真实支撑方块，并确认脚部格没有
 // 碰撞阻挡（高草、花、火把、铁轨等空碰撞装置可以穿过）。
 func surfacePathFeet(w *World, x, z int, waterAllowed bool) (int, bool) {
-	column, ok := w.ColumnAt(x, z)
-	if !ok || !column.HasTop || !column.HasSolid {
+	chunk, err := w.Chunk(x>>4, z>>4)
+	if err != nil {
 		return 0, false
 	}
-	if registry.IsLavaState(column.TopState) {
-		return 0, false
+	lx, lz := x&15, z&15
+	index := (lz << 4) | lx
+	chunk.mu.RLock()
+	var col Column
+	hasCol := false
+	if chunk.heights != nil {
+		topValue := chunk.heights.top[index]
+		solidValue := chunk.heights.solid[index]
+		if topValue != 0 && solidValue != 0 {
+			col = chunk.columnFromValuesLocked(lx, lz, topValue, solidValue)
+			hasCol = true
+		}
 	}
-	if registry.IsWaterState(column.TopState) {
-		if !waterAllowed {
-			return 0, false
-		}
-		return column.TopY + 1, true
+	if !hasCol {
+		chunk.mu.RUnlock()
+		col = chunk.Column(lx, lz)
+		chunk.mu.RLock()
 	}
-	for y := column.TopY; y >= WorldMinY; y-- {
-		state := w.BlockAtNoLoad(x, y, z)
-		if registry.IsWaterState(state) || registry.IsLavaState(state) {
-			return 0, false
-		}
-		if !pathSupportingState(state) {
-			continue
-		}
-		feet := y + 1
-		feetState := w.BlockAtNoLoad(x, feet, z)
-		if feetState != AirBlock && len(registry.BlockStateShape(feetState)) != 0 {
-			return 0, false
-		}
-		return feet, true
-	}
-	return 0, false
+	feet, ok := chunk.surfacePathFeetLocked(lx, lz, col, waterAllowed)
+	chunk.mu.RUnlock()
+	return feet, ok
 }
 
 // SurfacePathGrid 返回基于世界高度列缓存的行走网格：

@@ -378,6 +378,33 @@ func appendMerchantItemCost(dst []byte, stack item.Stack) []byte {
 	return protocol.AppendVarInt(dst, 0) // expected components 数量
 }
 
+// r1507EncodeMerchantOffers serializes merchant offers into a slice of byte
+// slices backed by one contiguous buffer, avoiding per-offer heap allocations.
+func r1507EncodeMerchantOffers(offers []merchantOffer, heroLevel, reputation int32) [][]byte {
+	n := len(offers)
+	if n == 0 {
+		return nil
+	}
+	var ranges [16][2]int
+	var rangeSlice [][2]int
+	if n <= len(ranges) {
+		rangeSlice = ranges[:n]
+	} else {
+		rangeSlice = make([][2]int, n)
+	}
+	buf := make([]byte, 0, n*40)
+	for i := range offers {
+		start := len(buf)
+		buf = appendMerchantOfferWithReputation(buf, offers[i], heroLevel, reputation)
+		rangeSlice[i] = [2]int{start, len(buf)}
+	}
+	encoded := make([][]byte, n)
+	for i, r := range rangeSlice {
+		encoded[i] = buf[r[0]:r[1]]
+	}
+	return encoded
+}
+
 // sendMerchantOffers 把窗口报价按 merchantHeroLevelForKind 计算的实际
 // 村庄英雄等级调整后发给客户端（流浪商人恒为 0）。交易结算使用同一套
 // merchantAdjustedBuy，因此客户端显示的数量与实际扣除一致；同时把当前
@@ -390,13 +417,9 @@ func (s *Server) sendMerchantOffers(player *session, state *merchantState) {
 	state.mu.Lock()
 	state.heroLevel = heroLevel
 	reputation := state.reputation
-	offers := cloneMerchantOffers(state.offers)
 	level, xp := state.level, state.xp
+	encoded := r1507EncodeMerchantOffers(state.offers, heroLevel, reputation)
 	state.mu.Unlock()
-	encoded := make([][]byte, 0, len(offers))
-	for _, offer := range offers {
-		encoded = append(encoded, appendMerchantOfferWithReputation(nil, offer, heroLevel, reputation))
-	}
 	// 流浪商人的 Merchant.canRestock 保持默认 false（反编译 dvk.gV）：
 	// 报价售罄后不会补货；村民仍可补货。
 	canRestock := kind == mobVillager

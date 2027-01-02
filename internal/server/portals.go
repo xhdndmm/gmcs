@@ -395,12 +395,33 @@ func (s *Server) tryPlaceEnderEye(player *session, w *world.World, x, y, z int, 
 	return true
 }
 
+var r1508EndPortalFrameEyeStates = sync.OnceValue(func() map[uint16]bool {
+	states := make(map[uint16]bool, 4)
+	id, ok := registry.BlockStateIDs["minecraft:end_portal_frame"]
+	if !ok {
+		return states
+	}
+	r, ok := registry.BlockStateRangeOf(id)
+	if !ok || r.Name != "minecraft:end_portal_frame" {
+		return states
+	}
+	for s := r.Start; s <= r.End; s++ {
+		if name, props, ok := registry.StateProps(s); ok && name == "minecraft:end_portal_frame" && props["eye"] == "true" {
+			states[s] = true
+		}
+		if s == r.End {
+			break
+		}
+	}
+	return states
+})
+
 // endPortalRingComplete 报告以 (centerX, y, centerZ) 为中心的 12 个末地传送门
 // 框是否都已填充眼睛。
 func (s *Server) endPortalRingComplete(w *world.World, centerX, y, centerZ int) bool {
+	eyeStates := r1508EndPortalFrameEyeStates()
 	for _, offset := range endPortalFrameOffsets {
-		name, props, ok := registry.StateProps(w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1]))
-		if !ok || name != "minecraft:end_portal_frame" || props["eye"] != "true" {
+		if !eyeStates[w.BlockAtNoLoad(centerX+offset[0], y, centerZ+offset[1])] {
 			return false
 		}
 	}
@@ -716,18 +737,21 @@ func (s *Server) netherPortalDestination(from world.Dimension, x, y, z float64) 
 // 门内走出的落点，避免实体传送后仍站在传送门方块里）。
 func netherPortalExitPosition(w *world.World, x, y, z float64) (float64, float64, float64) {
 	bx, by, bz := int(math.Floor(x)), int(math.Floor(y)), int(math.Floor(z))
-	name, props, ok := registry.StateProps(w.BlockAtNoLoad(bx, by, bz))
-	if !ok || name != "minecraft:nether_portal" {
-		return x, y, z
-	}
-	dx, dz := 1.0, 0.0
-	if props["axis"] == "x" {
+	state := w.BlockAtNoLoad(bx, by, bz)
+	initPortalStates()
+	var dx, dz float64
+	switch {
+	case hasNetherPortalX && state == netherPortalStateX:
 		dx, dz = 0.0, 1.0
+	case hasNetherPortalZ && state == netherPortalStateZ:
+		dx, dz = 1.0, 0.0
+	default:
+		return x, y, z
 	}
 	// 优先选择头脚 2 格无碰撞且脚下有安全支撑方块的一侧，避免落地窒息或踏空掉入岩浆/虚空。
 	var airFallbackX, airFallbackZ float64
 	hasAirFallback := false
-	for _, dir := range []float64{1, -1} {
+	for _, dir := range [2]float64{1, -1} {
 		ox, oz := x+dx*dir, z+dz*dir
 		obx, oby, obz := int(math.Floor(ox)), int(math.Floor(y)), int(math.Floor(oz))
 		feetClear := !registry.BlockStateCollides(w.BlockAtNoLoad(obx, oby, obz))
@@ -1004,16 +1028,16 @@ func netherPortalAxisAt(w *world.World, x, y, z float64) string {
 	if w == nil {
 		return "x"
 	}
+	initPortalStates()
 	bx, bz := int(math.Floor(x)), int(math.Floor(z))
-	for _, dy := range []float64{0, 1} {
+	for _, dy := range [2]float64{0, 1} {
 		state := w.BlockAtNoLoad(bx, int(math.Floor(y+dy)), bz)
-		if !isNetherPortalState(state) {
-			continue
-		}
-		if _, props, ok := registry.StateProps(state); ok && props["axis"] == "z" {
+		if hasNetherPortalZ && state == netherPortalStateZ {
 			return "z"
 		}
-		return "x"
+		if hasNetherPortalX && state == netherPortalStateX {
+			return "x"
+		}
 	}
 	return "x"
 }

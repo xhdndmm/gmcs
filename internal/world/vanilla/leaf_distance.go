@@ -453,8 +453,12 @@ func updateTreeVine(chunk *GeneratedChunk, world *featureWorld, x, y, z int) {
 		if vine.Properties[dir.name] != "true" {
 			continue
 		}
-		support := treeViewBlockAt(chunk, world, x+dir.dx, y+dir.dy, z+dir.dz)
-		if vineSupport(support, dir) || dir.dy == 0 && aboveIsVine && above.Properties[dir.name] == "true" {
+		supportID := treeViewBlockIDAt(chunk, world, x+dir.dx, y+dir.dy, z+dir.dz)
+		supported := false
+		if supportID != blockIDAir {
+			supported = vineSupport(SurfaceBlockByID(supportID), dir)
+		}
+		if supported || dir.dy == 0 && aboveIsVine && above.Properties[dir.name] == "true" {
 			faces++
 			continue
 		}

@@ -42,7 +42,7 @@ type MapPatch struct {
 // EncodeMapItemData 编码地图更新。icons 为 nil 时不发送图标数组；
 // patch 为 nil 时不发送颜色补丁。
 func EncodeMapItemData(mapID int32, scale int8, locked bool, icons []MapIcon, patch *MapPatch) []byte {
-	size := varIntLen(PlayPacketIDMapItemData) + varIntLen(mapID) + 2
+	size := 1 + varIntLen(mapID) + 2
 	if icons == nil {
 		size++
 	} else {
@@ -59,35 +59,49 @@ func EncodeMapItemData(mapID int32, scale int8, locked bool, icons []MapIcon, pa
 	} else {
 		size += 4 + varIntLen(int32(len(patch.Colors))) + len(patch.Colors)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDMapItemData))
-	packet = AppendVarInt(packet, mapID)
-	packet = append(packet, byte(scale))
-	packet = AppendBool(packet, locked)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDMapItemData
+	off := r1501PutVarInt(packet, 1, mapID)
+	packet[off] = byte(scale)
+	if locked {
+		packet[off+1] = 1
+	}
+	off += 2
 	if icons == nil {
-		packet = AppendBool(packet, false)
+		packet[off] = 0
+		off++
 	} else {
-		packet = AppendBool(packet, true)
-		packet = AppendVarInt(packet, int32(len(icons)))
+		packet[off] = 1
+		off = r1501PutVarInt(packet, off+1, int32(len(icons)))
 		for _, icon := range icons {
-			packet = AppendVarInt(packet, icon.Type)
-			packet = append(packet, byte(icon.X), byte(icon.Z), byte(icon.Direction))
+			off = r1501PutVarInt(packet, off, icon.Type)
+			packet[off] = byte(icon.X)
+			packet[off+1] = byte(icon.Z)
+			packet[off+2] = byte(icon.Direction)
+			off += 3
 			if icon.DisplayName == nil {
-				packet = AppendBool(packet, false)
+				packet[off] = 0
+				off++
 			} else {
-				packet = AppendBool(packet, true)
-				packet = append(packet, icon.DisplayName...)
+				packet[off] = 1
+				off++
+				off += copy(packet[off:], icon.DisplayName)
 			}
 		}
 	}
 	if patch == nil || patch.Columns == 0 || patch.Rows == 0 || len(patch.Colors) != int(patch.Columns)*int(patch.Rows) {
 		// 颜色补丁的 Optional 没有独立 present 布尔：首个 width 字节为 0
 		// 表示不存在（官方 fmw$c codec）。
-		return append(packet, 0)
+		packet[off] = 0
+		return packet
 	}
 	// 字段顺序是 width、height、startX、startY；随后是带 VarInt 长度前缀
 	// 的颜色数组。
-	packet = append(packet, patch.Columns, patch.Rows, patch.X, patch.Z)
-	packet = AppendVarInt(packet, int32(len(patch.Colors)))
-	return append(packet, patch.Colors...)
+	packet[off] = patch.Columns
+	packet[off+1] = patch.Rows
+	packet[off+2] = patch.X
+	packet[off+3] = patch.Z
+	off = r1501PutVarInt(packet, off+4, int32(len(patch.Colors)))
+	copy(packet[off:], patch.Colors)
+	return packet
 }

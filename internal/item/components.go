@@ -851,6 +851,9 @@ func readVarInt(data []byte, offset int) (int32, int, error) {
 	if offset < 0 || offset > len(data) {
 		return 0, offset, fmt.Errorf("varint offset out of range")
 	}
+	if offset < len(data) && data[offset] < 0x80 {
+		return int32(data[offset]), offset + 1, nil
+	}
 	value, size, err := protocol.DecodeVarInt(data[offset:])
 	if err != nil {
 		return 0, offset, err
@@ -1054,27 +1057,6 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 		copy(data, entry.Data)
 		merged = append(merged, RawComponent{ID: entry.ID, Data: data})
 	}
-	// merged already contains fresh copies of new entries and existing read-only
-	// slices from s.Components; sort/dedup in place without re-copying payloads.
-	slices.SortStableFunc(merged, func(a, b RawComponent) int {
-		switch {
-		case a.ID < b.ID:
-			return -1
-		case a.ID > b.ID:
-			return 1
-		}
-		return 0
-	})
-	dedup := merged[:0]
-	for _, entry := range merged {
-		if n := len(dedup); n > 0 && dedup[n-1].ID == entry.ID {
-			continue
-		}
-		dedup = append(dedup, entry)
-	}
-	if len(dedup) == 0 {
-		dedup = nil
-	}
 	clone := s
 	if baseNormalized {
 		if len(merged) == 0 {
@@ -1092,7 +1074,26 @@ func (s Stack) WithRawComponents(entries []RawComponent) Stack {
 			clone.Components = merged
 		}
 	} else {
-		clone.Components = normalizeComponents(merged)
+		slices.SortStableFunc(merged, func(a, b RawComponent) int {
+			switch {
+			case a.ID < b.ID:
+				return -1
+			case a.ID > b.ID:
+				return 1
+			}
+			return 0
+		})
+		dedup := merged[:0]
+		for _, entry := range merged {
+			if n := len(dedup); n > 0 && dedup[n-1].ID == entry.ID {
+				continue
+			}
+			dedup = append(dedup, entry)
+		}
+		if len(dedup) == 0 {
+			dedup = nil
+		}
+		clone.Components = normalizeComponents(dedup)
 	}
 	return clone.normalizeTypedComponents()
 }

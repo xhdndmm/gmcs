@@ -5,6 +5,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 )
@@ -12,6 +13,16 @@ import (
 // ParsePlayerPosition 解析 Player Position（0x1D）包的坐标与着地标志。
 // 着地标志来自末尾 flags 字节的 bit 0x01，用于跟踪下落与摔落伤害。
 func ParsePlayerPosition(packet []byte) (x, y, z float64, onGround bool, err error) {
+	if len(packet) == 26 && packet[0] == PlayServerboundPacketIDPlayerPosition {
+		_ = packet[25]
+		x = math.Float64frombits(binary.BigEndian.Uint64(packet[1:9]))
+		y = math.Float64frombits(binary.BigEndian.Uint64(packet[9:17]))
+		z = math.Float64frombits(binary.BigEndian.Uint64(packet[17:25]))
+		if !isFinite(x) || !isFinite(y) || !isFinite(z) {
+			return 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
+		}
+		return x, y, z, packet[25]&0x01 != 0, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerPosition {
 		return 0, 0, 0, false, fmt.Errorf("invalid player position packet")
@@ -34,6 +45,18 @@ func ParsePlayerPosition(packet []byte) (x, y, z float64, onGround bool, err err
 
 // ParsePlayerPositionRotation 解析 Player Position and Rotation（0x1E）包。
 func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch float32, onGround bool, err error) {
+	if len(packet) == 34 && packet[0] == PlayServerboundPacketIDPlayerPositionRotation {
+		_ = packet[33]
+		x = math.Float64frombits(binary.BigEndian.Uint64(packet[1:9]))
+		y = math.Float64frombits(binary.BigEndian.Uint64(packet[9:17]))
+		z = math.Float64frombits(binary.BigEndian.Uint64(packet[17:25]))
+		yaw = math.Float32frombits(binary.BigEndian.Uint32(packet[25:29]))
+		pitch = math.Float32frombits(binary.BigEndian.Uint32(packet[29:33]))
+		if !isFinite(x) || !isFinite(y) || !isFinite(z) || !isFinite32(yaw) || !isFinite32(pitch) {
+			return 0, 0, 0, 0, 0, false, fmt.Errorf("non-finite coordinate")
+		}
+		return x, y, z, yaw, pitch, packet[33]&0x01 != 0, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerPositionRotation {
 		return 0, 0, 0, 0, 0, false, fmt.Errorf("invalid player position rotation packet")
@@ -61,6 +84,15 @@ func ParsePlayerPositionRotation(packet []byte) (x, y, z float64, yaw, pitch flo
 // 判定的路径使用；缺少该字节即视为截断包。bit 0x02（水平碰撞）原版只用在客户端
 // 预测里，服务端不采信，读到后不使用。
 func ParsePlayerRotation(packet []byte) (yaw, pitch float32, onGround bool, err error) {
+	if len(packet) == 10 && packet[0] == PlayServerboundPacketIDPlayerRotation {
+		_ = packet[9]
+		yaw = math.Float32frombits(binary.BigEndian.Uint32(packet[1:5]))
+		pitch = math.Float32frombits(binary.BigEndian.Uint32(packet[5:9]))
+		if !isFinite32(yaw) || !isFinite32(pitch) {
+			return 0, 0, false, fmt.Errorf("non-finite coordinate")
+		}
+		return yaw, pitch, packet[9]&0x01 != 0, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDPlayerRotation {
 		return 0, 0, false, fmt.Errorf("invalid player rotation packet")

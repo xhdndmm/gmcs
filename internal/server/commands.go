@@ -128,17 +128,21 @@ var commands = []commandSpec{
 	{Name: "datapack", ArgName: "create|list|enable|disable", Level: 2, Node: "gmcs.command.datapack"},
 }
 
-var commandIndex = sync.OnceValue(func() map[string]commandSpec {
+var r1510CommandIndex = func() map[string]commandSpec {
 	index := make(map[string]commandSpec, len(commands))
 	for _, command := range commands {
 		index[command.Name] = command
 	}
 	return index
+}()
+
+var commandIndex = sync.OnceValue(func() map[string]commandSpec {
+	return r1510CommandIndex
 })
 
 // commandByName 按名查找命令。
 func commandByName(name string) (commandSpec, bool) {
-	command, ok := commandIndex()[name]
+	command, ok := r1510CommandIndex[name]
 	return command, ok
 }
 
@@ -279,11 +283,49 @@ func (s *Server) handleCommand(player *session, commandLine string) {
 
 // rawCommandArgument 返回命令名之后的原始参数字符串，保留 JSON 需要的引号。
 func rawCommandArgument(commandLine string) string {
-	line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(commandLine), "/"))
-	if i := strings.IndexAny(line, " \t"); i >= 0 {
-		return strings.TrimSpace(line[i+1:])
+	s := commandLine
+	// Fast path: skip leading ASCII spaces/tabs.
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
 	}
-	return ""
+	if i < len(s) && s[i] == '/' {
+		i++
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+	}
+	// If any non-ASCII whitespace might remain, fall back to strings.TrimSpace.
+	if i < len(s) && s[i] >= 0x80 {
+		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(commandLine), "/"))
+		if sp := strings.IndexAny(line, " \t"); sp >= 0 {
+			return strings.TrimSpace(line[sp+1:])
+		}
+		return ""
+	}
+	// Advance past command name.
+	for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+		i++
+	}
+	if i >= len(s) {
+		return ""
+	}
+	// Skip separator whitespace.
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	if i >= len(s) {
+		return ""
+	}
+	// Trim trailing ASCII whitespace.
+	j := len(s)
+	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n') {
+		j--
+	}
+	if j > i && s[j-1] >= 0x80 {
+		return strings.TrimSpace(s[i:j])
+	}
+	return s[i:j]
 }
 
 // handleCommandWithSource 执行一条命令，允许 /execute 指定不同于执行者的
@@ -301,7 +343,11 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 	if len(fields) == 0 {
 		return
 	}
-	name := toLowerIfNeeded(strings.TrimPrefix(fields[0], "/"))
+	rawName := fields[0]
+	if len(rawName) > 0 && rawName[0] == '/' {
+		rawName = rawName[1:]
+	}
+	name := toLowerIfNeeded(rawName)
 	if name == "" {
 		return
 	}
@@ -332,7 +378,11 @@ func (s *Server) handleCommandWithSource(executor, player *session, source comma
 			player.tryWrite(protocol.EncodeSystemChat(s.helpText(executor)))
 			return
 		}
-		targetName := strings.ToLower(strings.TrimPrefix(argument, "/"))
+		rawTarget := argument
+		if len(rawTarget) > 0 && rawTarget[0] == '/' {
+			rawTarget = rawTarget[1:]
+		}
+		targetName := toLowerIfNeeded(rawTarget)
 		target, ok := commandByName(targetName)
 		if !ok || !s.canUseCommand(executor, target) {
 			if hint := s.suggestCommand(executor, targetName); hint != "" {
@@ -2224,6 +2274,10 @@ func (s *Server) suggestCommand(player *session, name string) string {
 	best := ""
 	bestDistance := 3 // 只提示距离 1–2 的拼写错误
 	for _, command := range commands {
+		diff := len(name) - len(command.Name)
+		if diff >= bestDistance || diff <= -bestDistance {
+			continue
+		}
 		if !s.canUseCommand(player, command) {
 			continue
 		}

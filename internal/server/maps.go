@@ -752,12 +752,29 @@ func (s *Server) renderMapLocked(state *mapState) {
 // 标记；gmcs 之前把同维度所有玩家都画到地图上，与 carriedBy 语义不符。
 // 返回值始终非 nil：没有携带者时编码为 icons present=true + count=0，让
 // 客户端清除旧的玩家标记（原版 decorations 是可选列表，空列表表示无标记）。
+var r1507FilledMapItemID = sync.OnceValues(func() (int32, bool) {
+	id, ok := registry.ItemIDs["minecraft:filled_map"]
+	return id, ok && id > 0
+})
+
+func r1507MapYawDirection(yaw float32) int8 {
+	angle := float64(yaw) + 180.0
+	if angle < 0 || angle >= 360.0 {
+		angle = math.Mod(angle+360.0, 360.0)
+		if angle < 0 {
+			angle += 360.0
+		}
+	}
+	return int8(int(angle / 22.5))
+}
+
 func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 	step := 1 << clampMapScale(state.Scale)
 	invStep := 1.0 / float64(step)
 	baseX := int(state.CenterX) - mapFilePixels/2*step
 	baseZ := int(state.CenterZ) - mapFilePixels/2*step
-	icons := make([]protocol.MapIcon, 0, 4)
+	var stackIcons [4]protocol.MapIcon
+	icons := stackIcons[:0]
 	for _, player := range s.playerSnapshot() {
 		if !player.isJoined() || int(player.dimensionID()) != state.Dimension {
 			continue
@@ -774,23 +791,35 @@ func (s *Server) mapIconsLocked(state *mapState) []protocol.MapIcon {
 		// 0 = player 图标（MapDecorationTypes 的静态注册表顺序）。
 		icons = append(icons, protocol.MapIcon{
 			Type: 0, X: int8(x), Z: int8(z),
-			Direction: int8(int(math.Mod(float64(yaw)+180+360, 360) / 22.5)),
+			Direction: r1507MapYawDirection(yaw),
 		})
 	}
-	return icons
+	if len(icons) == 0 {
+		return []protocol.MapIcon{}
+	}
+	out := make([]protocol.MapIcon, len(icons))
+	copy(out, icons)
+	return out
 }
 
 // playerCarriesMap 报告玩家物品栏（含副手）是否携带指定地图。
 // 原版 MapItem.inventoryTick 对所有物品栏槽位调用 tickCarriedBy，因此背包
 // 任意槽位（而不只是选中快捷栏）都算携带。
 func playerCarriesMap(player *session, id int32) bool {
+	filledID, hasFilledID := r1507FilledMapItemID()
 	for _, stack := range player.inventory.Slots() {
 		if stack.IsEmpty() {
+			continue
+		}
+		if hasFilledID && stack.ItemID != filledID {
 			continue
 		}
 		stackID, ok := stack.MapID()
 		if !ok || stackID != id {
 			continue
+		}
+		if hasFilledID {
+			return true
 		}
 		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:filled_map" {
 			return true
@@ -840,13 +869,13 @@ func (s *Server) sendMapUpdate(player *session, stack item.Stack) {
 	}
 	scale := clampMapScale(state.Scale)
 	locked := state.Locked
-	colors := append([]byte(nil), state.Colors...)
 	icons := s.mapIconsLocked(state)
+	packet := protocol.EncodeMapItemData(id, int8(scale), locked, icons, &protocol.MapPatch{
+		Columns: mapFilePixels, Rows: mapFilePixels, X: 0, Z: 0, Colors: state.Colors,
+	})
 	s.mapMu.Unlock()
 
-	player.tryWrite(protocol.EncodeMapItemData(id, int8(scale), locked, icons, &protocol.MapPatch{
-		Columns: mapFilePixels, Rows: mapFilePixels, X: 0, Z: 0, Colors: colors,
-	}))
+	player.tryWrite(packet)
 }
 
 // useMapItem 处理空地图与已填充地图的使用。返回 true 表示已消费该物品栏操作。

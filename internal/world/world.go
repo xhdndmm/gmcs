@@ -1192,11 +1192,25 @@ func (w *World) BlockStatePositionsInRadius(x, z, radius int, match func(uint16)
 	var stackBuf [16]chunkEntry
 	chunks := stackBuf[:0]
 	w.mu.RLock()
-	for pos, chunk := range w.chunks {
-		if pos.X < minCX || pos.X > maxCX || pos.Z < minCZ || pos.Z > maxCZ {
-			continue
+	if numChunks, ok := denseChunkScanCount(minCX, maxCX, minCZ, maxCZ); ok {
+		if numChunks > len(stackBuf) {
+			chunks = make([]chunkEntry, 0, numChunks)
 		}
-		chunks = append(chunks, chunkEntry{pos: pos, chunk: chunk})
+		for cx := minCX; cx <= maxCX; cx++ {
+			for cz := minCZ; cz <= maxCZ; cz++ {
+				pos := ChunkPos{X: cx, Z: cz}
+				if chunk := w.chunks[pos]; chunk != nil {
+					chunks = append(chunks, chunkEntry{pos: pos, chunk: chunk})
+				}
+			}
+		}
+	} else {
+		for pos, chunk := range w.chunks {
+			if pos.X < minCX || pos.X > maxCX || pos.Z < minCZ || pos.Z > maxCZ {
+				continue
+			}
+			chunks = append(chunks, chunkEntry{pos: pos, chunk: chunk})
+		}
 	}
 	w.mu.RUnlock()
 	var result [][3]int
@@ -1571,21 +1585,104 @@ func (w *World) BlockBoxNoLoad(minX, minY, minZ, sizeX, sizeY, sizeZ int, dst []
 					}
 					continue
 				}
-				st := &s.storage
-				for y := y0; y <= y1; y++ {
-					lyOff := (y & 15) << 8
-					dy := y - minY
-					for x := x0; x <= x1; x++ {
-						lx := x & 15
-						dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
-						for z := z0; z <= z1; z++ {
-							dst[dstIdx] = st.at(lyOff | ((z & 15) << 4) | lx)
-							dstIdx += sizeY
-						}
-					}
-				}
+				r1502ReadBoxSection(&s.storage, dst, minX, minY, minZ, sizeY, sizeZ, x0, x1, y0, y1, z0, z1, z0Base)
 			}
 			chunk.mu.RUnlock()
+		}
+	}
+}
+
+func r1502ReadBoxSection(st *sectionStorage, dst []uint16, minX, minY, minZ, sizeY, sizeZ, x0, x1, y0, y1, z0, z1, z0Base int) {
+	data := st.data
+	palette := st.palette
+	switch st.bits {
+	case 1:
+		p0, p1 := palette[0], palette[1]
+		for y := y0; y <= y1; y++ {
+			lyOff := (y & 15) << 8
+			dy := y - minY
+			for x := x0; x <= x1; x++ {
+				lx := x & 15
+				dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+				for z := z0; z <= z1; z++ {
+					idx := lyOff | ((z & 15) << 4) | lx
+					if (data[idx>>6]>>(uint(idx)&63))&1 == 0 {
+						dst[dstIdx] = p0
+					} else {
+						dst[dstIdx] = p1
+					}
+					dstIdx += sizeY
+				}
+			}
+		}
+	case 2:
+		for y := y0; y <= y1; y++ {
+			lyOff := (y & 15) << 8
+			dy := y - minY
+			for x := x0; x <= x1; x++ {
+				lx := x & 15
+				dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+				for z := z0; z <= z1; z++ {
+					idx := lyOff | ((z & 15) << 4) | lx
+					dst[dstIdx] = palette[(data[idx>>5]>>((uint(idx)&31)<<1))&3]
+					dstIdx += sizeY
+				}
+			}
+		}
+	case 4:
+		for y := y0; y <= y1; y++ {
+			lyOff := (y & 15) << 8
+			dy := y - minY
+			for x := x0; x <= x1; x++ {
+				lx := x & 15
+				dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+				for z := z0; z <= z1; z++ {
+					idx := lyOff | ((z & 15) << 4) | lx
+					dst[dstIdx] = palette[(data[idx>>4]>>((uint(idx)&15)<<2))&0xF]
+					dstIdx += sizeY
+				}
+			}
+		}
+	case 8:
+		for y := y0; y <= y1; y++ {
+			lyOff := (y & 15) << 8
+			dy := y - minY
+			for x := x0; x <= x1; x++ {
+				lx := x & 15
+				dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+				for z := z0; z <= z1; z++ {
+					idx := lyOff | ((z & 15) << 4) | lx
+					dst[dstIdx] = palette[(data[idx>>3]>>((uint(idx)&7)<<3))&0xFF]
+					dstIdx += sizeY
+				}
+			}
+		}
+	case 16:
+		for y := y0; y <= y1; y++ {
+			lyOff := (y & 15) << 8
+			dy := y - minY
+			for x := x0; x <= x1; x++ {
+				lx := x & 15
+				dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+				for z := z0; z <= z1; z++ {
+					idx := lyOff | ((z & 15) << 4) | lx
+					dst[dstIdx] = uint16(data[idx>>2] >> ((uint(idx) & 3) << 4))
+					dstIdx += sizeY
+				}
+			}
+		}
+	default:
+		for y := y0; y <= y1; y++ {
+			lyOff := (y & 15) << 8
+			dy := y - minY
+			for x := x0; x <= x1; x++ {
+				lx := x & 15
+				dstIdx := ((x-minX)*sizeZ+z0Base)*sizeY + dy
+				for z := z0; z <= z1; z++ {
+					dst[dstIdx] = st.at(lyOff | ((z & 15) << 4) | lx)
+					dstIdx += sizeY
+				}
+			}
 		}
 	}
 }
@@ -1686,6 +1783,25 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 			ly2 := maxY - secBaseY
 			if ly2 >= SectionSize {
 				ly2 = SectionSize - 1
+			}
+			if sec.storage.bits == 0 {
+				state := sec.storage.uniform
+				for ly := ly1; ly <= ly2; ly++ {
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
+							if n < len(dst) {
+								dst[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+				continue
 			}
 			for ly := ly1; ly <= ly2; ly++ {
 				yOff := ly << 8

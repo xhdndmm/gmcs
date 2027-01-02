@@ -445,17 +445,33 @@ func (s *Server) tickCrops() {
 		limit := s.mobSimulationDistance()
 		limitSq = limit * limit
 	}
+	type r1506PlayerPos struct {
+		dim  world.Dimension
+		x, z float64
+	}
+	var posBuf [16]r1506PlayerPos
+	playerPositions := posBuf[:0]
+	for _, player := range players {
+		if player == nil {
+			continue
+		}
+		px, _, pz, _, _ := player.playerPosition()
+		playerPositions = append(playerPositions, r1506PlayerPos{
+			dim: player.dimensionID(),
+			x:   px,
+			z:   pz,
+		})
+	}
 	inSimulation := func(key containerKey) bool {
 		if len(players) == 0 {
 			return true
 		}
 		kx, kz := float64(key.x), float64(key.z)
-		for _, player := range players {
-			if player == nil || player.dimensionID() != key.dim {
+		for _, pp := range playerPositions {
+			if pp.dim != key.dim {
 				continue
 			}
-			px, _, pz, _, _ := player.playerPosition()
-			dx, dz := px-kx, pz-kz
+			dx, dz := pp.x-kx, pp.z-kz
 			if dx*dx+dz*dz <= limitSq {
 				return true
 			}
@@ -702,6 +718,94 @@ func (s *Server) tickSampledFarmBlockAt(key containerKey) {
 	s.tickFarmBlockAt(key, false)
 }
 
+type r1506FarmTickKind uint8
+
+const (
+	r1506FarmTickDefault r1506FarmTickKind = iota
+	r1506FarmTickTurtleEgg
+	r1506FarmTickCactus
+	r1506FarmTickBamboo
+	r1506FarmTickKelp
+	r1506FarmTickSpreadingDirt
+	r1506FarmTickNylium
+	r1506FarmTickPitcher
+	r1506FarmTickChorus
+	r1506FarmTickSugarCane
+	r1506FarmTickCaveVinesHead
+	r1506FarmTickCaveVinesPlant
+	r1506FarmTickVine
+	r1506FarmTickWeepingVines
+	r1506FarmTickTwistingVines
+	r1506FarmTickBuddingAmethyst
+	r1506FarmTickPointedDripstone
+	r1506FarmTickSapling
+	r1506FarmTickSweetBerry
+	r1506FarmTickNetherWart
+	r1506FarmTickCocoa
+	r1506FarmTickStem
+)
+
+var r1506FarmTickKindTable = sync.OnceValue(func() []r1506FarmTickKind {
+	maxID := len(growableCropStateTable())
+	entries := []struct {
+		name string
+		kind r1506FarmTickKind
+	}{
+		{turtleEggBlockName, r1506FarmTickTurtleEgg},
+		{cactusBlockName, r1506FarmTickCactus},
+		{bambooBlockName, r1506FarmTickBamboo},
+		{kelpBlockName, r1506FarmTickKelp},
+		{grassBlockName, r1506FarmTickSpreadingDirt},
+		{myceliumBlockName, r1506FarmTickSpreadingDirt},
+		{crimsonNyliumBlockName, r1506FarmTickNylium},
+		{warpedNyliumBlockName, r1506FarmTickNylium},
+		{pitcherCropName, r1506FarmTickPitcher},
+		{chorusFlowerName, r1506FarmTickChorus},
+		{sugarCaneBlockName, r1506FarmTickSugarCane},
+		{caveVinesBlockName, r1506FarmTickCaveVinesHead},
+		{caveVinesPlantBlockName, r1506FarmTickCaveVinesPlant},
+		{vineBlockName, r1506FarmTickVine},
+		{weepingVinesBlockName, r1506FarmTickWeepingVines},
+		{twistingVinesBlockName, r1506FarmTickTwistingVines},
+		{buddingAmethystName, r1506FarmTickBuddingAmethyst},
+		{pointedDripstoneBlockName, r1506FarmTickPointedDripstone},
+		{sweetBerryBushName, r1506FarmTickSweetBerry},
+		{netherWartBlockName, r1506FarmTickNetherWart},
+		{cocoaBlockName, r1506FarmTickCocoa},
+		{"minecraft:melon_stem", r1506FarmTickStem},
+		{"minecraft:pumpkin_stem", r1506FarmTickStem},
+		{"minecraft:oak_sapling", r1506FarmTickSapling},
+		{"minecraft:birch_sapling", r1506FarmTickSapling},
+		{"minecraft:spruce_sapling", r1506FarmTickSapling},
+		{"minecraft:jungle_sapling", r1506FarmTickSapling},
+		{"minecraft:dark_oak_sapling", r1506FarmTickSapling},
+	}
+	for _, e := range entries {
+		def, ok := registry.BlockStateIDs[e.name]
+		if !ok {
+			continue
+		}
+		if r, ok := registry.BlockStateRangeOf(def); ok && int(r.End)+1 > maxID {
+			maxID = int(r.End) + 1
+		}
+	}
+	table := make([]r1506FarmTickKind, maxID)
+	for _, e := range entries {
+		def, ok := registry.BlockStateIDs[e.name]
+		if !ok {
+			continue
+		}
+		r, ok := registry.BlockStateRangeOf(def)
+		if !ok {
+			continue
+		}
+		for st := int(r.Start); st <= int(r.End) && st < len(table); st++ {
+			table[st] = e.kind
+		}
+	}
+	return table
+})
+
 // tickFarmBlockAt 是随机刻的统一实现。unregister 为 true 时，位置失效会从
 // 逐方块作物表中移除（玩家种植的作物/耕地路径）。
 func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
@@ -719,23 +823,25 @@ func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 		}
 		return
 	}
-	name, hasName := s.blockNameOf(state)
+	table := r1506FarmTickKindTable()
+	kind := r1506FarmTickDefault
+	if int(state) < len(table) {
+		kind = table[state]
+	}
 	// 海龟蛋不是作物，但复用同一张随机刻登记表推进孵化。
-	if hasName {
-		switch name {
-		case turtleEggBlockName:
-			s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
-			return
-		case cactusBlockName:
-			s.cactusRandomTick(w, key.dim, key.x, key.y, key.z, state)
-			return
-		case bambooBlockName:
-			s.bambooRandomTick(w, key.dim, key.x, key.y, key.z, state)
-			return
-		case kelpBlockName:
-			s.kelpRandomTick(w, key.dim, key.x, key.y, key.z, state)
-			return
-		}
+	switch kind {
+	case r1506FarmTickTurtleEgg:
+		s.turtleEggRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	case r1506FarmTickCactus:
+		s.cactusRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	case r1506FarmTickBamboo:
+		s.bambooRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	case r1506FarmTickKelp:
+		s.kelpRandomTick(w, key.dim, key.x, key.y, key.z, state)
+		return
 	}
 	if !isGrowableCropState(state) {
 		// 已被破坏或替换（玩家收割、活塞推动、流体冲走等）。
@@ -748,59 +854,61 @@ func (s *Server) tickFarmBlockAt(key containerKey, unregister bool) {
 		next uint16
 		grew bool
 	)
-	if hasName {
-		switch name {
-		case grassBlockName, myceliumBlockName:
-			s.spreadingDirtTick(w, key.dim, key.x, key.y, key.z, state)
-			return
-		case crimsonNyliumBlockName, warpedNyliumBlockName:
-			s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
-			return
-		case pitcherCropName:
-			s.tickPitcherAt(w, key, state)
-			return
-		case chorusFlowerName:
-			s.tickChorusAt(w, key, state)
-			return
-		case sugarCaneBlockName:
-			s.tickSugarCaneAt(w, key, state)
-			return
-		case caveVinesBlockName, caveVinesPlantBlockName:
-			s.tickCaveVinesAt(w, key, state, name)
-			return
-		case vineBlockName:
-			s.tickVineAt(w, key, state)
-			return
-		case weepingVinesBlockName:
-			s.tickWeepingVinesAt(w, key, state)
-			return
-		case twistingVinesBlockName:
-			s.tickTwistingVinesAt(w, key, state)
-			return
-		case buddingAmethystName:
-			s.tickBuddingAmethystAt(w, key)
-			return
-		case pointedDripstoneBlockName:
-			s.tickPointedDripstoneAt(w, key, state)
-			return
-		}
-		if isSaplingBlockName(name) {
+	switch kind {
+	case r1506FarmTickSpreadingDirt:
+		s.spreadingDirtTick(w, key.dim, key.x, key.y, key.z, state)
+		return
+	case r1506FarmTickNylium:
+		s.nyliumRandomTick(w, key.dim, key.x, key.y, key.z)
+		return
+	case r1506FarmTickPitcher:
+		s.tickPitcherAt(w, key, state)
+		return
+	case r1506FarmTickChorus:
+		s.tickChorusAt(w, key, state)
+		return
+	case r1506FarmTickSugarCane:
+		s.tickSugarCaneAt(w, key, state)
+		return
+	case r1506FarmTickCaveVinesHead:
+		s.tickCaveVinesAt(w, key, state, caveVinesBlockName)
+		return
+	case r1506FarmTickCaveVinesPlant:
+		s.tickCaveVinesAt(w, key, state, caveVinesPlantBlockName)
+		return
+	case r1506FarmTickVine:
+		s.tickVineAt(w, key, state)
+		return
+	case r1506FarmTickWeepingVines:
+		s.tickWeepingVinesAt(w, key, state)
+		return
+	case r1506FarmTickTwistingVines:
+		s.tickTwistingVinesAt(w, key, state)
+		return
+	case r1506FarmTickBuddingAmethyst:
+		s.tickBuddingAmethystAt(w, key)
+		return
+	case r1506FarmTickPointedDripstone:
+		s.tickPointedDripstoneAt(w, key, state)
+		return
+	case r1506FarmTickSapling:
+		if name, ok := s.blockNameOf(state); ok && isSaplingBlockName(name) {
 			s.tickSaplingAt(w, key, name)
 			return
 		}
-	}
-	switch {
-	case hasName && name == sweetBerryBushName:
+	case r1506FarmTickSweetBerry:
 		next, grew = s.sweetBerryRandomTick(w, key.x, key.y, key.z, state)
-	case hasName && name == netherWartBlockName:
+	case r1506FarmTickNetherWart:
 		next, grew = s.netherWartRandomTick(state)
-	case hasName && name == cocoaBlockName:
+	case r1506FarmTickCocoa:
 		next, grew = s.cocoaRandomTick(state)
-	default:
+	case r1506FarmTickStem:
 		next, grew = s.cropRandomTick(w, key.x, key.y, key.z, state)
-		if !grew && hasName && isStemBlockName(name) {
+		if !grew {
 			next, grew = s.tryGrowStemFruit(w, key, state)
 		}
+	default:
+		next, grew = s.cropRandomTick(w, key.x, key.y, key.z, state)
 	}
 	if !grew {
 		return
@@ -913,7 +1021,11 @@ func (s *Server) netherWartRandomTick(state uint16) (uint16, bool) {
 // cropGrowthSpeed 移植原版 CropBlock.getGrowthSpeed：
 // 以 3×3 耕地含水量求和，并对“行列种植”与“对角相邻”作物减半。
 func (s *Server) cropGrowthSpeed(w *world.World, x, y, z int, state uint16) float32 {
-	cropName, _ := s.blockNameOf(state)
+	cropRange, hasCropRange := registry.BlockStateRangeOf(state)
+	var cropName string
+	if !hasCropRange {
+		cropName, _ = s.blockNameOf(state)
+	}
 	speed := float32(1)
 	for dx := -1; dx <= 1; dx++ {
 		for dz := -1; dz <= 1; dz++ {
@@ -937,6 +1049,9 @@ func (s *Server) cropGrowthSpeed(w *world.World, x, y, z int, state uint16) floa
 		}
 		if nb == state {
 			return true
+		}
+		if hasCropRange {
+			return nb >= cropRange.Start && nb <= cropRange.End
 		}
 		name, ok := s.blockNameOf(nb)
 		return ok && name == cropName

@@ -12,6 +12,33 @@ import (
 
 // 本文件提供网络协议中固定长度标量的大端编解码辅助函数。
 
+func r1501PutVarInt(dst []byte, offset int, value int32) int {
+	u := uint32(value)
+	for u >= 0x80 {
+		dst[offset] = byte(u) | 0x80
+		u >>= 7
+		offset++
+	}
+	dst[offset] = byte(u)
+	return offset + 1
+}
+
+func r1501PutString(dst []byte, offset int, value string) int {
+	offset = r1501PutVarInt(dst, offset, int32(len(value)))
+	return offset + copy(dst[offset:], value)
+}
+
+func r1501PutNBTString(dst []byte, offset int, value string) int {
+	if len(value) > 0xFFFF {
+		value = truncateUTF8(value, 0xFFFF)
+	}
+	dst[offset] = nbtTagString
+	dst[offset+1] = byte(len(value) >> 8)
+	dst[offset+2] = byte(len(value))
+	offset += 3
+	return offset + copy(dst[offset:], value)
+}
+
 func AppendInt32(dst []byte, value int32) []byte {
 	return binary.BigEndian.AppendUint32(dst, uint32(value))
 }

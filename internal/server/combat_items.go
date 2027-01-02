@@ -6,6 +6,7 @@ package server
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	"gmcs/internal/config"
@@ -93,25 +94,76 @@ func (s *Server) releaseUseItem(player *session) {
 	player.cancelUseItem()
 }
 
+type r1508CombatIDCache struct {
+	bow               int32
+	crossbow          int32
+	trident           int32
+	shield            int32
+	mace              int32
+	arrow             int32
+	tippedArrow       int32
+	spectralArrow     int32
+	fireworkRocket    int32
+	splashParticle    int32
+	splashOK          bool
+	windBurstSound    int32
+	windBurstSoundOK  bool
+	gustLargeParticle int32
+	gustLargeOK       bool
+	gustSmallParticle int32
+	gustSmallOK       bool
+	explosionParticle int32
+	explosionOK       bool
+	explosionEmitPart int32
+	explosionEmitOK   bool
+	maceSmashSound    int32
+	maceSmashSoundOK  bool
+	maceSmashHeavySnd int32
+	maceSmashHeavyOK  bool
+}
+
+var r1508CombatIDs = sync.OnceValue(func() r1508CombatIDCache {
+	var c r1508CombatIDCache
+	c.bow = registry.ItemIDs["minecraft:bow"]
+	c.crossbow = registry.ItemIDs["minecraft:crossbow"]
+	c.trident = registry.ItemIDs["minecraft:trident"]
+	c.shield = registry.ItemIDs["minecraft:shield"]
+	c.mace = registry.ItemIDs["minecraft:mace"]
+	c.arrow = registry.ItemIDs["minecraft:arrow"]
+	c.tippedArrow = registry.ItemIDs["minecraft:tipped_arrow"]
+	c.spectralArrow = registry.ItemIDs["minecraft:spectral_arrow"]
+	c.fireworkRocket = registry.ItemIDs["minecraft:firework_rocket"]
+	c.splashParticle, c.splashOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:splash")
+	c.windBurstSound, c.windBurstSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst")
+	c.gustLargeParticle, c.gustLargeOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large")
+	c.gustSmallParticle, c.gustSmallOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_small")
+	c.explosionParticle, c.explosionOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:explosion")
+	c.explosionEmitPart, c.explosionEmitOK = registry.StaticEntryID("minecraft:particle_type", "minecraft:explosion_emitter")
+	c.maceSmashSound, c.maceSmashSoundOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.mace.smash_ground")
+	c.maceSmashHeavySnd, c.maceSmashHeavyOK = registry.StaticEntryID("minecraft:sound_event", "minecraft:item.mace.smash_ground_heavy")
+	return c
+})
+
+func r1508IsArrowID(id int32, c r1508CombatIDCache) bool {
+	return id != 0 && (id == c.arrow || id == c.tippedArrow || id == c.spectralArrow)
+}
+
 // findArrowSlot 返回物品栏中第一组箭的槽位（-1 表示没有）。
 // 顺序为快捷栏/主背包，最后副手。
 func findArrowSlot(player *session) int {
+	c := r1508CombatIDs()
 	for slot := item.SlotHotbarStart; slot <= item.SlotMainEnd; slot++ {
 		stack := player.inventory.Get(slot)
 		if stack.IsEmpty() {
 			continue
 		}
-		if name, ok := registry.ItemName(stack.ItemID); ok &&
-			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow" || name == "minecraft:spectral_arrow") {
+		if r1508IsArrowID(stack.ItemID, c) {
 			return slot
 		}
 	}
 	stack := player.inventory.Get(item.SlotOffhand)
-	if !stack.IsEmpty() {
-		if name, ok := registry.ItemName(stack.ItemID); ok &&
-			(name == "minecraft:arrow" || name == "minecraft:tipped_arrow" || name == "minecraft:spectral_arrow") {
-			return item.SlotOffhand
-		}
+	if !stack.IsEmpty() && r1508IsArrowID(stack.ItemID, c) {
+		return item.SlotOffhand
 	}
 	return -1
 }
@@ -119,20 +171,19 @@ func findArrowSlot(player *session) int {
 // findFireworkRocketSlot 返回物品栏中第一组烟花火箭的槽位（-1 表示没有）。
 // 弩的 charged_projectiles 组件未建模；作为近似，无箭时直接使用栏内烟花。
 func findFireworkRocketSlot(player *session) int {
+	rocketID := r1508CombatIDs().fireworkRocket
+	if rocketID == 0 {
+		return -1
+	}
 	for slot := item.SlotHotbarStart; slot <= item.SlotMainEnd; slot++ {
 		stack := player.inventory.Get(slot)
-		if stack.IsEmpty() {
-			continue
-		}
-		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:firework_rocket" {
+		if !stack.IsEmpty() && stack.ItemID == rocketID {
 			return slot
 		}
 	}
 	stack := player.inventory.Get(item.SlotOffhand)
-	if !stack.IsEmpty() {
-		if name, ok := registry.ItemName(stack.ItemID); ok && name == "minecraft:firework_rocket" {
-			return item.SlotOffhand
-		}
+	if !stack.IsEmpty() && stack.ItemID == rocketID {
+		return item.SlotOffhand
 	}
 	return -1
 }
@@ -372,10 +423,11 @@ func tridentEnchantmentMetadata(id int32, loyalty int32, foil bool) [][]byte {
 // 以眼睛为中心生成一簇 splash，并沿视线方向补 3 个拖尾采样点。
 // 粒子数量与采样间距是量级近似，未从 1.21.11 jar 逐值复核。
 func (s *Server) broadcastRiptideSplashParticles(player *session, x, y, z, dirX, dirY, dirZ, speed float64) {
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:splash")
-	if !ok {
+	c := r1508CombatIDs()
+	if !c.splashOK {
 		return
 	}
+	particleID := c.splashParticle
 	dim := player.dimensionID()
 	players := s.playerSnapshot()
 	eyeY := y + player.eyeHeight()
@@ -617,7 +669,7 @@ func (s *session) canBlockDamage(amount float32, damageTypeID int32, sourcePosit
 	if stack.IsEmpty() || stack.ItemID != s.blockItemID.Load() {
 		return false
 	}
-	if name, ok := registry.ItemName(stack.ItemID); !ok || name != "minecraft:shield" {
+	if shieldID := r1508CombatIDs().shield; shieldID == 0 || stack.ItemID != shieldID {
 		return false
 	}
 	if registry.DamageTypeInTag("minecraft:bypasses_shield", damageTypeID) {
@@ -884,16 +936,17 @@ func (s *session) applyWindBurst() {
 	for _, packet := range packets {
 		server.broadcastToNearby(dim, packet, x, z, players)
 	}
-	if id, ok := registry.StaticEntryID("minecraft:sound_event", "minecraft:entity.wind_charge.wind_burst"); ok {
-		server.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryBlock,
+	c := r1508CombatIDs()
+	if c.windBurstSoundOK {
+		server.writeToNearbyPlayers(protocol.EncodeSoundEffect(c.windBurstSound, protocol.SoundCategoryBlock,
 			x, y, z, 1, 1, 0), dim, x, z, nil)
 	}
-	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_large"); ok {
-		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, id, false),
+	if c.gustLargeOK {
+		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 0, 0, 0, 0, 1, c.gustLargeParticle, false),
 			x, z, players)
 	}
-	if id, ok := registry.StaticEntryID("minecraft:particle_type", "minecraft:gust_emitter_small"); ok {
-		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 1, 1, 1, 0.1, 8, id, false),
+	if c.gustSmallOK {
+		server.broadcastToNearby(dim, protocol.EncodeLevelParticles(x, y, z, 1, 1, 1, 0.1, 8, c.gustSmallParticle, false),
 			x, z, players)
 	}
 }
@@ -916,7 +969,7 @@ func (s *session) maceSmashFallDistance(held item.Stack, y float64) float64 {
 	if s.elytraGliding.Load() {
 		return 0 // 原版鞘翅滑翔中不触发下落攻击
 	}
-	if name, ok := registry.ItemName(held.ItemID); !ok || !isMaceItemName(name) {
+	if maceID := r1508CombatIDs().mace; maceID == 0 || held.ItemID != maceID {
 		return 0
 	}
 	if fall := s.playerFallDistance(y); fall > maceSmashMinFall {
@@ -959,11 +1012,11 @@ func maceSmashSoundName(fall float64) string {
 // 具体粒子类型未从 1.21.11 jar 复核，这里用 explosion（落距大于 5 格时用
 // explosion_emitter）近似命中点的爆炸烟团。
 func maceSmashParticlePacket(x, y, z, fall float64) []byte {
-	name := "minecraft:explosion"
+	c := r1508CombatIDs()
+	particleID, ok := c.explosionParticle, c.explosionOK
 	if fall > maceSmashHeavyFall {
-		name = "minecraft:explosion_emitter"
+		particleID, ok = c.explosionEmitPart, c.explosionEmitOK
 	}
-	particleID, ok := registry.StaticEntryID("minecraft:particle_type", name)
 	if !ok {
 		return nil
 	}
@@ -977,7 +1030,12 @@ func (s *Server) playMaceSmashEffects(player *session, fall float64) {
 	if packet := maceSmashParticlePacket(x, y+0.5, z, fall); packet != nil {
 		s.broadcastToNearby(player.dimensionID(), packet, x, z, s.playerSnapshot())
 	}
-	if id, ok := registry.StaticEntryID("minecraft:sound_event", maceSmashSoundName(fall)); ok {
+	c := r1508CombatIDs()
+	id, ok := c.maceSmashSound, c.maceSmashSoundOK
+	if fall > maceSmashHeavyFall {
+		id, ok = c.maceSmashHeavySnd, c.maceSmashHeavyOK
+	}
+	if ok {
 		s.writeToNearbyPlayers(protocol.EncodeSoundEffect(id, protocol.SoundCategoryPlayer,
 			x, y, z, 1, 1, 0), player.dimensionID(), x, z, nil)
 	}

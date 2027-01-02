@@ -331,22 +331,50 @@ var sculkBlockRanges = sync.OnceValue(func() []sculkBlockRange {
 	return ranges
 })
 
+type r1506SculkLookup struct {
+	minStart uint16
+	maxEnd   uint16
+	kinds    []sculkBlockKind
+	ranges   [8]sculkBlockRange
+	hasRange [8]bool
+}
+
+var r1506SculkLookupTable = sync.OnceValue(func() *r1506SculkLookup {
+	ranges := sculkBlockRanges()
+	if len(ranges) == 0 {
+		return nil
+	}
+	minStart := ranges[0].start
+	maxEnd := ranges[len(ranges)-1].end
+	kinds := make([]sculkBlockKind, int(maxEnd-minStart)+1)
+	lut := &r1506SculkLookup{
+		minStart: minStart,
+		maxEnd:   maxEnd,
+		kinds:    kinds,
+	}
+	for _, r := range ranges {
+		if int(r.kind) < len(lut.ranges) {
+			lut.ranges[r.kind] = r
+			lut.hasRange[r.kind] = true
+		}
+		for st := int(r.start); st <= int(r.end); st++ {
+			kinds[st-int(minStart)] = r.kind
+		}
+	}
+	return lut
+})
+
 // sculkBlockKindOf 返回方块状态所属的 sculk 类别；非 sculk 方块返回 sculkBlockNone。
 // 区间表自校验失败时恒返回 sculkBlockNone。
 func sculkBlockKindOf(state uint16) sculkBlockKind {
 	if state == world.AirBlock {
 		return sculkBlockNone
 	}
-	ranges := sculkBlockRanges()
-	if len(ranges) == 0 || state < ranges[0].start || state > ranges[len(ranges)-1].end {
+	lut := r1506SculkLookupTable()
+	if lut == nil || state < lut.minStart || state > lut.maxEnd {
 		return sculkBlockNone
 	}
-	for _, blockRange := range ranges {
-		if state >= blockRange.start && state <= blockRange.end {
-			return blockRange.kind
-		}
-	}
-	return sculkBlockNone
+	return lut.kinds[state-lut.minStart]
 }
 
 func isSculkBlockState(state uint16) bool {
@@ -356,31 +384,28 @@ func isSculkBlockState(state uint16) bool {
 // sculkSensorStateWithPhase 返回保留 power/waterlogged、只改 phase 的传感器
 // 状态（reports/blocks.json：power 外层、phase 中层、waterlogged 内层）。
 func sculkSensorStateWithPhase(state uint16, phase sculkSensorPhase) (uint16, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || (name != sculkSensorBlockName && name != calibratedSculkSensorBlockName) {
+	lut := r1506SculkLookupTable()
+	if lut == nil || state < lut.minStart || state > lut.maxEnd {
 		return 0, false
 	}
-	base, ok := registry.BlockStateIDs[name]
-	if !ok {
+	kind := lut.kinds[state-lut.minStart]
+	if kind != sculkBlockSensor && kind != sculkBlockCalibratedSensor {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != name {
-		return 0, false
-	}
+	r := lut.ranges[kind]
 	// Calibrated sensor has facing outer (4) × power (16) × phase (3) ×
 	// waterlogged (2) = 384 states; normal sensor has power (16) × phase (3) ×
 	// waterlogged (2) = 96. We only need preserve the low 6-bit power/phase/wl
 	// suffix; the offset within the range gives it directly.
-	offset := int(state - r.Start)
+	offset := int(state - r.start)
 	suffix := offset % 96
 	power := suffix / 6
 	waterlogged := suffix%2 == 0
-	next := r.Start + uint16((offset/96)*96+power*6+int(phase)*2)
+	next := r.start + uint16((offset/96)*96+power*6+int(phase)*2)
 	if !waterlogged {
 		next++
 	}
-	if next < r.Start || next > r.End {
+	if next < r.start || next > r.end {
 		return 0, false
 	}
 	return next, true
@@ -388,19 +413,16 @@ func sculkSensorStateWithPhase(state uint16, phase sculkSensorPhase) (uint16, bo
 
 // sculkSensorPhaseOf 返回传感器状态中的 phase。
 func sculkSensorPhaseOf(state uint16) (sculkSensorPhase, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || (name != sculkSensorBlockName && name != calibratedSculkSensorBlockName) {
+	lut := r1506SculkLookupTable()
+	if lut == nil || state < lut.minStart || state > lut.maxEnd {
 		return sculkSensorInactive, false
 	}
-	base, ok := registry.BlockStateIDs[name]
-	if !ok {
+	kind := lut.kinds[state-lut.minStart]
+	if kind != sculkBlockSensor && kind != sculkBlockCalibratedSensor {
 		return sculkSensorInactive, false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != name || state < r.Start || state > r.End {
-		return sculkSensorInactive, false
-	}
-	offset := int(state-r.Start) % 96
+	r := lut.ranges[kind]
+	offset := int(state-r.start) % 96
 	phase := offset % 6 / 2
 	return sculkSensorPhase(phase), true
 }
@@ -417,22 +439,15 @@ var calibratedSculkSensorFacings = [...]string{"north", "south", "west", "east"}
 // 每 facing 占 96 个状态（offset/96）。区间长度与下标越界时返回 false，
 // 不猜测布局。
 func calibratedSculkSensorFacingOf(state uint16) (string, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != calibratedSculkSensorBlockName {
+	lut := r1506SculkLookupTable()
+	if lut == nil || !lut.hasRange[sculkBlockCalibratedSensor] {
 		return "", false
 	}
-	base, ok := registry.BlockStateIDs[name]
-	if !ok {
+	r := lut.ranges[sculkBlockCalibratedSensor]
+	if r.end-r.start != 383 || state < r.start || state > r.end {
 		return "", false
 	}
-	r, ok := registry.BlockStateRangeOf(base)
-	if !ok || r.Name != name || r.End-r.Start != 383 {
-		return "", false
-	}
-	if state < r.Start || state > r.End {
-		return "", false
-	}
-	index := int(state-r.Start) / 96
+	index := int(state-r.start) / 96
 	if index < 0 || index >= len(calibratedSculkSensorFacings) {
 		return "", false
 	}
@@ -503,22 +518,21 @@ func (s *Server) setSculkSensorPhase(dim world.Dimension, pos [3]int, phase scul
 // 均为 false/upright 的方块默认值）正好落在区间的最后一个状态。映射在
 // 自校验（区间长度必须是 8）通过后才使用，否则返回 false。
 func sculkShriekerStateFor(canSummon, shrieking, waterlogged bool) (uint16, bool) {
-	defaultState, ok := registry.BlockStateIDs[sculkShriekerBlockName]
-	if !ok {
+	blockRange, ok := sculkShriekerRange()
+	if !ok || blockRange.end-blockRange.start != 7 {
 		return 0, false
 	}
-	blockRange, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || blockRange.End-blockRange.Start != 7 {
-		return 0, false
+	index := uint16(0)
+	if !canSummon {
+		index |= 4
 	}
-	index := 0
-	for _, flag := range []bool{canSummon, shrieking, waterlogged} {
-		index <<= 1
-		if !flag {
-			index |= 1
-		}
+	if !shrieking {
+		index |= 2
 	}
-	return blockRange.Start + uint16(index), true
+	if !waterlogged {
+		index |= 1
+	}
+	return blockRange.start + index, true
 }
 
 // sculkShriekerCanSummon 报告尖啸者方块是否允许召唤监守者（原版 can_summon
@@ -563,12 +577,11 @@ func (s *Server) setSculkShriekerShrieking(dim world.Dimension, pos [3]int, shri
 
 // sculkShriekerRange 返回自校验通过的尖啸者状态区间。
 func sculkShriekerRange() (sculkBlockRange, bool) {
-	for _, blockRange := range sculkBlockRanges() {
-		if blockRange.kind == sculkBlockShrieker {
-			return blockRange, true
-		}
+	lut := r1506SculkLookupTable()
+	if lut == nil || !lut.hasRange[sculkBlockShrieker] {
+		return sculkBlockRange{}, false
 	}
-	return sculkBlockRange{}, false
+	return lut.ranges[sculkBlockShrieker], true
 }
 
 // vibrationFrequencies 是 1.21.11 的 GameEvent 振幅频率表，直接对应 server.jar
@@ -1347,12 +1360,12 @@ func sculkOpposite(dir int) int {
 // sculkVeinStateFor 按 faces（sculkDirections 下标）与 waterlogged 构造
 // sculk_vein 状态；区间自校验失败时返回 false。
 func sculkVeinStateFor(faces [6]bool, waterlogged bool) (uint16, bool) {
-	defaultState, ok := registry.BlockStateIDs[sculkVeinBlockName]
-	if !ok {
+	lut := r1506SculkLookupTable()
+	if lut == nil || !lut.hasRange[sculkBlockVein] {
 		return 0, false
 	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || r.End-r.Start != 127 {
+	r := lut.ranges[sculkBlockVein]
+	if r.end-r.start != 127 {
 		return 0, false
 	}
 	offset := uint16(125)
@@ -1364,9 +1377,8 @@ func sculkVeinStateFor(faces [6]bool, waterlogged bool) (uint16, bool) {
 	if !waterlogged {
 		offset += 2
 	}
-	state := r.Start + offset
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != sculkVeinBlockName {
+	state := r.start + offset
+	if state < r.start || state > r.end {
 		return 0, false
 	}
 	return state, true
@@ -1375,19 +1387,15 @@ func sculkVeinStateFor(faces [6]bool, waterlogged bool) (uint16, bool) {
 // sculkVeinFaces 返回 sculk_vein 状态的面与 waterlogged。
 func sculkVeinFaces(state uint16) ([6]bool, bool, bool) {
 	var faces [6]bool
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != sculkVeinBlockName {
+	lut := r1506SculkLookupTable()
+	if lut == nil || !lut.hasRange[sculkBlockVein] {
 		return faces, false, false
 	}
-	defaultState, ok := registry.BlockStateIDs[sculkVeinBlockName]
-	if !ok {
+	r := lut.ranges[sculkBlockVein]
+	if state < r.start || state > r.end {
 		return faces, false, false
 	}
-	r, ok := registry.BlockStateRangeOf(defaultState)
-	if !ok || state < r.Start || state > r.End {
-		return faces, false, false
-	}
-	offset := state - r.Start
+	offset := state - r.start
 	for i := range faces {
 		faces[i] = offset&sculkVeinFaceBits[i] == 0
 	}
@@ -1743,11 +1751,12 @@ func (b *sculkBloom) convertToSculk(pos [3]int) bool {
 // 把该方向上的 #sculk_replaceable 方块转换成 sculk（消耗 1 charge），并递归
 // 处理新 sculk 方块周围相邻的脉络。
 func (b *sculkBloom) attemptPlaceSculk(start [3]int) bool {
-	queue := [][3]int{start}
+	var queueBuf [32][3]int
+	queue := queueBuf[:1]
+	queue[0] = start
 	converted := false
-	for len(queue) > 0 && b.writes < sculkBloomMaxWrites {
-		pos := queue[0]
-		queue = queue[1:]
+	for head := 0; head < len(queue) && b.writes < sculkBloomMaxWrites; head++ {
+		pos := queue[head]
 		state, ok := b.block(pos)
 		if !ok {
 			continue
@@ -1914,7 +1923,8 @@ func (b *sculkBloom) movementUnobstructed(from, to [3]int) bool {
 	if absInt(dx)+absInt(dy)+absInt(dz) == 1 {
 		return true
 	}
-	var dirs []int
+	var dirsBuf [3]int
+	dirs := dirsBuf[:0]
 	if dx != 0 {
 		dirs = append(dirs, 4+boolInt(dx > 0)) // west/east
 	}

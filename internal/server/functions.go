@@ -78,8 +78,15 @@ func parseFunctionFile(data []byte) ([]string, error) {
 	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("不是有效的 UTF-8 文本")
 	}
+	if len(data) == 0 {
+		return make([]string, 0), nil
+	}
+	estLines := bytes.Count(data, []byte{'\n'}) + 1
+	if estLines < 8 {
+		estLines = 8
+	}
 	rest := string(data)
-	lines := make([]string, 0, 8)
+	lines := make([]string, 0, estLines)
 	for {
 		var line string
 		nl := strings.IndexByte(rest, '\n')
@@ -90,7 +97,7 @@ func parseFunctionFile(data []byte) ([]string, error) {
 			line = rest[:nl]
 			rest = rest[nl+1:]
 		}
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		line = r1510TrimSpace(line)
 		if line == "" || line[0] == '#' {
 			if nl < 0 {
 				break
@@ -98,7 +105,7 @@ func parseFunctionFile(data []byte) ([]string, error) {
 			continue
 		}
 		if line[0] == '/' {
-			line = strings.TrimSpace(line[1:])
+			line = r1510TrimSpace(line[1:])
 			if line == "" {
 				if nl < 0 {
 					break
@@ -114,20 +121,43 @@ func parseFunctionFile(data []byte) ([]string, error) {
 	return lines, nil
 }
 
+// r1510TrimSpace trims ASCII whitespace without scanning for Unicode unless needed.
+func r1510TrimSpace(s string) string {
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r' || s[end-1] == '\n') {
+		end--
+	}
+	if start < end && (s[start] >= 0x80 || s[end-1] >= 0x80) {
+		return strings.TrimSpace(s[start:end])
+	}
+	return s[start:end]
+}
+
 // normalizeFunctionID 规范化函数/标签 ID：去除空白、转小写；
 // 缺少命名空间时按原版补 minecraft:。
 func normalizeFunctionID(id string) string {
-	id = strings.TrimSpace(id)
+	id = r1510TrimSpace(id)
 	if id == "" {
 		return ""
 	}
+	hasColon := false
 	for i := 0; i < len(id); i++ {
-		if id[i] >= 'A' && id[i] <= 'Z' || id[i] >= 0x80 {
+		c := id[i]
+		if c == ':' {
+			hasColon = true
+		} else if c >= 'A' && c <= 'Z' || c >= 0x80 {
 			id = strings.ToLower(id)
+			if !hasColon {
+				hasColon = strings.IndexByte(id, ':') >= 0
+			}
 			break
 		}
 	}
-	if strings.IndexByte(id, ':') >= 0 {
+	if hasColon {
 		return id
 	}
 	return "minecraft:" + id
@@ -574,10 +604,16 @@ func convertFunctionMacroValues(values map[string]any) (map[string]string, error
 // 整个函数就是宏函数。
 func isMacroFunction(lines []string) bool {
 	for _, line := range lines {
-		if line != "" && line[0] == '$' {
+		if line == "" {
+			continue
+		}
+		if line[0] == '$' {
 			return true
 		}
-		if strings.HasPrefix(strings.TrimSpace(line), "$") {
+		if line[0] > ' ' && line[0] < 0x80 {
+			continue
+		}
+		if trimmed := r1510TrimSpace(line); trimmed != "" && trimmed[0] == '$' {
 			return true
 		}
 	}
@@ -673,7 +709,7 @@ func (s *Server) functionTagLines(tag string) ([]string, bool) {
 // handleCommandWithSource；嵌套的 /function 直接递归以传递深度计数
 // 与共享的命令链预算。
 func (s *Server) executeFunctionLine(executor, player *session, source commandSource, line string, depth int, execution *functionExecution) {
-	line = strings.TrimSpace(line)
+	line = r1510TrimSpace(line)
 	if line == "" {
 		return
 	}
@@ -687,7 +723,11 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 	}
 	// 函数文件允许一行以一个 '/' 开头（parseFunctionFile 已去掉一层）；
 	// 这里再容忍残留的 '/'，避免绕过递归深度限制。
-	if !strings.EqualFold(strings.TrimPrefix(name, "/"), "function") {
+	trimmedName := name
+	if len(trimmedName) > 0 && trimmedName[0] == '/' {
+		trimmedName = trimmedName[1:]
+	}
+	if !strings.EqualFold(trimmedName, "function") {
 		s.handleCommandWithSource(executor, player, source, line)
 		return
 	}
@@ -696,7 +736,7 @@ func (s *Server) executeFunctionLine(executor, player *session, source commandSo
 		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(command)))
 		return
 	}
-	s.handleFunctionCommandWithExecution(executor, player, source, strings.TrimSpace(line[len(name):]), depth, execution)
+	s.handleFunctionCommandWithExecution(executor, player, source, r1510TrimSpace(line[len(name):]), depth, execution)
 }
 
 // 计划函数（/schedule）与函数标签生命周期（#minecraft:load / #minecraft:tick）。

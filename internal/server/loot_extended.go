@@ -313,6 +313,43 @@ func (s *Server) resolveDatapackTagMembers(category, tagName string) []string {
 	return result
 }
 
+func r1507StaticTagContains(category, tagID, actualID string) (matched bool, handled bool) {
+	var wantID int32
+	switch category {
+	case "minecraft:item":
+		id, ok := registry.ItemIDs[actualID]
+		if !ok {
+			return false, true
+		}
+		wantID = id
+	case "minecraft:enchantment":
+		id, ok := registry.EnchantmentID(actualID)
+		if !ok {
+			return false, true
+		}
+		wantID = id
+	default:
+		return false, false
+	}
+	for _, id := range registry.SyncTagEntries(category, tagID) {
+		if id == wantID {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func (s *Server) r1507HasDatapackTag(category, tagID string) bool {
+	if s == nil {
+		return false
+	}
+	s.lootMu.Lock()
+	byCat := s.datapackTags[category]
+	_, ok := byCat[tagID]
+	s.lootMu.Unlock()
+	return ok
+}
+
 func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 	tagID := normalizeNamespacedID(strings.TrimPrefix(strings.TrimSpace(tagName), "#"))
 	if tagID == "" {
@@ -331,6 +368,9 @@ func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 		}
 	}
 	if rawMembers == nil {
+		if matched, handled := r1507StaticTagContains(category, tagID, actualID); handled {
+			return matched
+		}
 		rawMembers = staticTagMemberNames(category, tagID)
 	}
 	hasNested := false
@@ -361,6 +401,9 @@ func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 			}
 		}
 		if members == nil {
+			if matched, handled := r1507StaticTagContains(category, cur, actualID); handled {
+				return matched
+			}
 			members = staticTagMemberNames(category, cur)
 		}
 		for _, m := range members {
@@ -385,9 +428,13 @@ func (s *Server) datapackTagContains(category, tagName, actualID string) bool {
 }
 
 func (s *Server) resolveDatapackItemTagIDs(tagName string) []int32 {
+	tagID := normalizeNamespacedID(strings.TrimPrefix(strings.TrimSpace(tagName), "#"))
+	if tagID != "" && !s.r1507HasDatapackTag("minecraft:item", tagID) {
+		return registry.SyncTagEntries("minecraft:item", tagID)
+	}
 	members := s.resolveDatapackTagMembers("minecraft:item", tagName)
 	if len(members) == 0 {
-		return registry.SyncTagEntries("minecraft:item", normalizeNamespacedID(strings.TrimPrefix(tagName, "#")))
+		return registry.SyncTagEntries("minecraft:item", tagID)
 	}
 	out := make([]int32, 0, len(members))
 	for _, name := range members {
@@ -399,9 +446,13 @@ func (s *Server) resolveDatapackItemTagIDs(tagName string) []int32 {
 }
 
 func (s *Server) resolveDatapackEnchantmentTagIDs(tagName string) []int32 {
+	tagID := normalizeNamespacedID(strings.TrimPrefix(strings.TrimSpace(tagName), "#"))
+	if tagID != "" && !s.r1507HasDatapackTag("minecraft:enchantment", tagID) {
+		return registry.SyncTagEntries("minecraft:enchantment", tagID)
+	}
 	members := s.resolveDatapackTagMembers("minecraft:enchantment", tagName)
 	if len(members) == 0 {
-		return registry.SyncTagEntries("minecraft:enchantment", normalizeNamespacedID(strings.TrimPrefix(tagName, "#")))
+		return registry.SyncTagEntries("minecraft:enchantment", tagID)
 	}
 	out := make([]int32, 0, len(members))
 	for _, name := range members {

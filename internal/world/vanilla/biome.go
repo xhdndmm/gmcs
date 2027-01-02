@@ -1322,29 +1322,59 @@ func (b *BiomeSource) FuzzyBiomeAt(x, y, z int) string {
 	dx := float64(x0&3) * 0.25
 	dy := float64(y0&3) * 0.25
 	dz := float64(z0&3) * 0.25
+	dx1 := dx - 1
+	dy1 := dy - 1
+	dz1 := dz - 1
+	j := &b.fuzzyJitter
 	best := 0
-	bestDistance := math.Inf(1)
-	for i := 0; i < 8; i++ {
-		ox, oy, oz := dx, dy, dz
-		if i&4 != 0 {
-			ox--
-		}
-		if i&2 != 0 {
-			oy--
-		}
-		if i&1 != 0 {
-			oz--
-		}
-		tx := ox + b.fuzzyJitter[i][0]
-		ty := oy + b.fuzzyJitter[i][1]
-		tz := oz + b.fuzzyJitter[i][2]
-		distance := tz*tz + ty*ty + tx*tx
-		if distance < bestDistance {
-			best = i
-			bestDistance = distance
-		}
+	tx := dx + j[0][0]
+	ty := dy + j[0][1]
+	tz := dz + j[0][2]
+	bestDistance := tz*tz + ty*ty + tx*tx
+
+	tx = dx + j[1][0]
+	ty = dy + j[1][1]
+	tz = dz1 + j[1][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best, bestDistance = 1, d
 	}
-	return b.fuzzyBiomes[best]
+	tx = dx + j[2][0]
+	ty = dy1 + j[2][1]
+	tz = dz + j[2][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best, bestDistance = 2, d
+	}
+	tx = dx + j[3][0]
+	ty = dy1 + j[3][1]
+	tz = dz1 + j[3][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best, bestDistance = 3, d
+	}
+	tx = dx1 + j[4][0]
+	ty = dy + j[4][1]
+	tz = dz + j[4][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best, bestDistance = 4, d
+	}
+	tx = dx1 + j[5][0]
+	ty = dy + j[5][1]
+	tz = dz1 + j[5][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best, bestDistance = 5, d
+	}
+	tx = dx1 + j[6][0]
+	ty = dy1 + j[6][1]
+	tz = dz + j[6][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best, bestDistance = 6, d
+	}
+	tx = dx1 + j[7][0]
+	ty = dy1 + j[7][1]
+	tz = dz1 + j[7][2]
+	if d := tz*tz + ty*ty + tx*tx; d < bestDistance {
+		best = 7
+	}
+	return b.fuzzyBiomes[best&7]
 }
 
 func lcgNext(seed, salt int64) int64 {

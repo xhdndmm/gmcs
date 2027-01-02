@@ -208,12 +208,15 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 	}
 	code := p.code
 	n := len(code)
+	if n == 0 {
+		return 0, false
+	}
 	bx, by, bz := c.blockX, c.blockY, c.blockZ
 	stoneAbove := c.stoneDepthAbove
 	minSurf := c.minSurfaceLevel
 	var biome string
 	var biomeLoaded bool
-	for pc := 0; pc < n; {
+	for pc := uint(0); pc < uint(n); {
 		ins := code[pc]
 		var res bool
 		switch ins.op {
@@ -324,7 +327,7 @@ func (p *compiledSurfaceProgram) applyID(c *surfaceContext, _, y, _ int) (uint16
 			}
 		}
 		if res == (ins.flags&sfNegate != 0) {
-			pc = int(ins.failPC)
+			pc = uint(ins.failPC)
 			continue
 		}
 		pc++

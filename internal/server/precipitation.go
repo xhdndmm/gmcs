@@ -110,6 +110,56 @@ func snowLayerCount(state uint16) (int, bool) {
 	return int(l), true
 }
 
+type r1508PrecipStateCache struct {
+	iceID             uint16
+	hasIce            bool
+	waterID           uint16
+	hasWater          bool
+	cauldronID        uint16
+	hasCauldron       bool
+	waterCauldron     registry.BlockStateRange
+	hasWaterCauldron  bool
+	snowCauldron      registry.BlockStateRange
+	hasSnowCauldron   bool
+	lavaCauldron      registry.BlockStateRange
+	hasLavaCauldron   bool
+	dripstone         registry.BlockStateRange
+	hasDripstoneValid bool
+}
+
+var r1508PrecipStates = sync.OnceValue(func() r1508PrecipStateCache {
+	var c r1508PrecipStateCache
+	c.iceID, c.hasIce = registry.BlockStateIDs["minecraft:ice"]
+	c.waterID, c.hasWater = registry.BlockStateIDs["minecraft:water"]
+	c.cauldronID, c.hasCauldron = registry.BlockStateIDs["minecraft:cauldron"]
+	if id, ok := registry.BlockStateIDs["minecraft:water_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(id); ok && r.Name == "minecraft:water_cauldron" {
+			c.waterCauldron = r
+			c.hasWaterCauldron = true
+		}
+	}
+	if id, ok := registry.BlockStateIDs["minecraft:powder_snow_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(id); ok && r.Name == "minecraft:powder_snow_cauldron" {
+			c.snowCauldron = r
+			c.hasSnowCauldron = true
+		}
+	}
+	if id, ok := registry.BlockStateIDs["minecraft:lava_cauldron"]; ok {
+		if r, ok := registry.BlockStateRangeOf(id); ok && r.Name == "minecraft:lava_cauldron" {
+			c.lavaCauldron = r
+			c.hasLavaCauldron = true
+		}
+	}
+	if id, ok := registry.BlockStateIDs[pointedDripstoneBlockName]; ok {
+		if r, ok := registry.BlockStateRangeOf(id); ok && r.Name == pointedDripstoneBlockName &&
+			int(r.End-r.Start) == pointedDripstoneStateCount-1 {
+			c.dripstone = r
+			c.hasDripstoneValid = true
+		}
+	}
+	return c
+})
+
 // tickPrecipitation 在视距范围内抽样方块列：先执行雪层/冰的融化（任何天气都生效），
 // 降雨（含降雪）时再执行一次原版 tickPrecipitation。抽样预算固定，按玩家轮转分配。
 func (s *Server) tickPrecipitation(players []*session) {
@@ -351,8 +401,8 @@ func (s *Server) tryIceMeltAt(w *world.World, dim world.Dimension, x, y, z int) 
 
 // tryIceMeltState 是 tryIceMeltAt 的状态已读取版本，见 trySnowMeltState。
 func (s *Server) tryIceMeltState(w *world.World, dim world.Dimension, x, y, z int, state uint16) bool {
-	name, ok := registry.BlockNameByState(state)
-	if !ok || name != "minecraft:ice" {
+	c := r1508PrecipStates()
+	if !c.hasIce || state != c.iceID {
 		return false
 	}
 	// 只看方块光：日光/天空光不会让冰融化（原版 LightLayer.BLOCK）。
@@ -375,11 +425,10 @@ func (s *Server) tryIceMeltState(w *world.World, dim world.Dimension, x, y, z in
 		s.broadcastBlockUpdate(dim, x, y, z, int32(world.AirBlock))
 		return true
 	}
-	water, ok := registry.BlockStateIDs["minecraft:water"]
-	if !ok || !w.SetBlock(x, y, z, water) {
+	if !c.hasWater || !w.SetBlock(x, y, z, c.waterID) {
 		return false
 	}
-	s.broadcastBlockUpdate(dim, x, y, z, int32(water))
+	s.broadcastBlockUpdate(dim, x, y, z, int32(c.waterID))
 	s.updateFluidsAround(dim, x, y, z)
 	s.scheduleFluidTick(dim, [3]int{x, y, z}, fluidTickDelay(waterBlockName, dim))
 	return true
@@ -395,20 +444,13 @@ func (s *Server) fillCauldronFromRain(w *world.World, x, z int) bool {
 }
 
 func (s *Server) fillCauldronFromRainColumn(w *world.World, x, z int, column world.Column) bool {
-	name, ok := registry.BlockNameByState(column.TopState)
-	if !ok {
-		return false
-	}
+	c := r1508PrecipStates()
 	level := 0
-	switch name {
-	case "minecraft:cauldron":
+	switch {
+	case c.hasCauldron && column.TopState == c.cauldronID:
 		level = 0
-	case "minecraft:water_cauldron":
-		r, exists := registry.BlockStateRangeOf(column.TopState)
-		if !exists {
-			return false
-		}
-		level = int(column.TopState-r.Start) + 1
+	case c.hasWaterCauldron && column.TopState >= c.waterCauldron.Start && column.TopState <= c.waterCauldron.End:
+		level = int(column.TopState-c.waterCauldron.Start) + 1
 	default:
 		return false
 	}
@@ -425,22 +467,14 @@ func (s *Server) fillCauldronFromRainColumn(w *world.World, x, z int, column wor
 
 // cauldronWaterState 返回指定水位的炼药锅状态（0=空锅，1–3=water_cauldron）。
 func cauldronWaterState(level int) (uint16, bool) {
+	c := r1508PrecipStates()
 	if level <= 0 {
-		state, ok := registry.BlockStateIDs["minecraft:cauldron"]
-		return state, ok
+		return c.cauldronID, c.hasCauldron
 	}
-	if level > 3 {
+	if level > 3 || !c.hasWaterCauldron {
 		return 0, false
 	}
-	state, ok := registry.BlockStateIDs["minecraft:water_cauldron"]
-	if !ok {
-		return 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != "minecraft:water_cauldron" {
-		return 0, false
-	}
-	return r.Start + uint16(level-1), true
+	return c.waterCauldron.Start + uint16(level-1), true
 }
 
 // tryPrecipitation 对一个方块列执行原版 tickPrecipitation：
@@ -482,14 +516,14 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 		if w.LightAt(x, column.TopY, z, false) >= precipitationBlockLightLimit {
 			return false
 		}
-		ice, ok := registry.BlockStateIDs["minecraft:ice"]
-		if !ok {
+		c := r1508PrecipStates()
+		if !c.hasIce {
 			return false
 		}
-		if !w.SetBlock(x, column.TopY, z, ice) {
+		if !w.SetBlock(x, column.TopY, z, c.iceID) {
 			return false
 		}
-		s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(ice))
+		s.broadcastBlockUpdate(world.DimensionOverworld, x, column.TopY, z, int32(c.iceID))
 		// 结冰移除水源后通知周围流体重新计算等级并调度衰减刻。
 		s.updateFluidsAround(world.DimensionOverworld, x, column.TopY, z)
 		return true
@@ -547,21 +581,15 @@ func (s *Server) tryPrecipitation(w *world.World, x, z int) bool {
 
 // fillSnowCauldron 在降雪群系把空炼药锅/细雪锅填充一级细雪。
 func (s *Server) fillSnowCauldron(w *world.World, x, z int, column world.Column) (bool, bool) {
-	name, ok := registry.BlockNameByState(column.TopState)
-	if !ok {
-		return false, false
-	}
+	c := r1508PrecipStates()
 	level := 0
-	switch name {
-	case "minecraft:cauldron":
+	switch {
+	case c.hasCauldron && column.TopState == c.cauldronID:
 		level = 0
-	case "minecraft:powder_snow_cauldron":
-		r, exists := registry.BlockStateRangeOf(column.TopState)
-		if !exists {
-			return false, true
-		}
-		level = int(column.TopState-r.Start) + 1
-	case "minecraft:water_cauldron", "minecraft:lava_cauldron":
+	case c.hasSnowCauldron && column.TopState >= c.snowCauldron.Start && column.TopState <= c.snowCauldron.End:
+		level = int(column.TopState-c.snowCauldron.Start) + 1
+	case (c.hasWaterCauldron && column.TopState >= c.waterCauldron.Start && column.TopState <= c.waterCauldron.End) ||
+		(c.hasLavaCauldron && column.TopState >= c.lavaCauldron.Start && column.TopState <= c.lavaCauldron.End):
 		// 已有水或岩浆的炼药锅不会被降雪改写，也不应在上方堆雪层。
 		return false, true
 	default:
@@ -580,35 +608,21 @@ func (s *Server) fillSnowCauldron(w *world.World, x, z int, column world.Column)
 
 // snowCauldronState 返回指定细雪水位的 powder_snow_cauldron 状态。
 func snowCauldronState(level int) (uint16, bool) {
-	if level < 1 || level > 3 {
+	c := r1508PrecipStates()
+	if level < 1 || level > 3 || !c.hasSnowCauldron {
 		return 0, false
 	}
-	state, ok := registry.BlockStateIDs["minecraft:powder_snow_cauldron"]
-	if !ok {
-		return 0, false
-	}
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != "minecraft:powder_snow_cauldron" {
-		return 0, false
-	}
-	return r.Start + uint16(level-1), true
+	return c.snowCauldron.Start + uint16(level-1), true
 }
 
 // cauldronLevel 返回炼药锅水位（空锅 0、water_cauldron 1–3）。
 func cauldronLevel(state uint16) (int, bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return 0, false
-	}
-	switch name {
-	case "minecraft:cauldron":
+	c := r1508PrecipStates()
+	if c.hasCauldron && state == c.cauldronID {
 		return 0, true
-	case "minecraft:water_cauldron":
-		r, ok := registry.BlockStateRangeOf(state)
-		if !ok {
-			return 0, false
-		}
-		return int(state-r.Start) + 1, true
+	}
+	if c.hasWaterCauldron && state >= c.waterCauldron.Start && state <= c.waterCauldron.End {
+		return int(state-c.waterCauldron.Start) + 1, true
 	}
 	return 0, false
 }
@@ -680,12 +694,11 @@ type pointedDripstoneProperties struct {
 // 状态区间布局与 1.21.11 blocks.json 一致；不是该方块或区间形状不符时返回
 // false，而不是猜测。
 func pointedDripstonePropertiesOf(state uint16) (pointedDripstoneProperties, bool) {
-	r, ok := registry.BlockStateRangeOf(state)
-	if !ok || r.Name != pointedDripstoneBlockName ||
-		int(r.End-r.Start) != pointedDripstoneStateCount-1 {
+	c := r1508PrecipStates()
+	if !c.hasDripstoneValid || state < c.dripstone.Start || state > c.dripstone.End {
 		return pointedDripstoneProperties{}, false
 	}
-	offset := int(state - r.Start)
+	offset := int(state - c.dripstone.Start)
 	return pointedDripstoneProperties{
 		thickness:   offset / pointedDripstoneStateStride,
 		stalactite:  (offset/2)%2 == 1,
@@ -801,17 +814,14 @@ func canDripThroughState(state uint16) bool {
 // water_cauldron 任意水位都“可接收”（满锅由调用方跳过填充）；细雪锅与岩浆锅
 // 不接收水滴；其他方块返回 isCauldron=false。
 func waterCauldronStateInfo(state uint16) (level int, canReceive, isCauldron bool) {
-	name, ok := registry.BlockNameByState(state)
-	if !ok {
-		return 0, false, false
-	}
-	switch name {
-	case "minecraft:cauldron":
+	c := r1508PrecipStates()
+	switch {
+	case c.hasCauldron && state == c.cauldronID:
 		return 0, true, true
-	case "minecraft:water_cauldron":
-		level, ok := cauldronLevel(state)
-		return level, ok, true
-	case "minecraft:powder_snow_cauldron", "minecraft:lava_cauldron":
+	case c.hasWaterCauldron && state >= c.waterCauldron.Start && state <= c.waterCauldron.End:
+		return int(state-c.waterCauldron.Start) + 1, true, true
+	case (c.hasSnowCauldron && state >= c.snowCauldron.Start && state <= c.snowCauldron.End) ||
+		(c.hasLavaCauldron && state >= c.lavaCauldron.Start && state <= c.lavaCauldron.End):
 		return 0, false, true
 	}
 	return 0, false, false

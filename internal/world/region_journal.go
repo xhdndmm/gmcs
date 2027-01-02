@@ -98,7 +98,7 @@ func syncDir(path string) {
 }
 
 var regionJournalWriterPool = sync.Pool{
-	New: func() any { return bufio.NewWriterSize(io.Discard, 16*1024) },
+	New: func() any { return bufio.NewWriterSize(io.Discard, 64*1024) },
 }
 
 // writeRegionJournal 原子安装日志：先写 .journal.tmp，fsync 后 rename，

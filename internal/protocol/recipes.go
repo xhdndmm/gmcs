@@ -373,16 +373,33 @@ type RecipeBookSetting struct {
 
 // EncodeRecipeBookSettings 编码 Recipe Book Settings（0x4A）。
 func EncodeRecipeBookSettings(crafting, furnace, blast, smoker RecipeBookSetting) []byte {
-	packet := make([]byte, 0, 9)
-	packet = AppendVarInt(packet, int32(PlayPacketIDRecipeBookSettings))
-	packet = AppendBool(packet, crafting.Open)
-	packet = AppendBool(packet, crafting.Filtering)
-	packet = AppendBool(packet, furnace.Open)
-	packet = AppendBool(packet, furnace.Filtering)
-	packet = AppendBool(packet, blast.Open)
-	packet = AppendBool(packet, blast.Filtering)
-	packet = AppendBool(packet, smoker.Open)
-	return AppendBool(packet, smoker.Filtering)
+	packet := make([]byte, 9)
+	packet[0] = PlayPacketIDRecipeBookSettings
+	if crafting.Open {
+		packet[1] = 1
+	}
+	if crafting.Filtering {
+		packet[2] = 1
+	}
+	if furnace.Open {
+		packet[3] = 1
+	}
+	if furnace.Filtering {
+		packet[4] = 1
+	}
+	if blast.Open {
+		packet[5] = 1
+	}
+	if blast.Filtering {
+		packet[6] = 1
+	}
+	if smoker.Open {
+		packet[7] = 1
+	}
+	if smoker.Filtering {
+		packet[8] = 1
+	}
+	return packet
 }
 
 // EncodeRecipeBookRemove 编码 Recipe Book Remove（0x49）。
@@ -391,11 +408,11 @@ func EncodeRecipeBookRemove(displayIDs []int32) []byte {
 	for _, id := range displayIDs {
 		size += varIntSize(id)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDRecipeBookRemove))
-	packet = AppendVarInt(packet, int32(len(displayIDs)))
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDRecipeBookRemove
+	off := r1501PutVarInt(packet, 1, int32(len(displayIDs)))
 	for _, id := range displayIDs {
-		packet = AppendVarInt(packet, id)
+		off = r1501PutVarInt(packet, off, id)
 	}
 	return packet
 }

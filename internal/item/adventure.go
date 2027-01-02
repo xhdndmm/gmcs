@@ -411,10 +411,10 @@ func matchFlatNBTSubset(want, actual map[string]string) bool {
 
 // parseNetworkNBTFlat 解析网络 NBT 复合体（以 0x0A 开头）的顶层及嵌套标量键值为点分隔映射。
 func parseNetworkNBTFlat(raw []byte) map[string]string {
-	out := make(map[string]string)
 	if len(raw) < 2 || raw[0] != 0x0A {
-		return out
+		return nil
 	}
+	out := make(map[string]string)
 	parseNBTCompoundBody(raw, 1, "", out, 0)
 	return out
 }

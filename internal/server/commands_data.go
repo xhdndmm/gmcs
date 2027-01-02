@@ -125,11 +125,23 @@ func (d commandData) full() string {
 	if len(d.fields) == 0 {
 		return "{}"
 	}
-	parts := make([]string, 0, len(d.fields))
+	capHint := 2 + len(d.fields)*2 - 1 // "{", "}", ":" and ","
 	for _, field := range d.fields {
-		parts = append(parts, field.key+":"+field.value)
+		capHint += len(field.key) + len(field.value)
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	var b strings.Builder
+	b.Grow(capHint)
+	b.WriteByte('{')
+	for i, field := range d.fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(field.key)
+		b.WriteByte(':')
+		b.WriteString(field.value)
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func (d commandData) get(key string) (string, bool) {
@@ -574,10 +586,17 @@ func commandEntityDataBase(entity commandEntity) commandData {
 	return commandData{fields: fields}
 }
 
+var r1510MannequinLayerNames = [7]string{
+	"cape", "jacket", "left_sleeve", "right_sleeve",
+	"left_pants_leg", "right_pants_leg", "hat",
+}
+
 // formatCommandPlayerInventory 把玩家物品栏渲染为原版风格的 Inventory
 // 列表（只包含非空槽位，Slot 为物品栏槽位号）。
 func formatCommandPlayerInventory(player *session) string {
-	entries := make([]string, 0, item.InventorySlots)
+	var b strings.Builder
+	var buf [64]byte
+	wrote := false
 	for slot := 0; slot < item.InventorySlots; slot++ {
 		stack := player.inventory.Get(slot)
 		if stack.IsEmpty() {
@@ -587,25 +606,53 @@ func formatCommandPlayerInventory(player *session) string {
 		if !ok {
 			continue
 		}
-		entries = append(entries, fmt.Sprintf("{Slot:%db,id:%s,count:%d}", slot, strconv.Quote(name), stack.Count))
+		if !wrote {
+			b.Grow(128)
+			b.WriteByte('[')
+			wrote = true
+		} else {
+			b.WriteByte(',')
+		}
+		b.WriteString("{Slot:")
+		b.Write(strconv.AppendInt(buf[:0], int64(slot), 10))
+		b.WriteString("b,id:")
+		b.Write(strconv.AppendQuote(buf[:0], name))
+		b.WriteString(",count:")
+		b.Write(strconv.AppendInt(buf[:0], int64(stack.Count), 10))
+		b.WriteByte('}')
 	}
-	return "[" + strings.Join(entries, ",") + "]"
+	if !wrote {
+		return "[]"
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 func formatDisplayFloatArray(values []float32) string {
-	parts := make([]string, 0, len(values))
-	for _, value := range values {
-		parts = append(parts, formatDataFloat(value))
+	if len(values) == 0 {
+		return "[]"
 	}
-	return "[" + strings.Join(parts, ",") + "]"
+	var b strings.Builder
+	var buf [32]byte
+	b.Grow(2 + len(values)*8)
+	b.WriteByte('[')
+	for i, value := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(strconv.AppendFloat(buf[:0], float64(value), 'f', -1, 32))
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 func formatInteractionAction(action *interactionAction) string {
 	if action == nil {
 		return "{}"
 	}
+	var buf [24]byte
 	return "{player:" + uuidSNBT(action.PlayerUUID) +
-		",timestamp:" + strconv.FormatInt(action.Timestamp, 10) + "L}"
+		",timestamp:" + string(strconv.AppendInt(buf[:0], action.Timestamp, 10)) + "L}"
 }
 
 // formatMannequinHiddenLayers 把可见层掩码转成 hidden_layers 名称列表：
@@ -613,16 +660,31 @@ func formatInteractionAction(action *interactionAction) string {
 // 枚举一致（cape、jacket、left_sleeve、right_sleeve、left_pants_leg、
 // right_pants_leg、hat）。
 func formatMannequinHiddenLayers(visible byte) string {
-	names := []string{"cape", "jacket", "left_sleeve", "right_sleeve",
-		"left_pants_leg", "right_pants_leg", "hat"}
 	hidden := mannequinHiddenLayersFromVisible(visible)
-	parts := make([]string, 0, len(names))
-	for bit, name := range names {
-		if hidden&(1<<uint(bit)) != 0 {
-			parts = append(parts, strconv.Quote(name))
-		}
+	if hidden == 0 {
+		return "[]"
 	}
-	return "[" + strings.Join(parts, ",") + "]"
+	var b strings.Builder
+	var buf [32]byte
+	wrote := false
+	for bit, name := range r1510MannequinLayerNames {
+		if hidden&(1<<uint(bit)) == 0 {
+			continue
+		}
+		if !wrote {
+			b.Grow(64)
+			b.WriteByte('[')
+			wrote = true
+		} else {
+			b.WriteByte(',')
+		}
+		b.Write(strconv.AppendQuote(buf[:0], name))
+	}
+	if !wrote {
+		return "[]"
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 // mobEquipmentSlotNames 是 LivingEntity 装备 compound 的槽位键，按
@@ -637,18 +699,34 @@ var armorStandPoseNBTNames = [6]string{"Head", "Body", "LeftArm", "RightArm", "L
 
 // formatArmorStandPose 把六个姿态旋转编码成 ArmorStand NBT 的 Pose 复合值。
 func formatArmorStandPose(pose [6][3]float32) string {
-	parts := make([]string, 0, len(armorStandPoseNBTNames))
+	var b strings.Builder
+	var buf [32]byte
+	b.Grow(128)
+	b.WriteByte('{')
 	for index, name := range armorStandPoseNBTNames {
+		if index > 0 {
+			b.WriteByte(',')
+		}
 		rotation := pose[index]
-		parts = append(parts, fmt.Sprintf("%s:[%g,%g,%g]", name, rotation[0], rotation[1], rotation[2]))
+		b.WriteString(name)
+		b.WriteString(":[")
+		b.Write(strconv.AppendFloat(buf[:0], float64(rotation[0]), 'g', -1, 32))
+		b.WriteByte(',')
+		b.Write(strconv.AppendFloat(buf[:0], float64(rotation[1]), 'g', -1, 32))
+		b.WriteByte(',')
+		b.Write(strconv.AppendFloat(buf[:0], float64(rotation[2]), 'g', -1, 32))
+		b.WriteByte(']')
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	b.WriteByte('}')
+	return b.String()
 }
 
 // formatMobEquipment 把生物（Mannequin/ArmorStand）的 7 个装备槽编码成
 // LivingEntity NBT 的 Equipment 复合值；空槽省略。
 func formatMobEquipment(equipment [protocol.EquipmentSlotCount]item.Stack) string {
-	parts := make([]string, 0, len(mobEquipmentSlotNames))
+	var b strings.Builder
+	var buf [64]byte
+	wrote := false
 	for slot, key := range mobEquipmentSlotNames {
 		stack := equipment[slot]
 		if stack.IsEmpty() {
@@ -658,9 +736,25 @@ func formatMobEquipment(equipment [protocol.EquipmentSlotCount]item.Stack) strin
 		if !ok {
 			continue
 		}
-		parts = append(parts, key+":{id:"+strconv.Quote(name)+fmt.Sprintf(",count:%d}", stack.Count))
+		if !wrote {
+			b.Grow(96)
+			b.WriteByte('{')
+			wrote = true
+		} else {
+			b.WriteByte(',')
+		}
+		b.WriteString(key)
+		b.WriteString(":{id:")
+		b.Write(strconv.AppendQuote(buf[:0], name))
+		b.WriteString(",count:")
+		b.Write(strconv.AppendInt(buf[:0], int64(stack.Count), 10))
+		b.WriteByte('}')
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	if !wrote {
+		return "{}"
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func formatMannequinProfile(name string, uuid [16]byte, propertyLists ...[]profileProperty) string {
@@ -701,11 +795,20 @@ func formatDataStringMap(values map[string]string) string {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+":"+strconv.Quote(values[key]))
+	var b strings.Builder
+	var buf [64]byte
+	b.Grow(2 + len(keys)*16)
+	b.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(key)
+		b.WriteByte(':')
+		b.Write(strconv.AppendQuote(buf[:0], values[key]))
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	b.WriteByte('}')
+	return b.String()
 }
 
 func formatCommandContainerItem(slot int, itemStack world.ContainerItem) string {
@@ -768,11 +871,21 @@ func formatCommandItemStack(stack item.Stack) string {
 }
 
 func formatDataIntArray(values []int32) string {
-	parts := make([]string, len(values))
-	for i, value := range values {
-		parts[i] = strconv.Itoa(int(value))
+	if len(values) == 0 {
+		return "[I;]"
 	}
-	return "[I;" + strings.Join(parts, ",") + "]"
+	var b strings.Builder
+	var buf [24]byte
+	b.Grow(4 + len(values)*6)
+	b.WriteString("[I;")
+	for i, value := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(strconv.AppendInt(buf[:0], int64(value), 10))
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 // signCommandData 把告示牌文本与运行时样式（color/glowing/waxed）格式化为
@@ -961,20 +1074,20 @@ func blockEntityData(entity world.BlockEntity) commandData {
 }
 
 func uuidSNBT(uuid [16]byte) string {
-	var b strings.Builder
-	b.WriteString("[I;")
+	var buf [64]byte
+	out := append(buf[:0], "[I;"...)
 	for i := 0; i < 4; i++ {
 		if i > 0 {
-			b.WriteByte(',')
+			out = append(out, ',')
 		}
 		var value int32
 		for j := 0; j < 4; j++ {
 			value = value<<8 | int32(uuid[i*4+j])
 		}
-		b.WriteString(strconv.FormatInt(int64(value), 10))
+		out = strconv.AppendInt(out, int64(value), 10)
 	}
-	b.WriteByte(']')
-	return b.String()
+	out = append(out, ']')
+	return string(out)
 }
 
 func dimensionName(dim world.Dimension) string {
@@ -989,7 +1102,15 @@ func dimensionName(dim world.Dimension) string {
 }
 
 func formatDataFloat3(x, y, z float64) string {
-	return "[" + strconv.FormatFloat(x, 'f', -1, 64) + "," + strconv.FormatFloat(y, 'f', -1, 64) + "," + strconv.FormatFloat(z, 'f', -1, 64) + "]"
+	var buf [96]byte
+	out := append(buf[:0], '[')
+	out = strconv.AppendFloat(out, x, 'f', -1, 64)
+	out = append(out, ',')
+	out = strconv.AppendFloat(out, y, 'f', -1, 64)
+	out = append(out, ',')
+	out = strconv.AppendFloat(out, z, 'f', -1, 64)
+	out = append(out, ']')
+	return string(out)
 }
 
 func formatDataFloat(value float32) string {

@@ -745,12 +745,10 @@ func (s *Server) sendLoomContent(player *session) {
 		return
 	}
 	backing := loomSlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, loomSlots)
-	for i := 0; i < loomSlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
-	}
+	slots := r1507EncodeSlotBacking(backing)
+	var cursorBuf [64]byte
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
 	s.syncLoomSelection(player, state)
 }
 
@@ -1075,12 +1073,10 @@ func (s *Server) sendCartographyContent(player *session) {
 		return
 	}
 	backing := cartographySlotBacking{player: player, state: state}
-	slots := make([][]byte, 0, cartographySlots)
-	for i := 0; i < cartographySlots; i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
-	}
+	slots := r1507EncodeSlotBacking(backing)
+	var cursorBuf [64]byte
 	_ = player.writePacket(protocol.EncodeContainerSetContent(
-		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(nil)))
+		player.windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
 }
 
 // closeCartography 关闭制图台窗口：输入槽归还背包。

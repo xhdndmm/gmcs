@@ -4,8 +4,6 @@
 
 package registry
 
-import "sync"
-
 // 堆肥桶可堆肥物品表（对照 1.21.11 反编译的 ComposterBlock.bootstrap）。
 //
 // 数值是每个物品填入堆肥桶的成功率（0 < chance <= 1）。原版表是 Java 代码
@@ -132,8 +130,10 @@ var compostChances = map[string]float32{
 	"minecraft:pumpkin_pie":             1.00,
 }
 
-// compostIndex 是物品 ID → 堆肥成功率的密集切片查询表。
-var compostIndex = sync.OnceValue(func() []float32 {
+// r1505CompostIndex 是物品 ID → 堆肥成功率的密集切片查询表。
+var r1505CompostIndex []float32
+
+func init() {
 	var maxID int32 = -1
 	for name := range compostChances {
 		if id, err := ItemID(name); err == nil && id > maxID {
@@ -141,7 +141,7 @@ var compostIndex = sync.OnceValue(func() []float32 {
 		}
 	}
 	if maxID < 0 {
-		return nil
+		return
 	}
 	index := make([]float32, int(maxID)+1)
 	for name, chance := range compostChances {
@@ -149,14 +149,13 @@ var compostIndex = sync.OnceValue(func() []float32 {
 			index[id] = chance
 		}
 	}
-	return index
-})
+	r1505CompostIndex = index
+}
 
 // CompostChance 返回物品的堆肥成功率（0 表示不是可堆肥物品）。
 func CompostChance(itemID int32) float32 {
-	table := compostIndex()
-	if itemID < 0 || int(itemID) >= len(table) {
+	if itemID < 0 || int(itemID) >= len(r1505CompostIndex) {
 		return 0
 	}
-	return table[itemID]
+	return r1505CompostIndex[itemID]
 }

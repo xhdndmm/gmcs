@@ -108,13 +108,15 @@ func (c *baseChunkCache) getCompact(key chunkCoord) *baseChunk {
 		return nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if entry, ok := c.entries[key]; ok {
 		if entry.chunk != nil {
 			c.touchLocked(entry)
-			return entry.chunk
+			chunk := entry.chunk
+			c.mu.Unlock()
+			return chunk
 		}
 	}
+	c.mu.Unlock()
 	return nil
 }
 
@@ -125,13 +127,15 @@ func (c *baseChunkCache) getPlainCompact(key chunkCoord) *baseChunk {
 		return nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if !ok || entry.chunk == nil || !entry.chunk.plain {
+		c.mu.Unlock()
 		return nil
 	}
 	c.touchLocked(entry)
-	return entry.chunk
+	chunk := entry.chunk
+	c.mu.Unlock()
+	return chunk
 }
 
 // get 返回展开后的快照，供测试/旧调用方使用。

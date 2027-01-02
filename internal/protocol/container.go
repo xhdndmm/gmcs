@@ -127,12 +127,16 @@ const PlayerInventoryWindowID = 0
 // EncodeOpenScreen 编码 Open Screen 包：打开一个容器窗口。
 // menuType 是原版菜单类型 ID（如 MenuTypeGeneric9x3）。
 func EncodeOpenScreen(windowID, menuType int32, title string) []byte {
+	if len(title) > 0xFFFF {
+		title = truncateUTF8(title, 0xFFFF)
+	}
 	size := 1 + varIntSize(windowID) + varIntSize(menuType) + 3 + len(title)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDOpenScreen))
-	packet = AppendVarInt(packet, windowID)
-	packet = AppendVarInt(packet, menuType)
-	return AppendNBTString(packet, title)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDOpenScreen
+	off := r1501PutVarInt(packet, 1, windowID)
+	off = r1501PutVarInt(packet, off, menuType)
+	r1501PutNBTString(packet, off, title)
+	return packet
 }
 
 // EncodeMountScreenOpen 编码 Mount Screen Open 包（clientbound 0x28）：
@@ -142,11 +146,15 @@ func EncodeOpenScreen(windowID, menuType int32, title string) []byte {
 // writeInt）。
 func EncodeMountScreenOpen(windowID, inventoryColumns, entityID int32) []byte {
 	size := 1 + varIntSize(windowID) + varIntSize(inventoryColumns) + 4
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDMountScreenOpen))
-	packet = AppendVarInt(packet, windowID)
-	packet = AppendVarInt(packet, inventoryColumns)
-	return AppendInt32(packet, entityID)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDMountScreenOpen
+	off := r1501PutVarInt(packet, 1, windowID)
+	off = r1501PutVarInt(packet, off, inventoryColumns)
+	packet[off] = byte(uint32(entityID) >> 24)
+	packet[off+1] = byte(uint32(entityID) >> 16)
+	packet[off+2] = byte(uint32(entityID) >> 8)
+	packet[off+3] = byte(entityID)
+	return packet
 }
 
 // EncodeContainerSetContent 编码 Container Set Content 包：窗口内全部槽位的内容。
@@ -156,51 +164,61 @@ func EncodeContainerSetContent(windowID, stateID int32, slots [][]byte, carried 
 	for _, slot := range slots {
 		size += len(slot)
 	}
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDContainerSetContent))
-	packet = AppendVarInt(packet, windowID)
-	packet = AppendVarInt(packet, stateID)
-	packet = AppendVarInt(packet, int32(len(slots)))
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDContainerSetContent
+	off := r1501PutVarInt(packet, 1, windowID)
+	off = r1501PutVarInt(packet, off, stateID)
+	off = r1501PutVarInt(packet, off, int32(len(slots)))
 	for _, slot := range slots {
-		packet = append(packet, slot...)
+		off += copy(packet[off:], slot)
 	}
-	return append(packet, carried...)
+	copy(packet[off:], carried)
+	return packet
 }
 
 // EncodeSetContainerSlot 编码 Set Container Slot 包：更新窗口内的单个槽位。
 func EncodeSetContainerSlot(windowID, stateID int32, slot int16, slotData []byte) []byte {
 	size := 1 + varIntSize(windowID) + varIntSize(stateID) + 2 + len(slotData)
-	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetContainerSlot))
-	packet = AppendVarInt(packet, windowID)
-	packet = AppendVarInt(packet, stateID)
-	packet = AppendInt16(packet, slot)
-	return append(packet, slotData...)
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDSetContainerSlot
+	off := r1501PutVarInt(packet, 1, windowID)
+	off = r1501PutVarInt(packet, off, stateID)
+	packet[off] = byte(uint16(slot) >> 8)
+	packet[off+1] = byte(slot)
+	copy(packet[off+2:], slotData)
+	return packet
 }
 
 // 同步鼠标持有的物品
 func EncodeSetCursorItem(slotData []byte) []byte {
-	packet := make([]byte, 0, 1+len(slotData))
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetCursorItem))
-	return append(packet, slotData...)
+	packet := make([]byte, 1+len(slotData))
+	packet[0] = PlayPacketIDSetCursorItem
+	copy(packet[1:], slotData)
+	return packet
 }
 
 // EncodeSetContainerProperty 编码 Set Container Property 包：更新窗口属性
 // （熔炉：0 燃烧剩余、1 燃料总时长、2 烹饪进度、3 烹饪总时长）。
 func EncodeSetContainerProperty(windowID int32, property int16, value int16) []byte {
-	packet := make([]byte, 0, 1+varIntSize(windowID)+4)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetContainerProperty))
-	packet = AppendVarInt(packet, windowID)
-	packet = AppendInt16(packet, property)
-	packet = AppendInt16(packet, value)
+	packet := make([]byte, 1+varIntSize(windowID)+4)
+	packet[0] = PlayPacketIDSetContainerProperty
+	off := r1501PutVarInt(packet, 1, windowID)
+	packet[off] = byte(uint16(property) >> 8)
+	packet[off+1] = byte(property)
+	packet[off+2] = byte(uint16(value) >> 8)
+	packet[off+3] = byte(value)
 	return packet
 }
 
 // EncodeContainerClose 编码 Close Container 包（clientbound）：要求客户端关闭窗口。
 func EncodeContainerClose(windowID int32) []byte {
-	packet := make([]byte, 0, 1+varIntSize(windowID))
-	packet = AppendVarInt(packet, int32(PlayPacketIDCloseContainer))
-	return AppendVarInt(packet, windowID)
+	if windowID >= 0 && windowID < 0x80 {
+		return []byte{PlayPacketIDCloseContainer, byte(windowID)}
+	}
+	packet := make([]byte, 1+varIntSize(windowID))
+	packet[0] = PlayPacketIDCloseContainer
+	r1501PutVarInt(packet, 1, windowID)
+	return packet
 }
 
 // ContainerClick 是 Container Click（serverbound）包的解析结果。
@@ -230,6 +248,14 @@ const (
 // ParseContainerClick 解析 Container Click 包。
 func ParseContainerClick(packet []byte) (ContainerClick, error) {
 	var click ContainerClick
+	if len(packet) >= 7 && packet[0] == PlayServerboundPacketIDContainerClick && packet[1] < 0x80 && packet[2] < 0x80 && packet[6] < 0x80 {
+		click.WindowID = int32(packet[1])
+		click.StateID = int32(packet[2])
+		click.Slot = int16(uint16(packet[3])<<8 | uint16(packet[4]))
+		click.MouseButton = int8(packet[5])
+		click.Mode = int32(packet[6])
+		return click, nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDContainerClick {
 		return click, fmt.Errorf("invalid container click packet")
@@ -258,6 +284,9 @@ func ParseContainerClick(packet []byte) (ContainerClick, error) {
 
 // ParseContainerClose 解析 Container Close（serverbound）包，返回窗口 ID。
 func ParseContainerClose(packet []byte) (int32, error) {
+	if len(packet) == 2 && packet[0] == PlayServerboundPacketIDContainerClose && packet[1] < 0x80 {
+		return int32(packet[1]), nil
+	}
 	packetID, offset, err := DecodeVarInt(packet)
 	if err != nil || packetID != PlayServerboundPacketIDContainerClose {
 		return 0, fmt.Errorf("invalid container close packet")

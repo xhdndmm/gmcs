@@ -374,11 +374,17 @@ func buildFluidReplaceableStateTable() []bool {
 // fluidReplaceable 报告方块状态是否可被指定流体的扩散替换
 // （近似原版 canHoldAnyFluid/canHoldSpecificFluid；waterlogging 不支持）。
 func (s *Server) fluidReplaceable(state uint16) bool {
-	if state == world.AirBlock || isWaterState(state) || isLavaState(state) {
+	if state == world.AirBlock {
+		return true
+	}
+	if int(state) < len(fluidStateKind) && fluidStateKind[state] != fluidStateKindNone {
 		return true
 	}
 	if int(state) < len(fluidReplaceableStateTable) {
 		return fluidReplaceableStateTable[state]
+	}
+	if isWaterState(state) || isLavaState(state) {
+		return true
 	}
 	name, ok := s.blockNameOf(state)
 	if !ok {

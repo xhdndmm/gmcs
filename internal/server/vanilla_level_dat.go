@@ -123,9 +123,9 @@ func nbtList(value any) ([]any, bool) {
 func nbtIntSlice(value any) ([]int, bool) {
 	switch v := value.(type) {
 	case []int32:
-		out := make([]int, 0, len(v))
-		for _, item := range v {
-			out = append(out, int(item))
+		out := make([]int, len(v))
+		for i, item := range v {
+			out[i] = int(item)
 		}
 		return out, true
 	case []any:
@@ -313,6 +313,11 @@ func (s *Server) mirrorVanillaLevelDat(state levelState) error {
 		for name, raw := range state.GameRules {
 			trimmed := bytes.TrimSpace(raw)
 			if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+				inner := trimmed[1 : len(trimmed)-1]
+				if r1509IsSimpleJSONStringBytes(inner) {
+					gameRules[name] = string(inner)
+					continue
+				}
 				var decoded string
 				if json.Unmarshal(trimmed, &decoded) == nil {
 					gameRules[name] = decoded
@@ -504,6 +509,25 @@ type scoreboardTextComponent struct {
 	Text string `json:"text"`
 }
 
+func r1509IsSimpleJSONStringBytes(b []byte) bool {
+	for _, c := range b {
+		if c < 0x20 || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func r1509IsSimpleJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
 // scoreboardDisplayJSON 把 gmcs 的显示名转成原版组件 JSON 字符串。
 func scoreboardDisplayJSON(text string) string {
 	trimmed := strings.TrimSpace(text)
@@ -511,6 +535,14 @@ func scoreboardDisplayJSON(text string) string {
 		if json.Valid([]byte(trimmed)) {
 			return trimmed
 		}
+	}
+	if r1509IsSimpleJSONString(text) {
+		var buf strings.Builder
+		buf.Grow(len(text) + 11)
+		buf.WriteString(`{"text":"`)
+		buf.WriteString(text)
+		buf.WriteString(`"}`)
+		return buf.String()
 	}
 	raw, _ := json.Marshal(scoreboardTextComponent{Text: text})
 	return string(raw)
@@ -531,6 +563,10 @@ func scoreboardDisplayFromJSON(text string) string {
 			if strings.HasPrefix(afterKey, ":") {
 				valRaw := strings.TrimSpace(afterKey[1:])
 				if len(valRaw) >= 2 && valRaw[0] == '"' && valRaw[len(valRaw)-1] == '"' {
+					unquoted := valRaw[1 : len(valRaw)-1]
+					if r1509IsSimpleJSONString(unquoted) {
+						return unquoted
+					}
 					var plain string
 					if err := json.Unmarshal([]byte(valRaw), &plain); err == nil {
 						return plain
@@ -576,6 +612,13 @@ func teamCollisionName(value byte) string {
 	default:
 		return "always"
 	}
+}
+
+var r1509ScoreboardSlotKeys = [...]string{
+	"slot_0", "slot_1", "slot_2", "slot_3", "slot_4",
+	"slot_5", "slot_6", "slot_7", "slot_8", "slot_9",
+	"slot_10", "slot_11", "slot_12", "slot_13", "slot_14",
+	"slot_15", "slot_16", "slot_17", "slot_18",
 }
 
 // buildVanillaScoreboardData 从当前内存状态构造 scoreboard.dat 的 Data。
@@ -658,7 +701,6 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 		})
 	}
 	displaySlots := make(mcnbt.Compound, len(s.scoreboardDisplay))
-	var slotBuf [16]byte
 	for slot, objective := range s.scoreboardDisplay {
 		if objective == "" {
 			continue
@@ -667,9 +709,13 @@ func (s *Server) buildVanillaScoreboardData() mcnbt.Compound {
 		if !ok {
 			continue
 		}
-		k := append(slotBuf[:0], "slot_"...)
-		k = strconv.AppendInt(k, int64(id), 10)
-		displaySlots[string(k)] = objective
+		var key string
+		if id >= 0 && int(id) < len(r1509ScoreboardSlotKeys) {
+			key = r1509ScoreboardSlotKeys[id]
+		} else {
+			key = "slot_" + strconv.FormatInt(int64(id), 10)
+		}
+		displaySlots[key] = objective
 	}
 	s.scoreboardMu.Unlock()
 	if len(objectives) > 0 {
@@ -1049,8 +1095,9 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 		if v, ok := nbtBool(entry["Visible"]); ok {
 			visible = v
 		}
-		players := make(map[[16]byte]string)
+		var players map[[16]byte]string
 		if rawPlayers, ok := nbtList(entry["Players"]); ok {
+			players = make(map[[16]byte]string, len(rawPlayers))
 			for _, item := range rawPlayers {
 				switch v := item.(type) {
 				case []int32:
@@ -1066,6 +1113,8 @@ func (s *Server) applyVanillaCustomBossEvents(data mcnbt.Compound) {
 					}
 				}
 			}
+		} else {
+			players = make(map[[16]byte]string)
 		}
 		s.customBossBars[id] = &customBossBar{
 			id:       id,

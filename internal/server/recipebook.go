@@ -428,7 +428,13 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	gridCount := backing.gridCount()
 
 	// 配方原料：targets[合成格下标] = 候选物品集合（空 = 该格留空）。
-	targets := make([][]int32, gridCount)
+	var targetsBuf [9][]int32
+	var targets [][]int32
+	if gridCount <= len(targetsBuf) {
+		targets = targetsBuf[:gridCount]
+	} else {
+		targets = make([][]int32, gridCount)
+	}
 	switch ref.kind {
 	case bookShaped:
 		recipe, ok := s.shapedRecipeAt(ref.index)
@@ -473,7 +479,13 @@ func (s *Server) handlePlaceRecipe(player *session, windowID, displayID int32, u
 	ranges := backing.invRanges()
 	invStart, invEnd := ranges[0][0], ranges[len(ranges)-1][1]
 	slotCount := backing.SlotCount()
-	working := make([]item.Stack, slotCount)
+	var workingBuf [46]item.Stack
+	var working []item.Stack
+	if slotCount <= len(workingBuf) {
+		working = workingBuf[:slotCount]
+	} else {
+		working = make([]item.Stack, slotCount)
+	}
 	committed := false
 	sendGhost := false
 
@@ -835,30 +847,90 @@ func clearCraftGrid(working []item.Stack, gridCount, invStart, invEnd int) bool 
 	return true
 }
 
+type r1505ItemCount struct {
+	id    int32
+	count int
+}
+
 // recipeMaxCrafts 返回用背包（[invStart, invEnd)）与合成格现有物品最多能
 // 完成多少次该配方。targets 为空（无原料格）时返回 0。
 func recipeMaxCrafts(working []item.Stack, invStart, invEnd, gridCount int, targets [][]int32) int {
 	hasTarget := false
+	allSingle := true
 	for _, candidates := range targets {
 		if len(candidates) > 0 {
 			hasTarget = true
-			break
+			if len(candidates) != 1 {
+				allSingle = false
+			}
 		}
 	}
 	if !hasTarget {
 		return 0
 	}
-	counts := make(map[int32]int, 16)
+	var countsBuf [46]r1505ItemCount
+	counts := countsBuf[:0]
 	add := func(stack item.Stack) {
-		if !stack.IsEmpty() {
-			counts[stack.ItemID] += int(stack.Count)
+		if stack.IsEmpty() {
+			return
 		}
+		id := stack.ItemID
+		c := int(stack.Count)
+		for i := range counts {
+			if counts[i].id == id {
+				counts[i].count += c
+				return
+			}
+		}
+		counts = append(counts, r1505ItemCount{id: id, count: c})
 	}
 	for _, stack := range working[invStart:invEnd] {
 		add(stack)
 	}
 	for slot := 1; slot <= gridCount; slot++ {
 		add(working[slot])
+	}
+	if allSingle {
+		var reqBuf [9]r1505ItemCount
+		reqs := reqBuf[:0]
+		for _, candidates := range targets {
+			if len(candidates) == 0 {
+				continue
+			}
+			id := candidates[0]
+			found := false
+			for i := range reqs {
+				if reqs[i].id == id {
+					reqs[i].count++
+					found = true
+					break
+				}
+			}
+			if !found {
+				reqs = append(reqs, r1505ItemCount{id: id, count: 1})
+			}
+		}
+		if len(reqs) == 0 {
+			return 0
+		}
+		crafts := 4097
+		for _, req := range reqs {
+			avail := 0
+			for i := range counts {
+				if counts[i].id == req.id {
+					avail = counts[i].count
+					break
+				}
+			}
+			c := avail / req.count
+			if c < crafts {
+				crafts = c
+			}
+			if crafts == 0 {
+				return 0
+			}
+		}
+		return crafts
 	}
 	crafts := 0
 	for {
@@ -869,9 +941,14 @@ func recipeMaxCrafts(working []item.Stack, invStart, invEnd, gridCount int, targ
 			}
 			picked := false
 			for _, id := range candidates {
-				if counts[id] > 0 {
-					counts[id]--
-					picked = true
+				for i := range counts {
+					if counts[i].id == id && counts[i].count > 0 {
+						counts[i].count--
+						picked = true
+						break
+					}
+				}
+				if picked {
 					break
 				}
 			}
@@ -958,10 +1035,22 @@ func (s *Server) writeBackCraft(player *session, backing craftSlotBacking, worki
 // inventoryContentPacketFor 与 inventoryContentPacket 相同，但使用给定的
 // 合成格 backing（配方书放置后刷新窗口 0 的内容）。
 func (s *Server) inventoryContentPacketFor(player *session, backing craftSlotBacking) []byte {
-	slots := make([][]byte, 0, backing.SlotCount())
-	for i := 0; i < backing.SlotCount(); i++ {
-		slots = append(slots, backing.Get(i).AppendSlot(nil))
+	count := backing.SlotCount()
+	buf := make([]byte, 0, count*2+2)
+	type span struct{ start, end int }
+	spans := make([]span, count)
+	for i := range count {
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		spans[i] = span{start: start, end: len(buf)}
+	}
+	cursorStart := len(buf)
+	buf = player.getCursor().AppendSlot(buf)
+	cursor := buf[cursorStart:]
+	slots := make([][]byte, count)
+	for i, sp := range spans {
+		slots[i] = buf[sp.start:sp.end]
 	}
 	return protocol.EncodeContainerSetContent(
-		protocol.PlayerInventoryWindowID, player.windowState, slots, player.getCursor().AppendSlot(nil))
+		protocol.PlayerInventoryWindowID, player.windowState, slots, cursor)
 }
