@@ -308,14 +308,13 @@ func HasStoredEnchantments(itemID int32) bool {
 }
 
 var cachedTags = sync.OnceValue(func() []RegistryTags {
-	merged := make(map[string][]tagData, len(allTags)+len(nonSyncedWorldgenTags))
+	// 仅发送客户端已拥有注册表的标签；非同步世界生成注册表
+	// （worldgen/structure / worldgen/world_preset / flat_level_generator_preset）
+	// 不在 Registry Data 中，随 Update Tags 发送会让客户端在处理标签包时因
+	// “Missing registry” 断线，因此不得加入 Update Tags。
+	merged := make(map[string][]tagData, len(allTags))
 	for name, tags := range allTags {
 		merged[name] = tags
-	}
-	for name, tags := range nonSyncedWorldgenTags {
-		if _, exists := merged[name]; !exists {
-			merged[name] = tags
-		}
 	}
 	names := make([]string, 0, len(merged))
 	for name := range merged {
