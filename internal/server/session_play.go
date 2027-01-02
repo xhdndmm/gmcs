@@ -1276,6 +1276,9 @@ func (s *session) sendClientDistances() {
 // 服务端视距本身小于 2 的测试配置保持原值（原版 ChunkMap 在构造时把服务端
 // 视距钳到 2..32，gmcs 没有这层常量）。
 func (s *session) chunkViewDistance() int {
+	if s == nil || s.server == nil {
+		return 0
+	}
 	s.stateMu.Lock()
 	reported := int(s.clientInfo.ViewDistance)
 	reportedSet := s.clientViewDistanceSet

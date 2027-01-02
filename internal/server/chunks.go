@@ -153,6 +153,9 @@ func (s *session) completeChunkWindowLocked(now int64) {
 // 才进入世界，CPU 与内存峰值也由一次性突发放平为持续小批。
 // 视距 <= 3（测试/小视距服务器）仍一次性发送全部区块，保持原有行为。
 func (s *session) syncChunks(centerX, centerZ int) error {
+	if s == nil || s.server == nil {
+		return nil
+	}
 	radius := s.viewDistance()
 	dim := s.dimensionID()
 	gameWorld := s.server.worldFor(dim)
@@ -701,6 +704,9 @@ func (s *session) setChunkCenter(center world.ChunkPos) {
 
 // updateChunks 在玩家跨越区块边界时增量同步区块；写失败时关闭连接。
 func (s *session) updateChunks(x, z float64) {
+	if s == nil || s.server == nil || !isFiniteFloat64(x) || !isFiniteFloat64(z) {
+		return
+	}
 	centerX := int(math.Floor(x)) >> 4
 	centerZ := int(math.Floor(z)) >> 4
 	center := s.chunkCenter()
