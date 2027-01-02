@@ -58,12 +58,20 @@ func parchedFightTick(ctx *aiContext) {
 		}
 		if m.ShootCooldown <= 0 {
 			m.ShootCooldown = parchedShootCooldown(ctx.s.difficultyID())
+			var potionID, poisonTicks, weaknessTicks int32
+			if m.Kind == mobParched {
+				weaknessTicks = parchedArrowWeaknessTicks
+			} else {
+				potionID = strayArrowPotion(m.Kind)
+				poisonTicks = strayArrowPoisonTicks(m.Kind)
+				weaknessTicks = parchedArrowWeaknessTicksFor(m.Kind)
+			}
 			ctx.q.arrows = append(ctx.q.arrows, pendingArrow{
 				mobID: m.ID, dim: m.Dim, player: nearest,
 				x: m.X, y: m.Y + mobEyeHeight, z: m.Z,
 				targetX: px, targetY: py + 1.0, targetZ: pz, damage: ctx.stats.damage,
-				potionID: strayArrowPotion(m.Kind), poisonTicks: strayArrowPoisonTicks(m.Kind),
-				weaknessTicks: parchedArrowWeaknessTicksFor(m.Kind),
+				potionID: potionID, poisonTicks: poisonTicks,
+				weaknessTicks: weaknessTicks,
 			})
 		}
 	} else {

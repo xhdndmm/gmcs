@@ -33,15 +33,16 @@ func fillPieceBox(
 		return
 	}
 	if !skipAir {
-		for y := y1; y <= y2; y++ {
-			yEdge := y == y1 || y == y2
-			for x := x1; x <= x2; x++ {
-				if yEdge || x == x1 || x == x2 {
-					for z := z1; z <= z2; z++ {
-						placeBlock(x, y, z, boundary)
-					}
-					continue
-				}
+		for x := x1; x <= x2; x++ {
+			for z := z1; z <= z2; z++ {
+				placeBlock(x, y1, z, boundary)
+			}
+		}
+		for y := y1 + 1; y < y2; y++ {
+			for z := z1; z <= z2; z++ {
+				placeBlock(x1, y, z, boundary)
+			}
+			for x := x1 + 1; x < x2; x++ {
 				placeBlock(x, y, z1, boundary)
 				for z := z1 + 1; z < z2; z++ {
 					placeBlock(x, y, z, inside)
@@ -50,20 +51,35 @@ func fillPieceBox(
 					placeBlock(x, y, z2, boundary)
 				}
 			}
+			if x2 > x1 {
+				for z := z1; z <= z2; z++ {
+					placeBlock(x2, y, z, boundary)
+				}
+			}
+		}
+		if y2 > y1 {
+			for x := x1; x <= x2; x++ {
+				for z := z1; z <= z2; z++ {
+					placeBlock(x, y2, z, boundary)
+				}
+			}
 		}
 		return
 	}
-	for y := y1; y <= y2; y++ {
-		yEdge := y == y1 || y == y2
-		for x := x1; x <= x2; x++ {
-			if yEdge || x == x1 || x == x2 {
-				for z := z1; z <= z2; z++ {
-					if !getBlock(x, y, z).IsAir() {
-						placeBlock(x, y, z, boundary)
-					}
-				}
-				continue
+	for x := x1; x <= x2; x++ {
+		for z := z1; z <= z2; z++ {
+			if !getBlock(x, y1, z).IsAir() {
+				placeBlock(x, y1, z, boundary)
 			}
+		}
+	}
+	for y := y1 + 1; y < y2; y++ {
+		for z := z1; z <= z2; z++ {
+			if !getBlock(x1, y, z).IsAir() {
+				placeBlock(x1, y, z, boundary)
+			}
+		}
+		for x := x1 + 1; x < x2; x++ {
 			if !getBlock(x, y, z1).IsAir() {
 				placeBlock(x, y, z1, boundary)
 			}
@@ -74,6 +90,22 @@ func fillPieceBox(
 			}
 			if z2 > z1 && !getBlock(x, y, z2).IsAir() {
 				placeBlock(x, y, z2, boundary)
+			}
+		}
+		if x2 > x1 {
+			for z := z1; z <= z2; z++ {
+				if !getBlock(x2, y, z).IsAir() {
+					placeBlock(x2, y, z, boundary)
+				}
+			}
+		}
+	}
+	if y2 > y1 {
+		for x := x1; x <= x2; x++ {
+			for z := z1; z <= z2; z++ {
+				if !getBlock(x, y2, z).IsAir() {
+					placeBlock(x, y2, z, boundary)
+				}
 			}
 		}
 	}

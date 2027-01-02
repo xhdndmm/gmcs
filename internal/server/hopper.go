@@ -1210,24 +1210,34 @@ func hopperProtectedBucket(itemID int32) bool {
 // insert 把 stack 尽可能插入目标（原版 addItem）：沿面槽位顺序先合并同类、
 // 再放入空槽，返回未能放入的剩余。
 func (t *transferTarget) insert(stack item.Stack, dir string) item.Stack {
+	if stack.IsEmpty() {
+		return stack
+	}
+	if t.isShulkerBox && isShulkerBoxItem(stack.ItemID) {
+		return stack
+	}
+	alwaysCanPlace := t.kind == transferChest || t.kind == transferHopper
 	for _, index := range t.slotsForFace(dir) {
 		if stack.IsEmpty() {
 			break
 		}
 		existing := t.items[index]
 		if existing.IsEmpty() {
-			if !t.canPlace(index, stack) {
+			if !alwaysCanPlace && !t.canPlace(index, stack) {
 				continue
 			}
 			t.items[index] = stack
 			t.markTouched(index)
 			return item.Empty()
 		}
-		if !existing.SameKind(stack) || !t.canPlace(index, stack) {
+		if !existing.SameKind(stack) {
 			continue
 		}
 		limit := t.slotStackLimit(index)
 		if existing.Count >= limit {
+			continue
+		}
+		if !alwaysCanPlace && !t.canPlace(index, stack) {
 			continue
 		}
 		move := min(limit-existing.Count, stack.Count)

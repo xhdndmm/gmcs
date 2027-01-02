@@ -7,6 +7,7 @@ package server
 import (
 	"log/slog"
 	"math"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/item"
@@ -823,19 +824,53 @@ func (s *Server) playWindChargeBurstEffects(dim world.Dimension, x, y, z float64
 	}
 }
 
+type r2009ArrowScratch struct {
+	moves    []arrowMove
+	removals []arrowRemoval
+	hits     []arrowHit
+	mobHits  []arrowMobHit
+}
+
+var r2009ArrowScratchPool = sync.Pool{
+	New: func() any {
+		return &r2009ArrowScratch{
+			moves:    make([]arrowMove, 0, 16),
+			removals: make([]arrowRemoval, 0, 8),
+			hits:     make([]arrowHit, 0, 4),
+			mobHits:  make([]arrowMobHit, 0, 4),
+		}
+	},
+}
+
 // tickArrows 推进全部箭矢：物理、方块碰撞、玩家命中与超时移除。
 // 由 tick() 每帧调用。
 func (s *Server) tickArrows(players []*session) {
 	if !s.arrowsEnabled {
 		return
 	}
+	s.entityMu.Lock()
+	if len(s.arrows) == 0 {
+		s.entityMu.Unlock()
+		return
+	}
+	scratch := r2009ArrowScratchPool.Get().(*r2009ArrowScratch)
+	moves := scratch.moves[:0]
+	removals := scratch.removals[:0]
+	hits := scratch.hits[:0]
+	mobHits := scratch.mobHits[:0]
+	defer func() {
+		clear(moves)
+		clear(hits)
+		clear(mobHits)
+		scratch.moves = moves[:0]
+		scratch.removals = removals[:0]
+		scratch.hits = hits[:0]
+		scratch.mobHits = mobHits[:0]
+		r2009ArrowScratchPool.Put(scratch)
+	}()
 	var (
-		moves                  []arrowMove
-		removals               []arrowRemoval
 		tridentReturns         []fishingSound
 		tridentStuckSounds     []fishingSound
-		hits                   []arrowHit
-		mobHits                []arrowMobHit
 		shatters               []potionShatter
 		drops                  []arrowDrop
 		explosions             []fireballExplosion
@@ -857,7 +892,6 @@ func (s *Server) tickArrows(players []*session) {
 		zombieReinforcements []zombieReinforcement
 	)
 
-	s.entityMu.Lock()
 	var fishingSounds []fishingSound
 	var fishingParticles []fishingParticle
 	for id, a := range s.arrows {
@@ -1080,16 +1114,13 @@ func (s *Server) tickArrows(players []*session) {
 				}
 			}
 			if !shatter {
-				segMinX, segMaxX := min(startX, a.X)-(0.3+arrowHitRadius), max(startX, a.X)+(0.3+arrowHitRadius)
-				segMinY, segMaxY := min(startY, a.Y), max(startY, a.Y)
-				segMinZ, segMaxZ := min(startZ, a.Z)-(0.3+arrowHitRadius), max(startZ, a.Z)+(0.3+arrowHitRadius)
 				for _, player := range players {
 					if player.dimensionID() != a.Dim || !player.canBeAttacked() || player.entityID == a.OwnerID {
 						continue
 					}
 					px, py, pz, _, _ := player.playerPosition()
 					if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
-						py+1.8+arrowHitRadius < segMinY || py-arrowHitRadius > segMaxY {
+						py+1.8 < segMinY || py > segMaxY {
 						continue
 					}
 					if segmentIntersectsBox(startX, startY, startZ, a.X, a.Y, a.Z,
@@ -1327,9 +1358,8 @@ func (s *Server) tickArrows(players []*session) {
 					}
 				}
 				px, py, pz, _, _ := player.playerPosition()
-				if px < min(startX, a.X)-(0.3+arrowHitRadius) || px > max(startX, a.X)+(0.3+arrowHitRadius) ||
-					pz < min(startZ, a.Z)-(0.3+arrowHitRadius) || pz > max(startZ, a.Z)+(0.3+arrowHitRadius) ||
-					py+1.8+arrowHitRadius < min(startY, a.Y) || py-arrowHitRadius > max(startY, a.Y) {
+				if px < segMinX || px > segMaxX || pz < segMinZ || pz > segMaxZ ||
+					py+1.8 < segMinY || py > segMaxY {
 					continue
 				}
 				box := expandBox(playerBox(px, py, pz), arrowHitRadius)
@@ -1548,18 +1578,20 @@ func (s *Server) tickArrows(players []*session) {
 	}
 	// 风弹范围击退在锁内处理生物（knockbackMob 需持有 entityMu），
 	// 玩家冲量在解锁后发送。
+	const r2009WindRadiusSq = windChargeBurstRadius * windChargeBurstRadius
 	for _, burst := range windBursts {
 		for _, m := range s.mobs {
 			if m == nil || m.Dead || m.Dim != burst.dim {
 				continue
 			}
 			dx, dy, dz := m.X-burst.x, m.Y+mobEyeHeight-burst.y, m.Z-burst.z
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance >= windChargeBurstRadius || distance < 1e-6 {
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq >= r2009WindRadiusSq || distSq < 1e-12 {
 				continue
 			}
+			distance := math.Sqrt(distSq)
 			factor := 1 - distance/windChargeBurstRadius
-			horizontal := windChargeBurstKnockback * factor * math.Hypot(dx, dz) / distance
+			horizontal := windChargeBurstKnockback * factor * math.Sqrt(dx*dx+dz*dz) / distance
 			if packet := s.knockbackMob(m, burst.x, burst.z, horizontal); packet != nil {
 				moves = append(moves, arrowMove{dim: burst.dim, packet: packet, x: m.X, z: m.Z})
 			}
@@ -1572,10 +1604,11 @@ func (s *Server) tickArrows(players []*session) {
 			}
 			px, py, pz, _, _ := player.playerPosition()
 			dx, dy, dz := px-burst.x, py+player.eyeHeight()-burst.y, pz-burst.z
-			distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
-			if distance >= windChargeBurstRadius {
+			distSq := dx*dx + dy*dy + dz*dz
+			if distSq >= r2009WindRadiusSq {
 				continue
 			}
+			distance := math.Sqrt(distSq)
 			if distance < 1e-6 {
 				dx, dy, dz, distance = 0, 1, 0, 1
 			}

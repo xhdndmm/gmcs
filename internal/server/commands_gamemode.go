@@ -6,10 +6,21 @@ package server
 
 import (
 	"log/slog"
+	"sync"
 
 	"gmcs/internal/config"
 	"gmcs/internal/protocol"
 )
+
+type r2007GamemodeCommandEntry struct {
+	cmd commandSpec
+	ok  bool
+}
+
+var r2007GamemodeCommand = sync.OnceValue(func() r2007GamemodeCommandEntry {
+	cmd, ok := commandByName("gamemode")
+	return r2007GamemodeCommandEntry{cmd: cmd, ok: ok}
+})
 
 // changeGameMode 是 /gamemode 与 F3+F4 Change Game Mode 包共用的结算路径。
 // announce 为 false 时只发 Game Event（F3+F4 原版不在聊天栏提示）。
@@ -61,9 +72,9 @@ func (s *Server) handleChangeGameModePacket(player *session, mode int32) {
 	if s == nil || player == nil {
 		return
 	}
-	command, ok := commandByName("gamemode")
-	if !ok || !s.canUseCommand(player, command) {
-		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(command)))
+	entry := r2007GamemodeCommand()
+	if !entry.ok || !s.canUseCommand(player, entry.cmd) {
+		player.tryWrite(protocol.EncodeSystemChat(permissionDeniedMessage(entry.cmd)))
 		return
 	}
 	if mode < 0 || mode > 3 {

@@ -1047,8 +1047,183 @@ func (s *Server) updateRedstoneAroundOnce(w *world.World, dim world.Dimension, x
 
 // redstonePropagationOrigin 返回原版组件在状态变化时额外通知的单个方块位置
 // （见 updateRedstoneAround 的注释），避免为常见的单元素切片做堆分配。
+const (
+	r2010DirNone uint8 = iota
+	r2010DirEast
+	r2010DirWest
+	r2010DirUp
+	r2010DirDown
+	r2010DirSouth
+	r2010DirNorth
+)
+
+var (
+	r2010PropTablesOnce  sync.Once
+	r2010PropOriginDir   []uint8
+	r2010WireConnectMask []uint8
+	r2010LampLitFlags    []uint8
+	r2010FaceSturdyMask  []uint8
+	r2010DirOffsets      = [7][3]int{
+		r2010DirNone:  {0, 0, 0},
+		r2010DirEast:  {1, 0, 0},
+		r2010DirWest:  {-1, 0, 0},
+		r2010DirUp:    {0, 1, 0},
+		r2010DirDown:  {0, -1, 0},
+		r2010DirSouth: {0, 0, 1},
+		r2010DirNorth: {0, 0, -1},
+	}
+)
+
+func r2010DirCode(dir string) uint8 {
+	switch dir {
+	case "east":
+		return r2010DirEast
+	case "west":
+		return r2010DirWest
+	case "up":
+		return r2010DirUp
+	case "down":
+		return r2010DirDown
+	case "south":
+		return r2010DirSouth
+	case "north":
+		return r2010DirNorth
+	default:
+		return r2010DirNone
+	}
+}
+
+func r2010WireDirBit(dir string) uint8 {
+	switch dir {
+	case "north":
+		return 1 << 0
+	case "south":
+		return 1 << 1
+	case "west":
+		return 1 << 2
+	case "east":
+		return 1 << 3
+	default:
+		return 0
+	}
+}
+
+func r2010InitPropTables() {
+	r2010PropTablesOnce.Do(func() {
+		count := registry.BlockWaterloggedStateCount
+		if count <= 0 {
+			return
+		}
+		orig := make([]uint8, count)
+		conn := make([]uint8, count)
+		lamp := make([]uint8, count)
+		sturdy := make([]uint8, count)
+		for st := 0; st < count; st++ {
+			id := uint16(st)
+			if boxes := registry.BlockStateShape(id); len(boxes) > 0 {
+				var m uint8
+				for _, box := range boxes {
+					if box.X1 == 0 && box.X2 == 16 && box.Z1 == 0 && box.Z2 == 16 {
+						if box.Y2 == 16 {
+							m |= 1 << 0 // up
+						}
+						if box.Y1 == 0 {
+							m |= 1 << 1 // down
+						}
+					}
+					if box.Y1 == 0 && box.Y2 == 16 && box.Z1 == 0 && box.Z2 == 16 {
+						if box.X1 == 0 {
+							m |= 1 << 2 // west
+						}
+						if box.X2 == 16 {
+							m |= 1 << 3 // east
+						}
+					}
+					if box.X1 == 0 && box.X2 == 16 && box.Y1 == 0 && box.Y2 == 16 {
+						if box.Z1 == 0 {
+							m |= 1 << 4 // north
+						}
+						if box.Z2 == 16 {
+							m |= 1 << 5 // south
+						}
+					}
+				}
+				sturdy[st] = m
+			}
+			name, props, ok := registry.StateProps(id)
+			if !ok {
+				if bname, hasName := registry.BlockNameByState(id); hasName && isSignalSourceName(bname) {
+					conn[st] = 0x0f
+				}
+				continue
+			}
+			switch {
+			case name == leverName || isButtonName(name):
+				orig[st] = r2010DirCode(oppositeDir(connectedDirection(props)))
+			case name == repeaterName || name == comparatorName || name == observerName:
+				orig[st] = r2010DirCode(oppositeDir(props["facing"]))
+			case name == redstoneTorchName || name == redstoneWallTorchName:
+				orig[st] = r2010DirUp
+			case name == detectorRailName:
+				orig[st] = r2010DirDown
+			}
+			switch name {
+			case wireName:
+				conn[st] = 0x0f
+			case repeaterName:
+				f := props["facing"]
+				conn[st] = r2010WireDirBit(f) | r2010WireDirBit(oppositeDir(f))
+			case observerName:
+				conn[st] = r2010WireDirBit(props["facing"])
+			default:
+				if isSignalSourceName(name) {
+					conn[st] = 0x0f
+				}
+			}
+			if name == lampName {
+				if props["lit"] == "true" {
+					lamp[st] = 2
+				} else {
+					lamp[st] = 1
+				}
+			}
+		}
+		r2010PropOriginDir = orig
+		r2010WireConnectMask = conn
+		r2010LampLitFlags = lamp
+		r2010FaceSturdyMask = sturdy
+	})
+}
+
+func r2010LampLitState(state uint16) (lit bool, ok bool) {
+	r2010InitPropTables()
+	if int(state) >= len(r2010LampLitFlags) {
+		return false, false
+	}
+	switch r2010LampLitFlags[state] {
+	case 1:
+		return false, true
+	case 2:
+		return true, true
+	default:
+		return false, false
+	}
+}
+
 func (s *Server) redstonePropagationOrigin(w *world.World, pos [3]int) ([3]int, bool) {
 	state := s.blockIfLoaded(w, pos)
+	if state == world.AirBlock {
+		return [3]int{}, false
+	}
+	r2010InitPropTables()
+	if int(state) < len(r2010PropOriginDir) {
+		dir := r2010PropOriginDir[state]
+		if dir == r2010DirNone {
+			return [3]int{}, false
+		}
+		off := r2010DirOffsets[dir]
+		return [3]int{pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]}, true
+	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
 		return [3]int{}, false
@@ -1454,8 +1629,18 @@ func (s *Server) wireConnectionTo(w *world.World, pos [3]int, direction struct {
 // shouldConnectWireTo 对应原版 RedStoneWireBlock.shouldConnectTo（带方向版本）：
 // 红石线连向线自身、中继器（两端均可）、侦测器（正面）以及所有信号源方块。
 func (s *Server) shouldConnectWireTo(state uint16, dir string) bool {
+	if state == world.AirBlock {
+		return false
+	}
 	if isWireState(state) {
 		return true
+	}
+	r2010InitPropTables()
+	if int(state) < len(r2010WireConnectMask) {
+		bit := r2010WireDirBit(dir)
+		if bit != 0 {
+			return r2010WireConnectMask[state]&bit != 0
+		}
 	}
 	name, props, ok := registry.StateProps(state)
 	if !ok {
@@ -1485,6 +1670,29 @@ func (s *Server) canSurviveWireOn(state uint16) bool {
 // faceSturdy 报告方块在指定方向的表面是否完整（原版 isFaceSturdy 的形状近似）：
 // 存在覆盖该整面的碰撞形状盒。
 func (s *Server) faceSturdy(state uint16, dir string) bool {
+	if state == world.AirBlock {
+		return false
+	}
+	r2010InitPropTables()
+	if int(state) < len(r2010FaceSturdyMask) {
+		m := r2010FaceSturdyMask[state]
+		switch dir {
+		case "up":
+			return m&(1<<0) != 0
+		case "down":
+			return m&(1<<1) != 0
+		case "west":
+			return m&(1<<2) != 0
+		case "east":
+			return m&(1<<3) != 0
+		case "north":
+			return m&(1<<4) != 0
+		case "south":
+			return m&(1<<5) != 0
+		default:
+			return false
+		}
+	}
 	boxes := registry.BlockStateShape(state)
 	for _, box := range boxes {
 		switch dir {
@@ -1598,12 +1806,12 @@ func (s *Server) refreshRedstoneConsumers(w *world.World, dim world.Dimension, p
 // 原版 RedstoneLampBlock 语义：点亮立即生效；从亮转灭需要 4 tick
 // （计划刻到点后再检查一次），熄灭延迟期间恢复供电则取消。
 func (s *Server) refreshLamp(w *world.World, pos [3]int, state uint16) {
-	_, props, ok := registry.StateProps(state)
-	if !ok || props == nil {
+	lit, ok := r2010LampLitState(state)
+	if !ok {
 		return
 	}
 	signal := s.bestNeighborSignal(w, pos) > 0
-	if signal == (props["lit"] == "true") {
+	if signal == lit {
 		return
 	}
 	if !signal {
@@ -1617,6 +1825,10 @@ func (s *Server) refreshLamp(w *world.World, pos [3]int, state uint16) {
 		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
 		return
 	}
+	_, props, ok := registry.StateProps(state)
+	if !ok || props == nil {
+		return
+	}
 	next := cloneProps(props)
 	next["lit"] = "true"
 	s.setRedstoneBlock(w, pos[0], pos[1], pos[2], lampName, next)
@@ -1625,8 +1837,8 @@ func (s *Server) refreshLamp(w *world.World, pos [3]int, state uint16) {
 // tickLamp 处理红石灯计划刻（原版 RedstoneLampBlock.tick）：
 // 仍处于熄灭延迟中且无信号时真正熄灭。
 func (s *Server) tickLamp(w *world.World, dim world.Dimension, pos [3]int, state uint16) {
-	_, props, ok := registry.StateProps(state)
-	if !ok || props["lit"] != "true" {
+	lit, ok := r2010LampLitState(state)
+	if !ok || !lit {
 		return
 	}
 	if s.bestNeighborSignal(w, pos) > 0 {
@@ -1634,6 +1846,10 @@ func (s *Server) tickLamp(w *world.World, dim world.Dimension, pos [3]int, state
 	}
 	if next, ok := r1408LampToggleLit(state); ok {
 		s.r1408SetRedstoneState(w, pos[0], pos[1], pos[2], next)
+		return
+	}
+	_, props, ok := registry.StateProps(state)
+	if !ok || props == nil {
 		return
 	}
 	next := cloneProps(props)

@@ -929,7 +929,7 @@ func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]
 	minDistance := 1000
 	result = result[:0]
 	var ctx *fluidSpreadContext
-	for _, direction := range horizontalDirections {
+	for dirIdx, direction := range horizontalDirections {
 		target := [3]int{pos[0] + direction.dx, pos[1], pos[2] + direction.dz}
 		if _, ok := world.SectionIndex(target[1]); !ok {
 			continue
@@ -945,11 +945,13 @@ func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]
 		}
 		if ctx == nil {
 			ctx = acquireFluidSpreadContext(s, w)
+			ctx.r2010SetOrigin(pos)
 			defer releaseFluidSpreadContext(ctx)
 		}
 		distance := 0
 		if !ctx.isHole(target) {
-			distance = s.fluidSlopeDistanceTo(w, dim, target, 1, oppositeDir(direction.dir), targetState, info.name, ctx)
+			limit := fluidSlopeDistance(info.name, dim)
+			distance = s.r2010FluidSlopeDistanceTo(w, target, 1, dirIdx^1, limit, info.name, ctx)
 		}
 		if distance < minDistance {
 			result = result[:0]
@@ -969,10 +971,20 @@ func (s *Server) fluidGetSpreadInto(w *world.World, dim world.Dimension, pos [3]
 // fluidSlopeDistanceTo 对应原版 getSlopeDistance：从 (pos) 出发（限制
 // slopeFindDistance 步），返回沿该方向到达最近下落点的距离；找不到返回 1000。
 func (s *Server) fluidSlopeDistanceTo(w *world.World, dim world.Dimension, pos [3]int, distance int, fromDir string, state uint16, name string, ctx *fluidSpreadContext) int {
+	fromDirIdx := -1
+	for i, d := range horizontalDirections {
+		if d.dir == fromDir {
+			fromDirIdx = i
+			break
+		}
+	}
+	return s.r2010FluidSlopeDistanceTo(w, pos, distance, fromDirIdx, fluidSlopeDistance(name, dim), name, ctx)
+}
+
+func (s *Server) r2010FluidSlopeDistanceTo(w *world.World, pos [3]int, distance int, fromDirIdx int, limit int, name string, ctx *fluidSpreadContext) int {
 	min := 1000
-	limit := fluidSlopeDistance(name, dim)
-	for _, direction := range horizontalDirections {
-		if direction.dir == fromDir {
+	for i, direction := range horizontalDirections {
+		if i == fromDirIdx {
 			continue
 		}
 		target := [3]int{pos[0] + direction.dx, pos[1], pos[2] + direction.dz}
@@ -997,7 +1009,7 @@ func (s *Server) fluidSlopeDistanceTo(w *world.World, dim world.Dimension, pos [
 			return distance
 		}
 		if distance < limit {
-			sub := s.fluidSlopeDistanceTo(w, dim, target, distance+1, oppositeDir(direction.dir), targetState, name, ctx)
+			sub := s.r2010FluidSlopeDistanceTo(w, target, distance+1, i^1, limit, name, ctx)
 			if sub < min {
 				min = sub
 			}
@@ -1077,11 +1089,33 @@ func compareScheduledFluid(x, y scheduledFluid) int {
 
 // fluidSpreadContext 缓存一次扩散计算中的方块状态与“水孔”判定
 // （对应原版 FlowingFluid.SpreadContext）。
+const r2010FluidWinRadius = 5
+const r2010FluidWinSize = r2010FluidWinRadius*2 + 1
+
 type fluidSpreadContext struct {
-	server  *Server
-	w       *world.World
-	states  map[[3]int]uint16
-	isHoles map[[3]int]bool
+	server          *Server
+	w               *world.World
+	states          map[[3]int]uint16
+	isHoles         map[[3]int]bool
+	r2010HasOrigin  bool
+	r2010Origin     [3]int
+	r2010Gen        uint32
+	r2010StateGen   [2][r2010FluidWinSize][r2010FluidWinSize]uint32
+	r2010StateCache [2][r2010FluidWinSize][r2010FluidWinSize]uint16
+	r2010HoleGen    [r2010FluidWinSize][r2010FluidWinSize]uint32
+	r2010HoleCache  [r2010FluidWinSize][r2010FluidWinSize]bool
+	r2010MapDirty   bool
+}
+
+func (c *fluidSpreadContext) r2010SetOrigin(pos [3]int) {
+	c.r2010HasOrigin = true
+	c.r2010Origin = pos
+	c.r2010Gen++
+	if c.r2010Gen == 0 {
+		c.r2010StateGen = [2][r2010FluidWinSize][r2010FluidWinSize]uint32{}
+		c.r2010HoleGen = [r2010FluidWinSize][r2010FluidWinSize]uint32{}
+		c.r2010Gen = 1
+	}
 }
 
 var fluidSpreadCtxPool = sync.Pool{
@@ -1107,12 +1141,17 @@ func acquireFluidSpreadContext(s *Server, w *world.World) *fluidSpreadContext {
 	ctx := fluidSpreadCtxPool.Get().(*fluidSpreadContext)
 	ctx.server = s
 	ctx.w = w
+	ctx.r2010HasOrigin = false
 	return ctx
 }
 
 func releaseFluidSpreadContext(ctx *fluidSpreadContext) {
-	clear(ctx.states)
-	clear(ctx.isHoles)
+	if ctx.r2010MapDirty {
+		clear(ctx.states)
+		clear(ctx.isHoles)
+		ctx.r2010MapDirty = false
+	}
+	ctx.r2010HasOrigin = false
 	ctx.server = nil
 	ctx.w = nil
 	fluidSpreadCtxPool.Put(ctx)
@@ -1126,18 +1165,47 @@ func (c *fluidSpreadContext) blockState(pos [3]int) uint16 {
 	if _, ok := world.SectionIndex(pos[1]); !ok {
 		return world.AirBlock
 	}
+	if c.r2010HasOrigin {
+		dy := c.r2010Origin[1] - pos[1] // 0 for same y, 1 for below
+		dx := pos[0] - c.r2010Origin[0] + r2010FluidWinRadius
+		dz := pos[2] - c.r2010Origin[2] + r2010FluidWinRadius
+		if uint(dy) <= 1 && uint(dx) < r2010FluidWinSize && uint(dz) < r2010FluidWinSize {
+			if c.r2010StateGen[dy][dx][dz] == c.r2010Gen {
+				return c.r2010StateCache[dy][dx][dz]
+			}
+			state := c.w.BlockAtNoLoad(pos[0], pos[1], pos[2])
+			c.r2010StateGen[dy][dx][dz] = c.r2010Gen
+			c.r2010StateCache[dy][dx][dz] = state
+			return state
+		}
+	}
 	if state, ok := c.states[pos]; ok {
 		return state
 	}
 	state := c.w.BlockAtNoLoad(pos[0], pos[1], pos[2])
 	c.states[pos] = state
+	c.r2010MapDirty = true
 	return state
 }
 
 // isHole 报告位置是否是“水孔”（下方可被同种或任意流体填充）。
 func (c *fluidSpreadContext) isHole(pos [3]int) bool {
-	if hole, ok := c.isHoles[pos]; ok {
-		return hole
+	var inWin bool
+	var dx, dz int
+	if c.r2010HasOrigin && pos[1] == c.r2010Origin[1] {
+		dx = pos[0] - c.r2010Origin[0] + r2010FluidWinRadius
+		dz = pos[2] - c.r2010Origin[2] + r2010FluidWinRadius
+		if uint(dx) < r2010FluidWinSize && uint(dz) < r2010FluidWinSize {
+			inWin = true
+			if c.r2010HoleGen[dx][dz] == c.r2010Gen {
+				return c.r2010HoleCache[dx][dz]
+			}
+		}
+	}
+	if !inWin {
+		if hole, ok := c.isHoles[pos]; ok {
+			return hole
+		}
 	}
 	state := c.blockState(pos)
 	below := [3]int{pos[0], pos[1] - 1, pos[2]}
@@ -1155,7 +1223,13 @@ func (c *fluidSpreadContext) isHole(pos [3]int) bool {
 			hole = c.server.fluidReplaceable(belowState)
 		}
 	}
-	c.isHoles[pos] = hole
+	if inWin {
+		c.r2010HoleGen[dx][dz] = c.r2010Gen
+		c.r2010HoleCache[dx][dz] = hole
+	} else {
+		c.isHoles[pos] = hole
+		c.r2010MapDirty = true
+	}
 	return hole
 }
 

@@ -28,7 +28,7 @@ const (
 // amplifier/duration 为 VarInt，flags 为单字节。
 func EncodeUpdateMobEffect(entityID, effectID, amplifier, duration int32, flags uint8) []byte {
 	size := 2 + varIntLen(entityID) + varIntLen(effectID) + varIntLen(amplifier) + varIntLen(duration) + 1
-	packet := AppendVarInt(make([]byte, 0, size), int32(PlayPacketIDUpdateMobEffect))
+	packet := append(make([]byte, 0, size), byte(PlayPacketIDUpdateMobEffect), 0x01)
 	packet = AppendVarInt(packet, entityID)
 	packet = AppendVarInt(packet, effectID)
 	packet = AppendVarInt(packet, amplifier)

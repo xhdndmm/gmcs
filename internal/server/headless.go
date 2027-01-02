@@ -6,7 +6,6 @@ package server
 
 import (
 	"fmt"
-	"hash/fnv"
 	"math"
 	"sort"
 
@@ -77,47 +76,62 @@ func (s *Server) WorldAge() int64 {
 	return s.worldAge.Load()
 }
 
+const (
+	r2003FNVOffset64 uint64 = 14695981039346656037
+	r2003FNVPrime64  uint64 = 1099511628211
+)
+
+func r2003FNVWriteU64(h uint64, v uint64) uint64 {
+	h ^= v & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 8) & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 16) & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 24) & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 32) & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 40) & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 48) & 0xff
+	h *= r2003FNVPrime64
+	h ^= (v >> 56) & 0xff
+	h *= r2003FNVPrime64
+	return h
+}
+
 // DeterministicStateHash 计算当前核心仿真状态的确定性 FNV-1a 64 位摘要
 // （包含游戏刻、世界年龄、随机流状态与全部生物的位置/血量），用于验证多实例可复现性。
 func (s *Server) DeterministicStateHash() uint64 {
-	h := fnv.New64a()
-	var buf [8]byte
-	writeU64 := func(v uint64) {
-		buf[0] = byte(v)
-		buf[1] = byte(v >> 8)
-		buf[2] = byte(v >> 16)
-		buf[3] = byte(v >> 24)
-		buf[4] = byte(v >> 32)
-		buf[5] = byte(v >> 40)
-		buf[6] = byte(v >> 48)
-		buf[7] = byte(v >> 56)
-		_, _ = h.Write(buf[:])
-	}
-
-	writeU64(uint64(s.gameTicks.Load()))
-	writeU64(uint64(s.worldAge.Load()))
-	writeU64(s.randState.Load())
-	writeU64(s.fxRand.Load())
+	h := r2003FNVOffset64
+	h = r2003FNVWriteU64(h, uint64(s.gameTicks.Load()))
+	h = r2003FNVWriteU64(h, uint64(s.worldAge.Load()))
+	h = r2003FNVWriteU64(h, s.randState.Load())
+	h = r2003FNVWriteU64(h, s.fxRand.Load())
 
 	s.entityMu.Lock()
-	ids := make([]int32, 0, len(s.mobs))
-	for id := range s.mobs {
-		ids = append(ids, id)
+	var ids []int32
+	if len(s.mobs) > 0 {
+		ids = make([]int32, 0, len(s.mobs))
+		for id := range s.mobs {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	writeU64(uint64(len(ids)))
+	h = r2003FNVWriteU64(h, uint64(len(ids)))
 	for _, id := range ids {
 		m := s.mobs[id]
-		writeU64(uint64(id))
-		writeU64(math.Float64bits(m.X))
-		writeU64(math.Float64bits(m.Y))
-		writeU64(math.Float64bits(m.Z))
-		writeU64(uint64(math.Float32bits(m.Health)))
+		h = r2003FNVWriteU64(h, uint64(id))
+		h = r2003FNVWriteU64(h, math.Float64bits(m.X))
+		h = r2003FNVWriteU64(h, math.Float64bits(m.Y))
+		h = r2003FNVWriteU64(h, math.Float64bits(m.Z))
+		h = r2003FNVWriteU64(h, uint64(math.Float32bits(m.Health)))
 	}
-	writeU64(uint64(len(s.items)))
+	h = r2003FNVWriteU64(h, uint64(len(s.items)))
 	s.entityMu.Unlock()
 
-	return h.Sum64()
+	return h
 }
 
 // MemorySnapshot 保存服务器某一时刻的完整内存级仿真状态（零磁盘 I/O），
@@ -198,16 +212,20 @@ func (s *Server) SaveSnapshot() *MemorySnapshot {
 	s.entityMu.Lock()
 	snap.MobSpawnTicks = s.mobSpawnTicks
 	snap.MobVanillaSpawnTicks = s.mobVanillaSpawnTicks
-	snap.Mobs = make(map[int32]mob, len(s.mobs))
-	for id, m := range s.mobs {
-		if m != nil {
-			snap.Mobs[id] = *m
+	if len(s.mobs) > 0 {
+		snap.Mobs = make(map[int32]mob, len(s.mobs))
+		for id, m := range s.mobs {
+			if m != nil {
+				snap.Mobs[id] = *m
+			}
 		}
 	}
-	snap.Items = make(map[int32]itemEntity, len(s.items))
-	for id, it := range s.items {
-		if it != nil {
-			snap.Items[id] = *it
+	if len(s.items) > 0 {
+		snap.Items = make(map[int32]itemEntity, len(s.items))
+		for id, it := range s.items {
+			if it != nil {
+				snap.Items[id] = *it
+			}
 		}
 	}
 	s.entityMu.Unlock()

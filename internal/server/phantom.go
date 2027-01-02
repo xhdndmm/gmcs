@@ -12,7 +12,7 @@ const phantomInsomniaTicks = 3 * 24000
 // tickPhantomSpawns 在夜间为连续三天未睡觉的玩家生成幻翼。
 // 这是原版 PhantomSpawner 的简化版：不按时间递增群组，只生成 1–2 只。
 func (s *Server) tickPhantomSpawns(players []*session) {
-	if !s.mobsEnabled || !s.config.SpawnMonsters || s.peaceful() || !s.rules.doInsomnia.Load() {
+	if s.config.MaxMobs <= 0 || !s.mobsEnabled || !s.config.SpawnMonsters || s.peaceful() || !s.rules.doInsomnia.Load() {
 		return
 	}
 	if !s.isNight() {
@@ -41,10 +41,11 @@ func (s *Server) tickPhantomSpawns(players []*session) {
 			continue
 		}
 		px, py, pz, _, _ := player.playerPosition()
-		angle := float64(s.nextRandom()%6283185) / 1000000
+		angle := float64(s.nextRandom()%6283185) * 1e-6
 		distance := 12 + float64(s.nextRandom()%8)
-		x := px + math.Cos(angle)*distance
-		z := pz + math.Sin(angle)*distance
+		sin, cos := math.Sincos(angle)
+		x := px + cos*distance
+		z := pz + sin*distance
 		if !s.insideBorder(x, z) {
 			continue
 		}

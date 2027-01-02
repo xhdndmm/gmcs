@@ -7,37 +7,171 @@ import (
 	"gmcs/internal/world"
 )
 
-func r1101LowerASCII(s string) string     { return strings.ToLower(s) }
-func r1101LowerTrimASCII(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-func r1101TrimSpaceASCII(s string) string { return strings.TrimSpace(s) }
+func r2003IsASCIISpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'
+}
+
+func r2003TrimSpaceASCII(s string) string {
+	start := 0
+	for start < len(s) {
+		c := s[start]
+		if c >= 0x80 {
+			return strings.TrimSpace(s)
+		}
+		if !r2003IsASCIISpace(c) {
+			break
+		}
+		start++
+	}
+	end := len(s)
+	for end > start {
+		c := s[end-1]
+		if c >= 0x80 {
+			return strings.TrimSpace(s)
+		}
+		if !r2003IsASCIISpace(c) {
+			break
+		}
+		end--
+	}
+	return s[start:end]
+}
+
+func r2003LowerASCII(s string) string {
+	firstUpper := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' && firstUpper < 0 {
+			firstUpper = i
+		}
+	}
+	if firstUpper < 0 {
+		return s
+	}
+	buf := make([]byte, len(s))
+	copy(buf, s[:firstUpper])
+	for i := firstUpper; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return string(buf)
+}
+
+func r2003LowerByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
+func r2003ContainsFoldASCII(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	if len(sub) > len(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
+		}
+	}
+	for i := 0; i < len(sub); i++ {
+		if sub[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
+		}
+	}
+	c0 := r2003LowerByte(sub[0])
+	limit := len(s) - len(sub)
+	for i := 0; i <= limit; i++ {
+		if r2003LowerByte(s[i]) != c0 {
+			continue
+		}
+		match := true
+		for j := 1; j < len(sub); j++ {
+			if r2003LowerByte(s[i+j]) != r2003LowerByte(sub[j]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func r2003FieldsASCII(s string, dst []string) []string {
+	dst = dst[:0]
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n {
+			c := s[i]
+			if c >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			if !r2003IsASCIISpace(c) {
+				break
+			}
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		for i < n {
+			c := s[i]
+			if c >= 0x80 {
+				return append(dst[:0], strings.Fields(s)...)
+			}
+			if r2003IsASCIISpace(c) {
+				break
+			}
+			i++
+		}
+		dst = append(dst, s[start:i])
+	}
+	return dst
+}
+
+func r1101LowerASCII(s string) string     { return r2003LowerASCII(s) }
+func r1101LowerTrimASCII(s string) string { return r2003LowerASCII(r2003TrimSpaceASCII(s)) }
+func r1101TrimSpaceASCII(s string) string { return r2003TrimSpaceASCII(s) }
 func r1101TrimQuotesASCII(s string) string {
-	s = strings.TrimSpace(s)
+	s = r2003TrimSpaceASCII(s)
 	if len(s) >= 2 && ((s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"')) {
 		return s[1 : len(s)-1]
 	}
 	return s
 }
-func r1202TrimSpaceASCII(s string) string { return strings.TrimSpace(s) }
+func r1202TrimSpaceASCII(s string) string { return r2003TrimSpaceASCII(s) }
 
 func r1101LowerTrimQuotesASCII(s string) string {
-	return r1101LowerASCII(r1101TrimQuotesASCII(s))
+	return r2003LowerASCII(r1101TrimQuotesASCII(s))
 }
 func r1101ContainsFoldASCII(s, sub string) bool {
-	return strings.Contains(r1101LowerASCII(s), r1101LowerASCII(sub))
+	return r2003ContainsFoldASCII(s, sub)
 }
 func r1202FieldsASCII(s string, dst []string) []string {
-	return append(dst[:0], strings.Fields(s)...)
+	return r2003FieldsASCII(s, dst)
 }
-func toLowerASCIIFast(s string) string { return strings.ToLower(s) }
+func toLowerASCIIFast(s string) string { return r2003LowerASCII(s) }
 
 var (
 	errR1202EmptyCoord     = errors.New("空坐标")
 	errR1202NonFiniteCoord = errors.New("坐标必须是有限数")
 )
 
-func r1202ToLowerASCII(s string) string { return strings.ToLower(s) }
+func r1202ToLowerASCII(s string) string { return r2003LowerASCII(s) }
 
-func lowerASCII(s string) string { return strings.ToLower(s) }
+func lowerASCII(s string) string { return r2003LowerASCII(s) }
 func firstNonSpaceByte(b []byte) byte {
 	for _, c := range b {
 		switch c {
@@ -52,7 +186,7 @@ func firstNonSpaceByte(b []byte) byte {
 
 const r1308DegToRad = 0.017453292519943295
 
-func lowerTrimASCII(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+func lowerTrimASCII(s string) string { return r2003LowerASCII(r2003TrimSpaceASCII(s)) }
 
 const (
 	r1306SkipNone uint8 = iota

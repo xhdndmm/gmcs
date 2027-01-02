@@ -56,8 +56,9 @@ func (s *Server) spiderClimbStep(w *world.World, m *mob) bool {
 		return false
 	}
 	// 原版攀爬沿实体朝向（yaw）发生；gmcs 的 yaw 约定为 0=+Z、90=-X。
-	yaw := float64(m.Yaw) * math.Pi / 180
-	forwardX, forwardZ := -math.Sin(yaw), math.Cos(yaw)
+	const r2005DegToRad = math.Pi / 180
+	sinYaw, cosYaw := math.Sincos(float64(m.Yaw) * r2005DegToRad)
+	forwardX, forwardZ := -sinYaw, cosYaw
 	probe := mobBox(m.X+forwardX*spiderClimbProbe, m.Y, m.Z+forwardZ*spiderClimbProbe)
 	if !w.Collides(probe) {
 		return false

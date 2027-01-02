@@ -80,10 +80,11 @@ func brainMeleeFightTick(ctx *aiContext) {
 	m.WasInRange = clear
 	attempted, moved := false, false
 	if clear && m.AttackCooldown <= 0 {
-		m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		if m.Kind == mobCreaking {
 			// CreakingAi 的 MeleeAttack 冷却为 ATTACK_INTERVAL=40。
 			m.AttackCooldown = creakingAttackIntervalTicks
+		} else {
+			m.AttackCooldown = mobAttackCooldownFor(m, mobAttackCooldown)
 		}
 		if isFiniteFloat32(ctx.stats.damage) && ctx.stats.damage > 0 {
 			ctx.attackPlayer(nearest, ctx.stats.damage)
@@ -111,8 +112,9 @@ func brainWanderTick(ctx *aiContext) {
 	if m.WanderTicks <= 0 || !isFiniteFloat64(m.WanderX) || !isFiniteFloat64(m.WanderZ) {
 		m.WanderTicks = 40 + int(ctx.random()%80)
 		angle := float64(ctx.random()%6283185) / 1000000
-		m.WanderX = m.X + math.Cos(angle)*6
-		m.WanderZ = m.Z + math.Sin(angle)*6
+		sin, cos := math.Sincos(angle)
+		m.WanderX = m.X + cos*6
+		m.WanderZ = m.Z + sin*6
 	}
 	moved := ctx.s.navigateMob(ctx.w, m, m.WanderX, m.Y, m.WanderZ, mobWanderSpeed)
 	finishBrainAction(ctx, true, moved)

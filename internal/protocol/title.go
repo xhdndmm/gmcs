@@ -4,6 +4,8 @@
 
 package protocol
 
+import "encoding/binary"
+
 // 标题/副标题/动作栏与标题动画包（1.21.11 协议 774）。
 const (
 	// PlayPacketIDClearTitles 是 Clear Titles（官方名 minecraft:clear_titles）。
@@ -18,6 +20,13 @@ const (
 	PlayPacketIDSetTitlesAnimation = 0x71
 )
 
+func r2001EncodeSingleBytePacket(packetID byte, payload []byte) []byte {
+	out := make([]byte, 1+len(payload))
+	out[0] = packetID
+	copy(out[1:], payload)
+	return out
+}
+
 // EncodeClearTitles 编码 Clear Titles 包。resetTimes 对应原版
 // ClientboundClearTitlesPacket.resetTimes：/title reset 为 true（同时把
 // 标题动画时间恢复默认），/title clear 为 false。
@@ -31,31 +40,25 @@ func EncodeClearTitles(resetTimes bool) []byte {
 
 // EncodeSetTitleText 编码标题组件（componentNBT 为网络 NBT 组件）。
 func EncodeSetTitleText(componentNBT []byte) []byte {
-	packet := make([]byte, 0, varIntLen(PlayPacketIDSetTitleText)+len(componentNBT))
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetTitleText))
-	return append(packet, componentNBT...)
+	return r2001EncodeSingleBytePacket(PlayPacketIDSetTitleText, componentNBT)
 }
 
 // EncodeSetSubtitleText 编码副标题组件。
 func EncodeSetSubtitleText(componentNBT []byte) []byte {
-	packet := make([]byte, 0, varIntLen(PlayPacketIDSetSubtitleText)+len(componentNBT))
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetSubtitleText))
-	return append(packet, componentNBT...)
+	return r2001EncodeSingleBytePacket(PlayPacketIDSetSubtitleText, componentNBT)
 }
 
 // EncodeSetActionBarText 编码动作栏组件。
 func EncodeSetActionBarText(componentNBT []byte) []byte {
-	packet := make([]byte, 0, varIntLen(PlayPacketIDSetActionBarText)+len(componentNBT))
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetActionBarText))
-	return append(packet, componentNBT...)
+	return r2001EncodeSingleBytePacket(PlayPacketIDSetActionBarText, componentNBT)
 }
 
 // EncodeSetTitlesAnimation 编码标题淡入/停留/淡出（tick）。
 func EncodeSetTitlesAnimation(fadeIn, stay, fadeOut int32) []byte {
-	packet := make([]byte, 0, varIntLen(PlayPacketIDSetTitlesAnimation)+12)
-	packet = AppendVarInt(packet, int32(PlayPacketIDSetTitlesAnimation))
-	packet = AppendInt32(packet, fadeIn)
-	packet = AppendInt32(packet, stay)
-	packet = AppendInt32(packet, fadeOut)
+	packet := make([]byte, 13)
+	packet[0] = PlayPacketIDSetTitlesAnimation
+	binary.BigEndian.PutUint32(packet[1:5], uint32(fadeIn))
+	binary.BigEndian.PutUint32(packet[5:9], uint32(stay))
+	binary.BigEndian.PutUint32(packet[9:13], uint32(fadeOut))
 	return packet
 }

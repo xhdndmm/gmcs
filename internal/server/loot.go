@@ -87,11 +87,13 @@ type lootTable struct {
 // lootPool 是战利品池；Rolls 是基础抽取次数，BonusRolls 按 luck 追加或
 // 削减抽取次数（见 rollLootBonusRolls）。
 type lootPool struct {
-	Rolls      lootNumberProvider
-	BonusRolls lootNumberProvider
-	Entries    []lootEntry
-	Conditions []lootCondition
-	Functions  []lootFunction
+	Rolls              lootNumberProvider
+	BonusRolls         lootNumberProvider
+	Entries            []lootEntry
+	Conditions         []lootCondition
+	Functions          []lootFunction
+	r2010TotalWeight   int64
+	r2010PrefixWeights []int64
 }
 
 // lootEntry 是池中的一个条目；Children 仅用于 alternatives/group。
@@ -226,6 +228,25 @@ func parseLootPool(wire lootPoolJSON) (lootPool, error) {
 	}
 	if pool.Functions, err = parseLootFunctions(wire.Functions); err != nil {
 		return lootPool{}, err
+	}
+	if len(pool.Entries) > 1 {
+		prefix := make([]int64, len(pool.Entries))
+		var total int64
+		for i := range pool.Entries {
+			w := int64(pool.Entries[i].Weight)
+			if w < 1 {
+				w = 1
+			} else if w > int64(lootMaxInt32) {
+				w = int64(lootMaxInt32)
+			}
+			total += w
+			prefix[i] = total
+		}
+		if total > int64(lootMaxInt32) {
+			total = int64(lootMaxInt32)
+		}
+		pool.r2010TotalWeight = total
+		pool.r2010PrefixWeights = prefix
 	}
 	return pool, nil
 }
@@ -486,7 +507,7 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 			rolls = maxLootPoolRolls
 		}
 		for roll := int32(0); roll < int32(rolls); roll++ {
-			entry, ok := selectLootEntry(server, pool.Entries, ctx)
+			entry, ok := r2010SelectLootEntryFromPool(server, pool, ctx)
 			if !ok {
 				continue
 			}
@@ -498,6 +519,33 @@ func rollLootTable(server *Server, table lootTable, ctx lootRollContext) []item.
 		}
 	}
 	return drops
+}
+
+func r2010SelectLootEntryFromPool(server *Server, pool *lootPool, ctx lootRollContext) (lootEntry, bool) {
+	entries := pool.Entries
+	if ctx.Luck == 0 && len(pool.r2010PrefixWeights) == len(entries) && pool.r2010TotalWeight > 0 {
+		roll := int64(server.nextInt(int(pool.r2010TotalWeight)))
+		prefix := pool.r2010PrefixWeights
+		if len(prefix) <= 8 {
+			for i, p := range prefix {
+				if roll < p {
+					return entries[i], true
+				}
+			}
+			return entries[len(entries)-1], true
+		}
+		lo, hi := 0, len(prefix)-1
+		for lo < hi {
+			mid := (lo + hi) >> 1
+			if roll < prefix[mid] {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		return entries[lo], true
+	}
+	return selectLootEntry(server, entries, ctx)
 }
 
 // rollLootNumber 把数值提供器求值为非负整数：小数向下取整，uniform 在闭区间
@@ -552,6 +600,9 @@ func rollLootFloat(server *Server, provider lootNumberProvider) float64 {
 // 因此 bonus_rolls 只在 luck 非零时生效，负 luck 可能减少抽取次数。浮点
 // 提供器总是求值（即使 luck 为 0），以保持与原版一致的随机数消耗顺序。
 func rollLootBonusRolls(server *Server, provider lootNumberProvider, luck int32) int32 {
+	if luck == 0 && provider.Type == lootNumberProviderConstant {
+		return 0
+	}
 	extra := math.Floor(rollLootFloat(server, provider) * float64(luck))
 	if math.IsNaN(extra) {
 		return 0

@@ -207,9 +207,18 @@ func (s *Server) applyPlayerKnockback(target *session, dx, dz, strength float64)
 	if strength > maxKnockbackStrength {
 		strength = maxKnockbackStrength
 	}
-	length := math.Hypot(dx, dz)
-	if !isFiniteFloat64(length) || length < 1e-3 {
-		return
+	distSq := dx*dx + dz*dz
+	var length float64
+	if isFiniteFloat64(distSq) {
+		if distSq < 1e-6 {
+			return
+		}
+		length = math.Sqrt(distSq)
+	} else {
+		length = math.Hypot(dx, dz)
+		if !isFiniteFloat64(length) || length < 1e-3 {
+			return
+		}
 	}
 	// 击退抗性属性：玩家默认 0（gmcs 尚未提供 knockback_resistance 属性，
 	// 因此这里不额外衰减）。

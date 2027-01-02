@@ -178,14 +178,26 @@ func (h *TeeHandler) Handle(ctx context.Context, record slog.Record) error {
 	if h == nil {
 		return nil
 	}
-	var errs []error
-	if h.console != nil && h.console.Enabled(ctx, record.Level) {
-		errs = append(errs, h.console.Handle(ctx, record.Clone()))
+	consoleEnabled := h.console != nil && h.console.Enabled(ctx, record.Level)
+	fileEnabled := h.file != nil && h.file.Enabled(ctx, record.Level)
+	var err1, err2 error
+	if consoleEnabled && fileEnabled {
+		err1 = h.console.Handle(ctx, record.Clone())
+		err2 = h.file.Handle(ctx, record)
+	} else if consoleEnabled {
+		err1 = h.console.Handle(ctx, record)
+	} else if fileEnabled {
+		err2 = h.file.Handle(ctx, record)
+	} else {
+		return nil
 	}
-	if h.file != nil && h.file.Enabled(ctx, record.Level) {
-		errs = append(errs, h.file.Handle(ctx, record.Clone()))
+	if err1 == nil {
+		return err2
 	}
-	return errors.Join(errs...)
+	if err2 == nil {
+		return err1
+	}
+	return errors.Join(err1, err2)
 }
 
 // WithAttrs 返回携带附加属性的 TeeHandler。
@@ -218,12 +230,29 @@ func (h *TeeHandler) WithGroup(name string) slog.Handler {
 	return &TeeHandler{console: c, file: f}
 }
 
+func r2003FirstBadLogByte(s string) int {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			return i
+		}
+	}
+	return -1
+}
+
 // sanitizeLogString strips ASCII control characters (0x00–0x1F, 0x7F) and ANSI CSI/OSC escape sequences
 // to prevent CRLF log injection and terminal escape injection.
 func sanitizeLogString(s string) string {
+	firstBad := r2003FirstBadLogByte(s)
+	if firstBad < 0 {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); {
+	if firstBad > 0 {
+		b.WriteString(s[:firstBad])
+	}
+	for i := firstBad; i < len(s); {
 		c := s[i]
 		if c == 0x1b {
 			if i+1 < len(s) && s[i+1] == '[' {
@@ -267,7 +296,27 @@ func sanitizeLogString(s string) string {
 	return b.String()
 }
 
+func r2003AttrNeedsSanitize(a slog.Attr) bool {
+	if r2003FirstBadLogByte(a.Key) >= 0 {
+		return true
+	}
+	switch a.Value.Kind() {
+	case slog.KindString:
+		return r2003FirstBadLogByte(a.Value.String()) >= 0
+	case slog.KindGroup:
+		for _, sub := range a.Value.Group() {
+			if r2003AttrNeedsSanitize(sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func sanitizeLogAttr(a slog.Attr) slog.Attr {
+	if !r2003AttrNeedsSanitize(a) {
+		return a
+	}
 	a.Key = sanitizeLogString(a.Key)
 	switch a.Value.Kind() {
 	case slog.KindString:
@@ -295,6 +344,19 @@ func (h sanitizingHandler) Handle(ctx context.Context, record slog.Record) error
 	if h.next == nil {
 		return nil
 	}
+	dirty := r2003FirstBadLogByte(record.Message) >= 0
+	if !dirty {
+		record.Attrs(func(a slog.Attr) bool {
+			if r2003AttrNeedsSanitize(a) {
+				dirty = true
+				return false
+			}
+			return true
+		})
+	}
+	if !dirty {
+		return h.next.Handle(ctx, record)
+	}
 	clean := slog.NewRecord(record.Time, record.Level, sanitizeLogString(record.Message), record.PC)
 	record.Attrs(func(a slog.Attr) bool {
 		clean.AddAttrs(sanitizeLogAttr(a))
@@ -306,6 +368,16 @@ func (h sanitizingHandler) Handle(ctx context.Context, record slog.Record) error
 func (h sanitizingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if h.next == nil {
 		return h
+	}
+	dirty := false
+	for _, a := range attrs {
+		if r2003AttrNeedsSanitize(a) {
+			dirty = true
+			break
+		}
+	}
+	if !dirty {
+		return sanitizingHandler{next: h.next.WithAttrs(attrs)}
 	}
 	cleaned := make([]slog.Attr, len(attrs))
 	for i, a := range attrs {
@@ -328,7 +400,16 @@ func (h sanitizingHandler) WithGroup(name string) slog.Handler {
 //   - 返回的 io.Closer 用于关闭文件（可安全多次调用）。
 func Setup(level string, filePath string, maxBytes int64) (*slog.Logger, io.Closer, error) {
 	var slogLevel slog.Level
-	if level != "" {
+	switch level {
+	case "", "info":
+		slogLevel = slog.LevelInfo
+	case "debug":
+		slogLevel = slog.LevelDebug
+	case "warn":
+		slogLevel = slog.LevelWarn
+	case "error":
+		slogLevel = slog.LevelError
+	default:
 		if err := slogLevel.UnmarshalText([]byte(level)); err != nil {
 			return nil, nil, fmt.Errorf("未知日志级别 %q：%w", level, err)
 		}

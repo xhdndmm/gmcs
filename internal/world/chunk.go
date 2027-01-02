@@ -599,14 +599,69 @@ func (c *Chunk) columnFromValuesLocked(x, z int, topValue, solidValue int16) Col
 // 按 section 扫描并跳过未分配的 section（全空气）以减少遍历。
 func (c *Chunk) computeColumnLocked(x, z int) (topValue, solidValue int16) {
 	topValue, solidValue = -1, -1
+	xzOff := (z << 4) | x
 	for sectionIndex := SectionCount - 1; sectionIndex >= 0; sectionIndex-- {
 		s := c.sections[sectionIndex]
-		if s == nil || s.storage.allAir() {
+		if s == nil || s.nonAir == 0 {
 			continue
 		}
+		st := &s.storage
 		base := sectionIndex * SectionSize
+		if st.bits == 0 {
+			u := st.uniform
+			if u == AirBlock {
+				continue
+			}
+			if topValue < 0 {
+				topValue = int16(base + SectionSize)
+			}
+			if u != WaterBlock {
+				solidValue = int16(base + SectionSize)
+				return topValue, solidValue
+			}
+			continue
+		}
+		if st.bits == 16 && st.validLayout() {
+			data := st.data
+			for localY := SectionSize - 1; localY >= 0; localY-- {
+				pos := ((localY << 8) | xzOff) * 16
+				state := uint16(data[pos>>6] >> uint(pos&63))
+				if state == AirBlock {
+					continue
+				}
+				if topValue < 0 {
+					topValue = int16(base + localY + 1)
+				}
+				if state != WaterBlock {
+					solidValue = int16(base + localY + 1)
+					return topValue, solidValue
+				}
+			}
+			continue
+		}
+		if st.palette != nil && st.validLayout() {
+			data := st.data
+			palette := st.palette
+			bitsW := uint(st.bits)
+			mask := (uint64(1) << bitsW) - 1
+			for localY := SectionSize - 1; localY >= 0; localY-- {
+				pos := uint((localY<<8)|xzOff) * bitsW
+				state := palette[(data[pos>>6]>>(pos&63))&mask]
+				if state == AirBlock {
+					continue
+				}
+				if topValue < 0 {
+					topValue = int16(base + localY + 1)
+				}
+				if state != WaterBlock {
+					solidValue = int16(base + localY + 1)
+					return topValue, solidValue
+				}
+			}
+			continue
+		}
 		for localY := SectionSize - 1; localY >= 0; localY-- {
-			state := s.blockState(blockIndex(x, localY, z))
+			state := st.at((localY << 8) | xzOff)
 			if state == AirBlock {
 				continue
 			}
@@ -961,13 +1016,17 @@ func (c *Chunk) fillHeightmapLocked(heights *[SectionSize * SectionSize]uint16, 
 func (c *Chunk) topHeightLocked(x, z int, dim Dimension) uint16 {
 	low, high := dim.SectionRange()
 	base := dim.MinY() - WorldMinY
+	xzOff := (z << 4) | x
 	for sectionIndex := high - 1; sectionIndex >= low; sectionIndex-- {
 		s := c.sections[sectionIndex]
-		if s == nil || s.storage.allAir() {
+		if s == nil || s.nonAir == 0 {
 			continue
 		}
+		if s.storage.bits == 0 && s.storage.uniform != AirBlock {
+			return uint16(sectionIndex*SectionSize + SectionSize - base)
+		}
 		for localY := SectionSize - 1; localY >= 0; localY-- {
-			if s.blockState(blockIndex(x, localY, z)) != AirBlock {
+			if s.storage.at((localY<<8)|xzOff) != AirBlock {
 				return uint16(sectionIndex*SectionSize + localY + 1 - base)
 			}
 		}
@@ -1052,11 +1111,20 @@ func appendBiomes(dst []byte, grid [16]uint16) []byte {
 	longCount := (64 + valuesPerLong - 1) / valuesPerLong
 	var longs [4]uint64
 	mask := uint64(1<<bits) - 1
+	ubits := uint(bits)
+	longIndex := 0
+	slot := 0
+	bitPos := uint(0)
 	for cell := 0; cell < 64; cell++ {
 		index := cellIdx[cell&15] // 垂直不变：每层 16 项相同
-		longIndex := cell / valuesPerLong
-		bitPos := (cell % valuesPerLong) * bits
 		longs[longIndex] |= (uint64(index) & mask) << bitPos
+		slot++
+		bitPos += ubits
+		if slot == valuesPerLong {
+			longIndex++
+			slot = 0
+			bitPos = 0
+		}
 	}
 	start := len(dst)
 	dst = slices.Grow(dst, longCount*8)[:start+longCount*8]

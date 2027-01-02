@@ -13,6 +13,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // structureData 是官方结构定义/模板池/模板 NBT 的只读集合。
@@ -27,10 +28,12 @@ type structureData struct {
 }
 
 var (
-	structureDataOnce sync.Once
-	structureDataAll  *structureData
-	structureDataErr  error
-	templateCache     sync.Map // string -> *structureTemplate
+	structureDataOnce     sync.Once
+	structureDataAll      *structureData
+	structureDataErr      error
+	r2002TemplateCacheMu  sync.Mutex
+	r2002TemplateCache    map[string]*structureTemplate
+	r2002TemplateCachePtr atomic.Pointer[map[string]*structureTemplate]
 )
 
 // LoadStructureData 读取并缓存全部结构数据。模板 NBT 只保存原始字节，
@@ -117,19 +120,45 @@ func (d *structureData) Template(name string) ([]byte, bool) {
 
 // ParsedTemplate 返回解析后的结构模板（带缓存）。
 func (d *structureData) ParsedTemplate(name string) (*structureTemplate, error) {
-	name = qualify(name)
-	if cached, ok := templateCache.Load(name); ok {
-		return cached.(*structureTemplate), nil
+	if snap := r2002TemplateCachePtr.Load(); snap != nil {
+		if tpl, ok := (*snap)[name]; ok {
+			return tpl, nil
+		}
 	}
-	raw, ok := d.Templates[name]
+	key := qualify(name)
+	if key != name {
+		if snap := r2002TemplateCachePtr.Load(); snap != nil {
+			if tpl, ok := (*snap)[key]; ok {
+				return tpl, nil
+			}
+		}
+	}
+	r2002TemplateCacheMu.Lock()
+	if tpl, ok := r2002TemplateCache[key]; ok {
+		r2002TemplateCacheMu.Unlock()
+		return tpl, nil
+	}
+	r2002TemplateCacheMu.Unlock()
+	raw, ok := d.Templates[key]
 	if !ok {
-		return nil, fmt.Errorf("缺少结构模板 %s", name)
+		return nil, fmt.Errorf("缺少结构模板 %s", key)
 	}
 	template, err := parseStructureTemplate(raw)
 	if err != nil {
-		return nil, fmt.Errorf("解析结构模板 %s 失败：%w", name, err)
+		return nil, fmt.Errorf("解析结构模板 %s 失败：%w", key, err)
 	}
-	templateCache.Store(name, template)
+	r2002TemplateCacheMu.Lock()
+	defer r2002TemplateCacheMu.Unlock()
+	if existing, ok := r2002TemplateCache[key]; ok {
+		return existing, nil
+	}
+	next := make(map[string]*structureTemplate, len(r2002TemplateCache)+1)
+	for k, v := range r2002TemplateCache {
+		next[k] = v
+	}
+	next[key] = template
+	r2002TemplateCache = next
+	r2002TemplateCachePtr.Store(&next)
 	return template, nil
 }
 

@@ -16,10 +16,17 @@ import (
 // 海泡菜，要求方块自身处于含水状态。
 const seaPickleBlockName = "minecraft:sea_pickle"
 
+type r2007SeaPickleEntry struct {
+	pickles     int
+	waterlogged bool
+}
+
 type seaPickleStateRange struct {
-	start uint16
-	end   uint16
-	valid bool
+	start  uint16
+	end    uint16
+	valid  bool
+	info   [8]r2007SeaPickleEntry
+	states [4][2]uint16
 }
 
 var cachedSeaPickleRange = sync.OnceValue(func() seaPickleStateRange {
@@ -31,7 +38,18 @@ var cachedSeaPickleRange = sync.OnceValue(func() seaPickleStateRange {
 	if !found || r.Name != seaPickleBlockName || r.End-r.Start != 7 || base != r.Start {
 		return seaPickleStateRange{}
 	}
-	return seaPickleStateRange{start: r.Start, end: r.End, valid: true}
+	table := seaPickleStateRange{start: r.Start, end: r.End, valid: true}
+	for offset := 0; offset < 8; offset++ {
+		pickles := offset/2 + 1
+		waterlogged := offset%2 == 0
+		table.info[offset] = r2007SeaPickleEntry{pickles: pickles, waterlogged: waterlogged}
+		dry := 0
+		if !waterlogged {
+			dry = 1
+		}
+		table.states[pickles-1][dry] = r.Start + uint16(offset)
+	}
+	return table
 })
 
 // seaPickleInfo 返回 pickles（1–4）与是否含水。
@@ -43,8 +61,8 @@ func seaPickleInfo(state uint16) (pickles int, waterlogged, ok bool) {
 	if !r.valid || state < r.start || state > r.end {
 		return 0, false, false
 	}
-	offset := int(state - r.start)
-	return offset/2 + 1, offset%2 == 0, true
+	entry := r.info[state-r.start]
+	return entry.pickles, entry.waterlogged, true
 }
 
 // seaPickleState 返回指定数量与含水状态的海泡菜状态。
@@ -56,11 +74,11 @@ func seaPickleState(pickles int, waterlogged bool) (uint16, bool) {
 	if !r.valid {
 		return 0, false
 	}
-	offset := (pickles - 1) * 2
+	dry := 0
 	if !waterlogged {
-		offset++
+		dry = 1
 	}
-	return r.start + uint16(offset), true
+	return r.states[pickles-1][dry], true
 }
 
 // applySeaPickleBoneMeal 对海泡菜使用骨粉，成功增加一枚时返回 true。

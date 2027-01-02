@@ -419,7 +419,8 @@ func (s *Server) sendPlayerEntityAdd(player *session, dim world.Dimension, x, z 
 	if len(targets) == 0 {
 		return
 	}
-	packets := [][]byte{s.playerSpawnPacket(player)}
+	packets := make([][]byte, 0, 8)
+	packets = append(packets, s.playerSpawnPacket(player))
 	packets = append(packets, s.playerEntityMetadataPackets(player)...)
 	// 装备包可能为 nil（无装备），放在最后避免提前截断后续元数据。
 	packets = append(packets, s.playerEquipmentPacket(player))
@@ -968,13 +969,9 @@ func (s *Server) tickEntityTracking(players []*session) {
 	for _, a := range arrows {
 		var p1, p2 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != a.Dim || !inTrackingRangeSq(tp.x, tp.z, a.X, a.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, a.Dim, a.X, a.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(a.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = s.arrowAddEntityPacket(a)
@@ -989,18 +986,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			} else {
 				adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
 			}
-		}
+		})
 	}
 	for _, v := range vehicles {
 		var p1 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != v.Dim || !inTrackingRangeSq(tp.x, tp.z, v.X, v.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, v.Dim, v.X, v.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(v.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = s.vehicleAddPacket(v)
@@ -1008,18 +1001,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(v.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
-		}
+		})
 	}
 	for _, f := range falling {
 		var p1 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != f.Dim || !inTrackingRangeSq(tp.x, tp.z, f.X, f.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, f.Dim, f.X, f.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(f.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntityWithData(f.ID, f.UUID, s.fallingTypeID,
@@ -1028,18 +1017,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(f.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1}, count: 1})
-		}
+		})
 	}
 	for _, t := range tnts {
 		var p1, p2, p3 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != t.Dim || !inTrackingRangeSq(tp.x, tp.z, t.X, t.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, t.Dim, t.X, t.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(t.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(t.ID, t.UUID, s.tntTypeID, t.X, t.Y, t.Z, t.VelX, t.VelY, t.VelZ, 0, 0)
@@ -1049,18 +1034,14 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(t.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2, p3}, count: 3})
-		}
+		})
 	}
 	for _, o := range orbs {
 		var p1, p2 []byte
 		built := false
-		for i := range tracked {
-			tp := &tracked[i]
-			if tp.dim != o.Dim || !inTrackingRangeSq(tp.x, tp.z, o.X, o.Z, entityTrackingRangeSq) {
-				continue
-			}
+		forEachTrackedCandidate(tracked, playerBuckets, o.Dim, o.X, o.Z, func(tp *trackedPlayer) {
 			if tp.tr.ids.has(o.ID) {
-				continue
+				return
 			}
 			if !built {
 				p1 = protocol.EncodeAddEntity(o.ID, o.UUID, s.xpOrbTypeID, o.X, o.Y, o.Z, o.VelX, o.VelY, o.VelZ, 0, 0)
@@ -1069,7 +1050,7 @@ func (s *Server) tickEntityTracking(players []*session) {
 			}
 			tp.tr.ids.add(o.ID)
 			adds = append(adds, trackAddOp{player: tp.player, packets: [3][]byte{p1, p2}, count: 2})
-		}
+		})
 	}
 	// 玩家实体的加入：来源（被观察者）为外层，只发给尚未跟踪的其他玩家。
 	//

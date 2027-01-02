@@ -42,6 +42,8 @@ func init() {
 	})
 }
 
+const r2004NautilusHomeDistSqMargin = 255.9999
+
 // nautilusEnforceSaddleHome 限制上鞍后的鹦鹉螺/僵尸鹦鹉螺在 16 格半径内游荡：
 // 超出 16 格时朝上鞍点回游一步。
 func nautilusEnforceSaddleHome(ctx *aiContext) bool {
@@ -58,7 +60,7 @@ func nautilusEnforceSaddleHome(ctx *aiContext) bool {
 	}
 	dx := m.SaddleHomeX - m.X
 	dz := m.SaddleHomeZ - m.Z
-	if math.Abs(dx)+math.Abs(dz) <= 15.9999 {
+	if dx*dx+dz*dz <= r2004NautilusHomeDistSqMargin {
 		return false
 	}
 	dist := math.Hypot(dx, dz)

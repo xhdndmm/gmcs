@@ -348,7 +348,7 @@ func (s *session) applySoulSpeedWear(w *world.World, dx, dz, x, y, z float64) {
 	if s.soulSpeedLevelOn(w, x, y, z) <= 0 {
 		return
 	}
-	distance := math.Hypot(dx, dz)
+	distance := math.Sqrt(dx*dx + dz*dz)
 	if !soulSpeedWearsDurability(s.server, distance) {
 		return
 	}
@@ -516,32 +516,33 @@ func elytraFallFlyingStep(v elytraVelocity, yaw, pitch float32, gravity float64)
 	lookZ := cosYaw * cosPitch
 	cosSquared := cosPitch * cosPitch
 	horizLook := math.Sqrt(lookX*lookX + lookZ*lookZ)
-	horizSpeed := math.Hypot(v.x, v.z)
+	horizSpeed := math.Sqrt(v.x*v.x + v.z*v.z)
 	out := elytraVelocity{
 		x: v.x,
 		y: v.y + gravity*(-1+elytraLevelGravityScale*cosSquared),
 		z: v.z,
 	}
-	// 俯冲：原版用加上重力之后的垂直分量判定，重新把下落转成沿视线的
-	// 前向速度（d 的符号与 v.y 同号，因此 z 分量是加速而不是上升）。
-	if out.y < 0 && horizLook > 0 {
-		dive := out.y * -elytraMomentumDamping * cosSquared
-		out.x += lookX * dive / horizLook
-		out.y += dive
-		out.z += lookZ * dive / horizLook
-	}
-	// 抬头：只有已积累的水平速度能换成上升（原版乘 horizSpeed），因此
-	// 从静止抬头不会起飞，与原版一致。
-	if pitch < 0 && horizLook > 0 {
-		lift := horizSpeed * -sinPitch * elytraClimbAcceleration
-		out.x -= lookX * lift / horizLook
-		out.y += lift * elytraClimbLiftScale
-		out.z -= lookZ * lift / horizLook
-	}
-	// 水平动量向视线方向对齐：保留速度大小的同时把方向拉向视线。
 	if horizLook > 0 {
-		out.x += (lookX/horizLook*horizSpeed - out.x) * elytraMomentumDamping
-		out.z += (lookZ/horizLook*horizSpeed - out.z) * elytraMomentumDamping
+		invHorizLook := 1.0 / horizLook
+		// 俯冲：原版用加上重力之后的垂直分量判定，重新把下落转成沿视线的
+		// 前向速度（d 的符号与 v.y 同号，因此 z 分量是加速而不是上升）。
+		if out.y < 0 {
+			dive := out.y * -elytraMomentumDamping * cosSquared
+			out.x += lookX * dive * invHorizLook
+			out.y += dive
+			out.z += lookZ * dive * invHorizLook
+		}
+		// 抬头：只有已积累的水平速度能换成上升（原版乘 horizSpeed），因此
+		// 从静止抬头不会起飞，与原版一致。
+		if pitch < 0 {
+			lift := horizSpeed * -sinPitch * elytraClimbAcceleration
+			out.x -= lookX * lift * invHorizLook
+			out.y += lift * elytraClimbLiftScale
+			out.z -= lookZ * lift * invHorizLook
+		}
+		// 水平动量向视线方向对齐：保留速度大小的同时把方向拉向视线。
+		out.x += (lookX*invHorizLook*horizSpeed - out.x) * elytraMomentumDamping
+		out.z += (lookZ*invHorizLook*horizSpeed - out.z) * elytraMomentumDamping
 	}
 	out.x *= elytraHorizontalDrag
 	out.y *= playerVerticalDrag
@@ -756,7 +757,7 @@ func (s *Server) tickElytraGlide(player *session, w *world.World, x, y, z float6
 	dy := w.ClipMove(playerBoxHeight(x+dx, y, z+dz, elytraCollisionHeight), 1, velocity.y)
 	// 撞墙：原版按“碰撞前水平速度 - 碰撞后水平速度”结算 fly_into_wall 伤害
 	// （被挡住的期望速度仍算损失，因此不能直接用截断后的位移当速度）。
-	lost := math.Hypot(velocity.x, velocity.z) - math.Hypot(dx, dz)
+	lost := math.Sqrt(velocity.x*velocity.x+velocity.z*velocity.z) - math.Sqrt(dx*dx+dz*dz)
 	if lost > 1e-9 {
 		s.applyElytraWallCrash(player, lost)
 	}
@@ -990,14 +991,17 @@ func frostWalkerCandidateCells(level int32, x, y, z float64) []frostWalkerCell {
 	iceY := int(math.Floor(y)) - 1
 	baseX, baseZ := int(math.Floor(x)), int(math.Floor(z))
 	limit := float64(radius) * float64(radius)
+	dy3 := float64(iceY) + 0.5 - y
+	dy3Sq := dy3 * dy3
 	cells := make([]frostWalkerCell, 0, (2*radius+1)*(2*radius+1))
 	for dx := -radius; dx <= radius; dx++ {
+		cellX := baseX + dx
+		dx3 := float64(cellX) + 0.5 - x
+		dx3Sq := dx3*dx3 + dy3Sq
 		for dz := -radius; dz <= radius; dz++ {
-			cellX, cellZ := baseX+dx, baseZ+dz
-			dx3 := float64(cellX) + 0.5 - x
-			dy3 := float64(iceY) + 0.5 - y
+			cellZ := baseZ + dz
 			dz3 := float64(cellZ) + 0.5 - z
-			if dx3*dx3+dy3*dy3+dz3*dz3 >= limit {
+			if dx3Sq+dz3*dz3 >= limit {
 				continue
 			}
 			cells = append(cells, frostWalkerCell{cellX, iceY, cellZ})
@@ -1130,11 +1134,15 @@ func (s *session) trackFrostWalkerIce(key containerKey, delay int32) {
 		return
 	}
 	s.frostWalkerIce[key] = delay
+	s.r2009HasFrostWalkerIce.Store(true)
 	s.frostWalkerMu.Unlock()
 }
 
 // trackFrostWalkerIceCount 返回当前登记（仍在老化）的霜冰格数；测试与诊断用。
 func (s *session) trackFrostWalkerIceCount() int {
+	if !s.r2009HasFrostWalkerIce.Load() {
+		return 0
+	}
 	s.frostWalkerMu.Lock()
 	count := len(s.frostWalkerIce)
 	s.frostWalkerMu.Unlock()
@@ -1212,27 +1220,27 @@ func (s *Server) advanceServerFrostedIce() {
 
 // snapshotFrostedIceTicks 合并服务端与全部在线玩家登记的霜冰老化计划刻以便持久化。
 func (s *Server) snapshotFrostedIceTicks() []frostedIceTickRecord {
-	merged := make(map[containerKey]int32)
+	var merged map[containerKey]int32
 	s.frostedIceMu.Lock()
-	for key, rem := range s.frostedIceTicks {
-		if rem > 0 {
-			merged[key] = rem
+	if len(s.frostedIceTicks) > 0 {
+		merged = make(map[containerKey]int32, len(s.frostedIceTicks))
+		for key, rem := range s.frostedIceTicks {
+			if rem > 0 {
+				merged[key] = rem
+			}
 		}
 	}
 	s.frostedIceMu.Unlock()
-	s.mu.Lock()
-	online := make([]*session, 0, len(s.players))
-	for _, player := range s.players {
-		online = append(online, player)
-	}
-	s.mu.Unlock()
-	for _, player := range online {
-		if player == nil {
+	for _, player := range s.playerSnapshot() {
+		if player == nil || !player.r2009HasFrostWalkerIce.Load() {
 			continue
 		}
 		player.frostWalkerMu.Lock()
 		for key, rem := range player.frostWalkerIce {
 			if rem > 0 {
+				if merged == nil {
+					merged = make(map[containerKey]int32, len(player.frostWalkerIce))
+				}
 				if prev, ok := merged[key]; !ok || rem < prev {
 					merged[key] = rem
 				}
@@ -1270,10 +1278,14 @@ func (s *Server) restoreFrostedIceTicks(records []frostedIceTickRecord) {
 // advanceFrostWalkerIce 递减该玩家登记表里每个霜冰格的延迟，到期格逐个结算。
 // 到期格在锁外结算（结算会写方块/广播/刷新光照，不应持有会话锁）。
 func (s *session) advanceFrostWalkerIce(server *Server) {
+	if !s.r2009HasFrostWalkerIce.Load() {
+		return
+	}
 	var dueBuf [16]containerKey
 	due := dueBuf[:0]
 	s.frostWalkerMu.Lock()
 	if len(s.frostWalkerIce) == 0 {
+		s.r2009HasFrostWalkerIce.Store(false)
 		s.frostWalkerMu.Unlock()
 		return
 	}
@@ -1301,6 +1313,9 @@ func (s *session) advanceFrostWalkerIce(server *Server) {
 		} else {
 			delete(s.frostWalkerIce, key)
 		}
+	}
+	if len(s.frostWalkerIce) == 0 {
+		s.r2009HasFrostWalkerIce.Store(false)
 	}
 	s.frostWalkerMu.Unlock()
 }

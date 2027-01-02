@@ -1371,19 +1371,58 @@ func r1507EncodeSlotBacking(backing slotBacking) [][]byte {
 	return slots
 }
 
+type r2010SlotEncodeScratch struct {
+	buf    []byte
+	ranges [][2]int
+	slots  [][]byte
+}
+
+var r2010SlotEncodePool = sync.Pool{
+	New: func() any {
+		return &r2010SlotEncodeScratch{
+			buf:    make([]byte, 0, 512),
+			ranges: make([][2]int, 0, 96),
+			slots:  make([][]byte, 0, 96),
+		}
+	},
+}
+
+func r2010AcquireSlotEncodeScratch(n int) *r2010SlotEncodeScratch {
+	sc := r2010SlotEncodePool.Get().(*r2010SlotEncodeScratch)
+	sc.buf = sc.buf[:0]
+	if cap(sc.ranges) < n {
+		sc.ranges = make([][2]int, n)
+	} else {
+		sc.ranges = sc.ranges[:n]
+	}
+	if cap(sc.slots) < n {
+		sc.slots = make([][]byte, n)
+	} else {
+		sc.slots = sc.slots[:n]
+	}
+	return sc
+}
+
+func r2010ReleaseSlotEncodeScratch(sc *r2010SlotEncodeScratch) {
+	if cap(sc.buf) > 65536 || cap(sc.ranges) > 256 || cap(sc.slots) > 256 {
+		return
+	}
+	clear(sc.slots)
+	sc.buf = sc.buf[:0]
+	sc.ranges = sc.ranges[:0]
+	sc.slots = sc.slots[:0]
+	r2010SlotEncodePool.Put(sc)
+}
+
 // sendContainerContent 把容器窗口的全部槽位内容发送给玩家（打开时调用）。
 func (s *Server) sendContainerContent(player *session, container *containerState) {
 	container.mu.Lock()
 	containerSlots := len(container.slots)
 	total := containerSlots + 36
-	var ranges [96][2]int
-	var rangeSlice [][2]int
-	if total <= len(ranges) {
-		rangeSlice = ranges[:total]
-	} else {
-		rangeSlice = make([][2]int, total)
-	}
-	buf := make([]byte, 0, total*4)
+	sc := r2010AcquireSlotEncodeScratch(total)
+	defer r2010ReleaseSlotEncodeScratch(sc)
+	buf := sc.buf
+	rangeSlice := sc.ranges
 	for i, stack := range container.slots {
 		start := len(buf)
 		buf = stack.AppendSlot(buf)
@@ -1397,7 +1436,8 @@ func (s *Server) sendContainerContent(player *session, container *containerState
 		buf = stack.AppendSlot(buf)
 		rangeSlice[containerSlots+index] = [2]int{start, len(buf)}
 	}
-	slots := make([][]byte, total)
+	sc.buf = buf
+	slots := sc.slots
 	for i, r := range rangeSlice {
 		slots[i] = buf[r[0]:r[1]]
 	}
@@ -2183,8 +2223,27 @@ func (s *Server) resyncWindowContents(player *session, windowID int32, backing s
 // sendWindowSlots 按当前槽位快照发送整个窗口内容（末影箱等没有专用发送函数
 // 的窗口）。槽位与光标均由会话串行访问，调用点不持容器锁。
 func (s *Server) sendWindowSlots(player *session, windowID int32, backing slotBacking) {
-	slots := r1507EncodeSlotBacking(backing)
+	n := backing.SlotCount()
 	var cursorBuf [64]byte
+	if n == 0 {
+		player.tryWrite(protocol.EncodeContainerSetContent(
+			windowID, player.windowState, nil, player.getCursor().AppendSlot(cursorBuf[:0])))
+		return
+	}
+	sc := r2010AcquireSlotEncodeScratch(n)
+	defer r2010ReleaseSlotEncodeScratch(sc)
+	buf := sc.buf
+	rangeSlice := sc.ranges
+	for i := 0; i < n; i++ {
+		start := len(buf)
+		buf = backing.Get(i).AppendSlot(buf)
+		rangeSlice[i] = [2]int{start, len(buf)}
+	}
+	sc.buf = buf
+	slots := sc.slots
+	for i, r := range rangeSlice {
+		slots[i] = buf[r[0]:r[1]]
+	}
 	player.tryWrite(protocol.EncodeContainerSetContent(
 		windowID, player.windowState, slots, player.getCursor().AppendSlot(cursorBuf[:0])))
 }

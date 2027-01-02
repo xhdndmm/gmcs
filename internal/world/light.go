@@ -505,7 +505,7 @@ func (c *Chunk) computeLocalLight() {
 		}
 	}
 	if len(queue) > 0 {
-		c.localLightBFS(light.block, queue, false)
+		queue = c.localLightBFS(light.block, queue, false)
 	}
 
 	// 天空光水平传播：高于 maxOpaqueY+1 的所有格天空光均为 15 且透明，
@@ -560,7 +560,7 @@ func (c *Chunk) computeLocalLight() {
 			}
 		}
 		if len(queue) > 0 {
-			c.localLightBFS(sky, queue, true)
+			queue = c.localLightBFS(sky, queue, true)
 		}
 	}
 
@@ -629,7 +629,7 @@ func (c *Chunk) skyCanImproveDY(data []byte, x, dy, z int, level uint8) bool {
 	return false
 }
 
-func (c *Chunk) localLightBFS(data []byte, queue []lightCell, sky bool) {
+func (c *Chunk) localLightBFS(data []byte, queue []lightCell, sky bool) []lightCell {
 	var secData [SectionCount][]uint64
 	var secPal [SectionCount][]uint16
 	var secBits [SectionCount]uint8
@@ -711,6 +711,7 @@ func (c *Chunk) localLightBFS(data []byte, queue []lightCell, sky bool) {
 			queue = append(queue, packLightCell(nx, ndy, nz, next))
 		}
 	}
+	return queue
 }
 
 // lightValueLocked 读取区块内某格的光照；未计算时天空光默认为 15，
@@ -1474,12 +1475,111 @@ func (u *lightUpdater) seed(x, y, z int, level uint8, sky bool) {
 	u.queue = append(u.queue, lightCellWorld{x: x, y: y, z: z, level: level, sky: sky})
 }
 
+func (c *Chunk) r2008OpacityAtLocked(lx, dy, lz int) uint8 {
+	s := c.sections[dy>>4]
+	if s == nil {
+		return 0
+	}
+	return lightPropertyOf(s.storage.at(((dy & 15) << 8) | (lz << 4) | lx)).opacity
+}
+
 // removeCell 处理一个待清除的旧光照单元，并把相邻的移除/边界重播种
 // 单元压入对应队列。每个调用消耗 1 个预算单位。
 func (u *lightUpdater) removeCell(cell lightCellWorld) {
 	sky := cell.sky
 	selfChunk := u.chunkAt(cell.x, cell.z)
-	if selfChunk == nil || !selfChunk.setLight(sky, cell.x&15, cell.y, cell.z&15, 0) {
+	if selfChunk == nil {
+		return
+	}
+	clx, clz := cell.x&15, cell.z&15
+	cdy := cell.y - WorldMinY
+	if clx > 0 && clx < SectionSize-1 && clz > 0 && clz < SectionSize-1 && uint(cdy) < WorldHeight {
+		selfChunk.mu.RLock()
+		selfChunk.lightMu.Lock()
+		light := selfChunk.light
+		if light == nil || !light.ready {
+			selfChunk.lightMu.Unlock()
+			selfChunk.mu.RUnlock()
+			return
+		}
+		data := light.block
+		if sky {
+			data = light.sky
+		} else if data == nil {
+			data = make([]byte, lightSectionsStored*lightSectionValues)
+			light.block = data
+		}
+		sec := cdy >> 4
+		v := ((cdy & 15) << 8) | (clz << 4) | clx
+		idx := sec*lightSectionValues + (v >> 1)
+		if idx >= len(data) {
+			selfChunk.lightMu.Unlock()
+			selfChunk.mu.RUnlock()
+			return
+		}
+		b := data[idx]
+		half := uint(v & 1)
+		var prev uint8
+		if half == 0 {
+			prev = b & 0x0F
+		} else {
+			prev = b >> 4
+		}
+		if prev == 0 {
+			selfChunk.lightMu.Unlock()
+			selfChunk.mu.RUnlock()
+			return
+		}
+		if half == 0 {
+			data[idx] = b & 0xF0
+		} else {
+			data[idx] = b & 0x0F
+		}
+		bit := uint32(1) << uint(sec)
+		if sky {
+			light.dirtySky |= bit
+		} else {
+			light.dirtyBlock |= bit
+		}
+		for _, direction := range lightDirections {
+			nx, ny, nz := cell.x+direction[0], cell.y+direction[1], cell.z+direction[2]
+			ndy := ny - WorldMinY
+			if uint(ndy) >= WorldHeight {
+				continue
+			}
+			lx, lz := clx+direction[0], clz+direction[2]
+			nsec := ndy >> 4
+			nv := ((ndy & 15) << 8) | (lz << 4) | lx
+			nidx := nsec*lightSectionValues + (nv >> 1)
+			if nidx >= len(data) {
+				continue
+			}
+			var neighbor uint8
+			if nv&1 == 0 {
+				neighbor = data[nidx] & 0x0F
+			} else {
+				neighbor = data[nidx] >> 4
+			}
+			if neighbor == 0 {
+				continue
+			}
+			opacity := selfChunk.r2008OpacityAtLocked(lx, ndy, lz)
+			remove := neighbor < cell.level
+			if sky && direction[1] < 0 && opacity == 0 && neighbor == cell.level {
+				remove = true
+			}
+			if remove {
+				u.removeQueue = append(u.removeQueue, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
+			} else {
+				u.queue = append(u.queue, lightCellWorld{x: nx, y: ny, z: nz, level: neighbor, sky: sky})
+			}
+		}
+		selfChunk.lightMu.Unlock()
+		selfChunk.mu.RUnlock()
+		u.r1402MarkTouched(selfChunk)
+		return
+	}
+	if !selfChunk.setLight(sky, clx, cell.y, clz, 0) {
 		return
 	}
 	u.r1402MarkTouched(selfChunk)
@@ -1516,6 +1616,83 @@ func (u *lightUpdater) removeCell(cell lightCellWorld) {
 func (u *lightUpdater) propagateCell(cell lightCellWorld) {
 	sky := cell.sky
 	level := cell.level
+	clx, clz := cell.x&15, cell.z&15
+	if clx > 0 && clx < SectionSize-1 && clz > 0 && clz < SectionSize-1 {
+		selfChunk := u.chunkAt(cell.x, cell.z)
+		if selfChunk == nil {
+			return
+		}
+		selfChunk.mu.RLock()
+		selfChunk.lightMu.Lock()
+		light := selfChunk.light
+		if light == nil || !light.ready {
+			selfChunk.lightMu.Unlock()
+			selfChunk.mu.RUnlock()
+			return
+		}
+		data := light.block
+		if sky {
+			data = light.sky
+		} else if data == nil {
+			data = make([]byte, lightSectionsStored*lightSectionValues)
+			light.block = data
+		}
+		var dirtyMask uint32
+		for _, direction := range lightDirections {
+			dyDir := direction[1]
+			if level <= 1 && (!sky || dyDir >= 0) {
+				continue
+			}
+			nx, ny, nz := cell.x+direction[0], cell.y+dyDir, cell.z+direction[2]
+			ndy := ny - WorldMinY
+			if uint(ndy) >= WorldHeight {
+				continue
+			}
+			lx, lz := clx+direction[0], clz+direction[2]
+			opacity := selfChunk.r2008OpacityAtLocked(lx, ndy, lz)
+			cost := lightCost(sky, dyDir, opacity)
+			if level <= cost {
+				continue
+			}
+			next := level - cost
+			nsec := ndy >> 4
+			nv := ((ndy & 15) << 8) | (lz << 4) | lx
+			nidx := nsec*lightSectionValues + (nv >> 1)
+			if nidx >= len(data) {
+				continue
+			}
+			b := data[nidx]
+			var prev uint8
+			if nv&1 == 0 {
+				prev = b & 0x0F
+			} else {
+				prev = b >> 4
+			}
+			if next <= prev {
+				continue
+			}
+			if nv&1 == 0 {
+				data[nidx] = b&0xF0 | next
+			} else {
+				data[nidx] = b&0x0F | (next << 4)
+			}
+			dirtyMask |= uint32(1) << uint(nsec)
+			u.queue = append(u.queue, lightCellWorld{x: nx, y: ny, z: nz, level: next, sky: sky})
+		}
+		if dirtyMask != 0 {
+			if sky {
+				light.dirtySky |= dirtyMask
+			} else {
+				light.dirtyBlock |= dirtyMask
+			}
+		}
+		selfChunk.lightMu.Unlock()
+		selfChunk.mu.RUnlock()
+		if dirtyMask != 0 {
+			u.r1402MarkTouched(selfChunk)
+		}
+		return
+	}
 	for _, direction := range lightDirections {
 		dyDir := direction[1]
 		if level <= 1 && (!sky || dyDir >= 0) {
@@ -1627,14 +1804,16 @@ func (c *Chunk) lightReadyForStorage() bool {
 // writeChunkLight 把光照数组写入区块负载（v14）。未计算或可能过期时
 // 只写一个 0 标记，加载时重新计算。
 func writeChunkLight(dst []byte, offset int, chunk *Chunk) int {
-	if !chunk.lightReadyForStorage() {
+	chunk.lightMu.RLock()
+	light := chunk.light
+	if light == nil || !light.ready || light.settledRevision != chunk.revision {
+		chunk.lightMu.RUnlock()
 		dst[offset] = 0
 		return offset + 1
 	}
 	dst[offset] = 1
 	offset++
-	chunk.lightMu.RLock()
-	sky, block := chunk.light.sky, chunk.light.block
+	sky, block := light.sky, light.block
 	offset += binary.PutUvarint(dst[offset:], uint64(len(sky)))
 	offset += copy(dst[offset:], sky)
 	offset += binary.PutUvarint(dst[offset:], uint64(len(block)))

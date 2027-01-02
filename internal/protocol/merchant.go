@@ -4,7 +4,12 @@
 
 package protocol
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+var r2001ErrInvalidSelectTrade = errors.New("invalid select trade packet")
 
 // PlayPacketIDMerchantOffers 是 Clientbound Merchant Offers（1.21.11，0x32）。
 const PlayPacketIDMerchantOffers = 0x32
@@ -18,20 +23,20 @@ const PlayServerboundPacketIDSelectTrade = 0x32
 // 1.21.11 ClientboundMerchantOffersPacket 中 villagerLevel 与 villagerXp
 // 都是 VarInt（不是定长 int32）。
 func EncodeMerchantOffers(windowID int32, offers [][]byte, villagerLevel, villagerXP int32, showProgress, canRestock bool) []byte {
-	size := varIntLen(PlayPacketIDMerchantOffers) +
+	size := 1 +
 		varIntLen(windowID) +
 		varIntLen(int32(len(offers))) +
 		varIntLen(villagerLevel) +
 		varIntLen(villagerXP) + 2
-	for _, offer := range offers {
-		size += len(offer)
+	for i := range offers {
+		size += len(offers[i])
 	}
 	packet := make([]byte, 0, size)
-	packet = AppendVarInt(packet, int32(PlayPacketIDMerchantOffers))
+	packet = append(packet, PlayPacketIDMerchantOffers)
 	packet = AppendVarInt(packet, windowID)
 	packet = AppendVarInt(packet, int32(len(offers)))
-	for _, offer := range offers {
-		packet = append(packet, offer...)
+	for i := range offers {
+		packet = append(packet, offers[i]...)
 	}
 	packet = AppendVarInt(packet, villagerLevel)
 	packet = AppendVarInt(packet, villagerXP)
@@ -42,9 +47,9 @@ func EncodeMerchantOffers(windowID int32, offers [][]byte, villagerLevel, villag
 
 // ParseSelectTrade 解析 Select Trade 包：客户端选中的报价下标。
 func ParseSelectTrade(packet []byte) (int32, error) {
-	packetID, offset, err := DecodeVarInt(packet)
+	packetID, offset, err := decodeVarIntAt(packet, 0)
 	if err != nil || packetID != PlayServerboundPacketIDSelectTrade {
-		return 0, fmt.Errorf("invalid select trade packet")
+		return 0, r2001ErrInvalidSelectTrade
 	}
 	value, offset, err := decodeVarIntAt(packet, offset)
 	if err != nil {

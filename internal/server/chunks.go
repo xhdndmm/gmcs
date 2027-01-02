@@ -162,7 +162,14 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 
 	// 按由近到远的环序收集尚未发送的区块：单次持锁 + O(radius²) 环周遍历
 	// （保持与原三重循环完全一致的顺序，同时把锁次数从 O(radius²) 降为 1）。
-	missing := make([]world.ChunkPos, 0, (2*radius+3)*(2*radius+3))
+	missingPtr := r2009ChunkPosPool.Get().(*[]world.ChunkPos)
+	missing := (*missingPtr)[:0]
+	defer func() {
+		if missingPtr != nil {
+			*missingPtr = missing[:0]
+			r2009ChunkPosPool.Put(missingPtr)
+		}
+	}()
 	s.chunkMu.Lock()
 	if _, ok := s.sentChunks[world.ChunkPos{X: centerX, Z: centerZ}]; !ok {
 		missing = append(missing, world.ChunkPos{X: centerX, Z: centerZ})
@@ -274,6 +281,9 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	}
 	s.server.metrics.observeChunkStreamQueue(len(s.chunkQueue) - s.chunkQueueHead)
 	s.chunkMu.Unlock()
+	*missingPtr = missing[:0]
+	r2009ChunkPosPool.Put(missingPtr)
+	missingPtr = nil
 	if startWorker {
 		go s.streamChunks(gen, dim)
 	}
@@ -281,7 +291,12 @@ func (s *session) syncChunks(centerX, centerZ int) error {
 	// 视距外多 2 圈的区块才遗忘，避免跨边界往返反复发送。
 	// 直接在锁内筛选超出 limit 的区块，避免每次跨边界拷贝全部已发送集合。
 	limit := radius + 2
-	var toForget []world.ChunkPos
+	toForgetPtr := r2009ChunkPosPool.Get().(*[]world.ChunkPos)
+	toForget := (*toForgetPtr)[:0]
+	defer func() {
+		*toForgetPtr = toForget[:0]
+		r2009ChunkPosPool.Put(toForgetPtr)
+	}()
 	s.chunkMu.Lock()
 	for pos := range s.sentChunks {
 		if absInt(pos.X-centerX) > limit || absInt(pos.Z-centerZ) > limit {
@@ -571,14 +586,18 @@ func (s *session) markChunkSentLocked(pos world.ChunkPos) {
 		s.sentChunks[pos] = struct{}{}
 		s.noteChunkWindowProgressLocked(pos)
 	}
-	for _, packet := range s.pendingBlockUpdates[pos] {
-		s.tryWrite(packet)
+	if len(s.pendingBlockUpdates) > 0 {
+		for _, packet := range s.pendingBlockUpdates[pos] {
+			s.tryWrite(packet)
+		}
+		delete(s.pendingBlockUpdates, pos)
 	}
-	delete(s.pendingBlockUpdates, pos)
-	for _, frame := range s.pendingBlockUpdatesFrame[pos] {
-		s.tryWriteShared(frame)
+	if len(s.pendingBlockUpdatesFrame) > 0 {
+		for _, frame := range s.pendingBlockUpdatesFrame[pos] {
+			s.tryWriteShared(frame)
+		}
+		delete(s.pendingBlockUpdatesFrame, pos)
 	}
-	delete(s.pendingBlockUpdatesFrame, pos)
 }
 
 // markChunkSentIf 只在 generation 仍有效时标记，避免旧流 worker 在维度/
@@ -589,26 +608,19 @@ func (s *session) markChunkSentIf(gen uint64, pos world.ChunkPos) bool {
 	if gen != s.chunkStreamGen {
 		return false
 	}
-	if _, sent := s.sentChunks[pos]; !sent {
-		s.sentChunks[pos] = struct{}{}
-		s.noteChunkWindowProgressLocked(pos)
-	}
-	for _, packet := range s.pendingBlockUpdates[pos] {
-		s.tryWrite(packet)
-	}
-	delete(s.pendingBlockUpdates, pos)
-	for _, frame := range s.pendingBlockUpdatesFrame[pos] {
-		s.tryWriteShared(frame)
-	}
-	delete(s.pendingBlockUpdatesFrame, pos)
+	s.markChunkSentLocked(pos)
 	return true
 }
 
 func (s *session) forgetChunkSent(pos world.ChunkPos) {
 	s.chunkMu.Lock()
 	delete(s.sentChunks, pos)
-	delete(s.pendingBlockUpdates, pos)
-	delete(s.pendingBlockUpdatesFrame, pos)
+	if len(s.pendingBlockUpdates) > 0 {
+		delete(s.pendingBlockUpdates, pos)
+	}
+	if len(s.pendingBlockUpdatesFrame) > 0 {
+		delete(s.pendingBlockUpdatesFrame, pos)
+	}
 	s.chunkMu.Unlock()
 }
 
@@ -627,9 +639,17 @@ func (s *session) resetChunkTracking() {
 	s.chunkMu.Lock()
 	hadSent := len(s.sentChunks) > 0
 	s.chunkStreamGen++
-	s.sentChunks = make(map[world.ChunkPos]struct{})
-	s.pendingBlockUpdates = make(map[world.ChunkPos][][]byte)
-	s.pendingBlockUpdatesFrame = make(map[world.ChunkPos][][]byte)
+	if s.sentChunks == nil {
+		s.sentChunks = make(map[world.ChunkPos]struct{})
+	} else {
+		clear(s.sentChunks)
+	}
+	if s.pendingBlockUpdates != nil {
+		clear(s.pendingBlockUpdates)
+	}
+	if s.pendingBlockUpdatesFrame != nil {
+		clear(s.pendingBlockUpdatesFrame)
+	}
 	s.chunkQueue = s.chunkQueue[:0]
 	s.chunkQueueHead = 0
 	// 世界重建：旧窗口的计时/空洞状态作废（不产生样本），进入世界铺满
@@ -732,6 +752,13 @@ var chunkEncodePool = sync.Pool{
 	New: func() any {
 		buffer := make([]byte, 0, 128*1024)
 		return &buffer
+	},
+}
+
+var r2009ChunkPosPool = sync.Pool{
+	New: func() any {
+		positions := make([]world.ChunkPos, 0, 64)
+		return &positions
 	},
 }
 
@@ -1047,10 +1074,13 @@ func (s *Server) dropFurnacesInChunks(dim world.Dimension, unloaded []world.Chun
 	}
 	chunks := unloadedChunkSet(unloaded)
 	// 先快照打开的容器，避免持有 furnaceMu 时再取 containerMu（锁顺序）。
+	var open map[containerKey]struct{}
 	s.containerMu.Lock()
-	open := make(map[containerKey]struct{}, len(s.containers))
-	for key := range s.containers {
-		open[key] = struct{}{}
+	if len(s.containers) > 0 {
+		open = make(map[containerKey]struct{}, len(s.containers))
+		for key := range s.containers {
+			open[key] = struct{}{}
+		}
 	}
 	s.containerMu.Unlock()
 	s.furnaceMu.Lock()
@@ -1081,10 +1111,13 @@ func (s *Server) dropBrewingsInChunks(dim world.Dimension, unloaded []world.Chun
 		return
 	}
 	chunks := unloadedChunkSet(unloaded)
+	var open map[containerKey]struct{}
 	s.containerMu.Lock()
-	open := make(map[containerKey]struct{}, len(s.containers))
-	for key := range s.containers {
-		open[key] = struct{}{}
+	if len(s.containers) > 0 {
+		open = make(map[containerKey]struct{}, len(s.containers))
+		for key := range s.containers {
+			open[key] = struct{}{}
+		}
 	}
 	s.containerMu.Unlock()
 	s.brewingMu.Lock()
@@ -1268,7 +1301,8 @@ func (s *Server) evictChunkPackets(dim world.Dimension, positions []world.ChunkP
 	if len(positions) == 0 {
 		return
 	}
-	var evicted []*protocol.PooledFrame
+	var evictedBuf [32]*protocol.PooledFrame
+	evicted := evictedBuf[:0]
 	s.chunkPackets.mu.Lock()
 	if len(s.chunkPackets.entries) > 0 {
 		for _, pos := range positions {

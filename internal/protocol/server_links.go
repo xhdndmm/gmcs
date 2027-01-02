@@ -58,10 +58,23 @@ func EncodeConfigurationServerLinks(links []ServerLink) []byte {
 }
 
 func encodeServerLinks(packetID int32, links []ServerLink) []byte {
+	if len(links) == 0 {
+		if packetID < 0x80 {
+			return []byte{byte(packetID), 0x00}
+		}
+		packet := make([]byte, 0, varIntLen(packetID)+1)
+		packet = AppendVarInt(packet, packetID)
+		return append(packet, 0x00)
+	}
 	size := varIntLen(packetID) + varIntLen(int32(len(links)))
-	for _, link := range links {
+	for i := range links {
+		link := &links[i]
 		if link.KnownType >= 0 {
-			size += 1 + varIntLen(link.KnownType)
+			if link.KnownType < 0x80 {
+				size += 2
+			} else {
+				size += 1 + varIntLen(link.KnownType)
+			}
 		} else {
 			labelLen := len(link.Label)
 			if labelLen > 0xFFFF {
@@ -74,10 +87,15 @@ func encodeServerLinks(packetID int32, links []ServerLink) []byte {
 	packet := make([]byte, 0, size)
 	packet = AppendVarInt(packet, packetID)
 	packet = AppendVarInt(packet, int32(len(links)))
-	for _, link := range links {
+	for i := range links {
+		link := &links[i]
 		if link.KnownType >= 0 {
-			packet = append(packet, 0x01) // Either.left：已知类型
-			packet = AppendVarInt(packet, link.KnownType)
+			if link.KnownType < 0x80 {
+				packet = append(packet, 0x01, byte(link.KnownType))
+			} else {
+				packet = append(packet, 0x01) // Either.left：已知类型
+				packet = AppendVarInt(packet, link.KnownType)
+			}
 		} else {
 			packet = append(packet, 0x00) // Either.right：自定义文本组件
 			packet = AppendNBTString(packet, link.Label)

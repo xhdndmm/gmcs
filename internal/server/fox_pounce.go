@@ -26,34 +26,39 @@ func (s *Server) tickFoxPounce(w *world.World, m *mob, moves *[]pendingMove, env
 	}
 	var prey *mob
 	bestSq := foxPounceRange * foxPounceRange
-	r1305CheckPrey := func(other *mob) {
-		if other == nil || other == m || other.Dead || other.Dim != m.Dim ||
-			(other.Kind != mobChicken && other.Kind != mobRabbit) {
+	r2006CheckPrey := func(other *mob) {
+		if other == nil || other == m || other.Dead || other.Dim != m.Dim {
 			return
 		}
 		dx, dz := other.X-m.X, other.Z-m.Z
-		if dx*dx > bestSq || dz*dz > bestSq {
+		dxSq := dx * dx
+		if dxSq > bestSq {
 			return
 		}
-		distSq := dx*dx + dz*dz
-		if distSq <= bestSq {
+		dzSq := dz * dz
+		if dzSq > bestSq {
+			return
+		}
+		if distSq := dxSq + dzSq; distSq <= bestSq {
 			bestSq, prey = distSq, other
 		}
 	}
 	if idx := s.ensureMobQueryIndexLocked(); idx != nil {
 		for _, other := range idx.kindBuckets[mobChicken] {
 			if s.mobQueryStillPresentLocked(other) {
-				r1305CheckPrey(other)
+				r2006CheckPrey(other)
 			}
 		}
 		for _, other := range idx.kindBuckets[mobRabbit] {
 			if s.mobQueryStillPresentLocked(other) {
-				r1305CheckPrey(other)
+				r2006CheckPrey(other)
 			}
 		}
 	} else {
 		for _, other := range s.mobs {
-			r1305CheckPrey(other)
+			if other != nil && (other.Kind == mobChicken || other.Kind == mobRabbit) {
+				r2006CheckPrey(other)
+			}
 		}
 	}
 	if prey == nil {

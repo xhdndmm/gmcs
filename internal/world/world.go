@@ -1784,13 +1784,75 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 			if ly2 >= SectionSize {
 				ly2 = SectionSize - 1
 			}
-			if sec.storage.bits == 0 {
-				state := sec.storage.uniform
+			st := &sec.storage
+			if st.bits == 0 {
+				state := st.uniform
 				for ly := ly1; ly <= ly2; ly++ {
 					wy := secBaseY + ly
 					for lz := lz1; lz <= lz2; lz++ {
 						wz := baseZ + lz
 						for lx := lx1; lx <= lx2; lx++ {
+							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
+							if n < len(dst) {
+								dst[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+				continue
+			}
+			if st.palette != nil && st.validLayout() {
+				var matched [4]uint64
+				for pi, state := range st.palette {
+					if state != AirBlock && table[state] != 0 {
+						matched[pi>>6] |= uint64(1) << (uint(pi) & 63)
+					}
+				}
+				data := st.data
+				palette := st.palette
+				bitsW := uint(st.bits)
+				mask := (uint64(1) << bitsW) - 1
+				for ly := ly1; ly <= ly2; ly++ {
+					yOff := ly << 8
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						yzOff := yOff | (lz << 4)
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							pos := uint(yzOff|lx) * bitsW
+							raw := (data[pos>>6] >> (pos & 63)) & mask
+							if matched[raw>>6]&(uint64(1)<<(raw&63)) == 0 {
+								continue
+							}
+							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: palette[raw]}
+							if n < len(dst) {
+								dst[n] = m
+								n++
+							} else {
+								extra = append(extra, m)
+							}
+						}
+					}
+				}
+				continue
+			}
+			if st.bits == 16 && st.validLayout() {
+				data := st.data
+				for ly := ly1; ly <= ly2; ly++ {
+					yOff := ly << 8
+					wy := secBaseY + ly
+					for lz := lz1; lz <= lz2; lz++ {
+						yzOff := yOff | (lz << 4)
+						wz := baseZ + lz
+						for lx := lx1; lx <= lx2; lx++ {
+							pos := (yzOff | lx) * 16
+							state := uint16(data[pos>>6] >> uint(pos&63))
+							if state == AirBlock || table[state] == 0 {
+								continue
+							}
 							m := MatchedBlock{X: baseX + lx, Y: wy, Z: wz, State: state}
 							if n < len(dst) {
 								dst[n] = m
@@ -1810,7 +1872,7 @@ func (w *World) CollectLoadedByTable(minX, minY, minZ, maxX, maxY, maxZ int, tab
 					yzOff := yOff | (lz << 4)
 					wz := baseZ + lz
 					for lx := lx1; lx <= lx2; lx++ {
-						state := sec.storage.at(yzOff | lx)
+						state := st.at(yzOff | lx)
 						if state == AirBlock || table[state] == 0 {
 							continue
 						}
@@ -2018,12 +2080,95 @@ func (c *Chunk) ScanFlaggedBlocks(
 		if (secMask & coordMask) == 0 {
 			continue
 		}
+		st := &section.storage
 		baseY := WorldMinY + sectionIndex*SectionSize
+		if st.palette != nil && st.validLayout() && (st.bits == 1 || st.bits == 2 || st.bits == 4 || st.bits == 8) {
+			var matched [4]uint64
+			var palCF [256]uint16
+			for pi, state := range st.palette {
+				if int(state) >= len(flags) {
+					continue
+				}
+				cf := flags[state] & coordMask
+				if cf != 0 {
+					palCF[pi] = cf
+					matched[pi>>6] |= uint64(1) << (uint(pi) & 63)
+				}
+			}
+			matchZero := matched[0]&1 != 0
+			bitsW := uint(st.bits)
+			mask := (uint64(1) << bitsW) - 1
+			perWord := 64 / int(bitsW)
+			palette := st.palette
+			for wIdx, word := range st.data {
+				if word == 0 && !matchZero {
+					continue
+				}
+				baseIdx := wIdx * perWord
+				for slot := 0; slot < perWord; slot++ {
+					pIdx := (word >> (uint(slot) * bitsW)) & mask
+					if matched[pIdx>>6]&(uint64(1)<<(pIdx&63)) == 0 {
+						continue
+					}
+					index := baseIdx + slot
+					state := palette[pIdx]
+					cf := palCF[pIdx]
+					lx := index & 0xF
+					lz := (index >> 4) & 0xF
+					ly := index >> 8
+					y := ly + baseY
+					if cf == lavaFlag {
+						exposed := false
+						onBorder := lx == 0 || lx == 15 || lz == 0 || lz == 15
+						if y > WorldMinY {
+							below := blockAtLocal(lx, y-1, lz)
+							if below == AirBlock || below == WaterBlock {
+								exposed = true
+							}
+						}
+						if !exposed && lx+1 < 16 {
+							if n := st.at(index + 1); n == AirBlock || n == WaterBlock {
+								exposed = true
+							}
+						}
+						if !exposed && lx > 0 {
+							if n := st.at(index - 1); n == AirBlock || n == WaterBlock {
+								exposed = true
+							}
+						}
+						if !exposed && lz+1 < 16 {
+							if n := st.at(index + 16); n == AirBlock || n == WaterBlock {
+								exposed = true
+							}
+						}
+						if !exposed && lz > 0 {
+							if n := st.at(index - 16); n == AirBlock || n == WaterBlock {
+								exposed = true
+							}
+						}
+						if !exposed && !onBorder {
+							continue
+						}
+						blocksOut = append(blocksOut, FlaggedBlock{
+							X: baseX + lx, Y: y, Z: baseZ + lz,
+							State: state, Flags: cf,
+							ExposedFluid: exposed, OnBorder: onBorder,
+						})
+						continue
+					}
+					blocksOut = append(blocksOut, FlaggedBlock{
+						X: baseX + lx, Y: y, Z: baseZ + lz,
+						State: state, Flags: cf,
+					})
+				}
+			}
+			continue
+		}
 		// 调色板直连模式 (0xFFFF) 下仍逐格判断，确保 sectionMask 也不漏记。
 		checkSectionInLoop := secMask == 0xFFFF && sectionMask != 0
 		var foundSecMask uint16
 		for index := 0; index < SectionVolume; index++ {
-			state := section.storage.at(index)
+			state := st.at(index)
 			if int(state) >= len(flags) {
 				continue
 			}
@@ -2049,22 +2194,22 @@ func (c *Chunk) ScanFlaggedBlocks(
 					}
 				}
 				if !exposed && lx+1 < 16 {
-					if n := section.storage.at(index + 1); n == AirBlock || n == WaterBlock {
+					if n := st.at(index + 1); n == AirBlock || n == WaterBlock {
 						exposed = true
 					}
 				}
 				if !exposed && lx > 0 {
-					if n := section.storage.at(index - 1); n == AirBlock || n == WaterBlock {
+					if n := st.at(index - 1); n == AirBlock || n == WaterBlock {
 						exposed = true
 					}
 				}
 				if !exposed && lz+1 < 16 {
-					if n := section.storage.at(index + 16); n == AirBlock || n == WaterBlock {
+					if n := st.at(index + 16); n == AirBlock || n == WaterBlock {
 						exposed = true
 					}
 				}
 				if !exposed && lz > 0 {
-					if n := section.storage.at(index - 16); n == AirBlock || n == WaterBlock {
+					if n := st.at(index - 16); n == AirBlock || n == WaterBlock {
 						exposed = true
 					}
 				}

@@ -1086,8 +1086,18 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 				offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
 			}
 		} else {
-			mobIDs := append([]int32(nil), entity.TrialSpawnerMobIDs...)
-			sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
+			sorted := true
+			for i := 1; i < len(entity.TrialSpawnerMobIDs); i++ {
+				if entity.TrialSpawnerMobIDs[i] < entity.TrialSpawnerMobIDs[i-1] {
+					sorted = false
+					break
+				}
+			}
+			mobIDs := entity.TrialSpawnerMobIDs
+			if !sorted {
+				mobIDs = append([]int32(nil), entity.TrialSpawnerMobIDs...)
+				sort.Slice(mobIDs, func(i, j int) bool { return mobIDs[i] < mobIDs[j] })
+			}
 			offset += binary.PutUvarint(dst[offset:], uint64(len(mobIDs)))
 			for _, id := range mobIDs {
 				offset += binary.PutUvarint(dst[offset:], uint64(uint32(id)))
@@ -1107,15 +1117,26 @@ func writeBlockEntities(dst []byte, offset int, chunk *Chunk) int {
 				offset += copy(dst[offset:], id[:])
 			}
 		} else {
-			rewarded := append([][16]byte(nil), entity.VaultRewarded...)
-			sort.Slice(rewarded, func(i, j int) bool {
-				for k := 0; k < len(rewarded[i]); k++ {
-					if rewarded[i][k] != rewarded[j][k] {
-						return rewarded[i][k] < rewarded[j][k]
+			lessUUID := func(a, b [16]byte) bool {
+				for k := 0; k < len(a); k++ {
+					if a[k] != b[k] {
+						return a[k] < b[k]
 					}
 				}
 				return false
-			})
+			}
+			sorted := true
+			for i := 1; i < len(entity.VaultRewarded); i++ {
+				if lessUUID(entity.VaultRewarded[i], entity.VaultRewarded[i-1]) {
+					sorted = false
+					break
+				}
+			}
+			rewarded := entity.VaultRewarded
+			if !sorted {
+				rewarded = append([][16]byte(nil), entity.VaultRewarded...)
+				sort.Slice(rewarded, func(i, j int) bool { return lessUUID(rewarded[i], rewarded[j]) })
+			}
 			offset += binary.PutUvarint(dst[offset:], uint64(len(rewarded)))
 			for _, id := range rewarded {
 				offset += copy(dst[offset:], id[:])

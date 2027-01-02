@@ -39,18 +39,24 @@ func (s *Server) tickCreeperAvoidCats(w *world.World, m *mob, stats mobStats) (m
 // 也不为每只猫单独执行 A* 寻路。调用方必须持有 entityMu。
 func (s *Server) nearestCreeperFelineLocked(source *mob) *mob {
 	var nearest *mob
-	bestDistSq := mobCreeperAvoidCatRange * mobCreeperAvoidCatRange
+	const r2005AvoidRangeSq = mobCreeperAvoidCatRange * mobCreeperAvoidCatRange
+	bestDistSq := r2005AvoidRangeSq
+	srcX, srcZ, srcDim := source.X, source.Z, source.Dim
 	if idx := s.ensureMobQueryIndexLocked(); idx != nil {
 		for _, kind := range [2]mobKind{mobCat, mobOcelot} {
 			if int(kind) >= len(idx.kindBuckets) {
 				continue
 			}
-			for _, candidate := range idx.kindBuckets[kind] {
+			bucket := idx.kindBuckets[kind]
+			if len(bucket) == 0 {
+				continue
+			}
+			for _, candidate := range bucket {
 				if candidate == nil || candidate == source || candidate.Dead ||
-					candidate.Dim != source.Dim || candidate.Kind != kind {
+					candidate.Dim != srcDim || candidate.Kind != kind {
 					continue
 				}
-				dx, dz := candidate.X-source.X, candidate.Z-source.Z
+				dx, dz := candidate.X-srcX, candidate.Z-srcZ
 				if dx > mobCreeperAvoidCatRange || dx < -mobCreeperAvoidCatRange ||
 					dz > mobCreeperAvoidCatRange || dz < -mobCreeperAvoidCatRange {
 					continue
@@ -65,13 +71,13 @@ func (s *Server) nearestCreeperFelineLocked(source *mob) *mob {
 		return nearest
 	}
 	for _, candidate := range s.mobs {
-		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != source.Dim {
+		if candidate == nil || candidate == source || candidate.Dead || candidate.Dim != srcDim {
 			continue
 		}
 		if candidate.Kind != mobCat && candidate.Kind != mobOcelot {
 			continue
 		}
-		dx, dz := candidate.X-source.X, candidate.Z-source.Z
+		dx, dz := candidate.X-srcX, candidate.Z-srcZ
 		if dx > mobCreeperAvoidCatRange || dx < -mobCreeperAvoidCatRange ||
 			dz > mobCreeperAvoidCatRange || dz < -mobCreeperAvoidCatRange {
 			continue

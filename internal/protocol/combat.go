@@ -4,6 +4,11 @@
 
 package protocol
 
+import (
+	"encoding/binary"
+	"math"
+)
+
 // 1.21.11 战斗与爆炸相关的 clientbound 包编码。
 
 // Play 阶段战斗相关的包 ID。
@@ -61,22 +66,29 @@ const soundEntityGenericExplode = 668
 // 字段布局来自 1.21.11 官方协议（packet_explosion）。
 func EncodeExplosion(x, y, z float64, radius float32, blockCount int32, particleID int32) []byte {
 	size := 37 + varIntLen(particleID)
-	packet := make([]byte, 0, size)
-	packet = append(packet, PlayPacketIDExplosion)
-	packet = AppendFloat64(packet, x)
-	packet = AppendFloat64(packet, y)
-	packet = AppendFloat64(packet, z)
-	packet = AppendFloat32(packet, radius)
-	packet = AppendInt32(packet, blockCount)
-	packet = append(packet, 0x00) // playerKnockback: 无
-	packet = AppendVarInt(packet, particleID)
-	packet = AppendVarInt(packet, soundEntityGenericExplode+1)
-	packet = append(packet, 0x00) // blockParticles: 空数组
-	return packet
+	packet := make([]byte, size)
+	packet[0] = PlayPacketIDExplosion
+	binary.BigEndian.PutUint64(packet[1:9], math.Float64bits(x))
+	binary.BigEndian.PutUint64(packet[9:17], math.Float64bits(y))
+	binary.BigEndian.PutUint64(packet[17:25], math.Float64bits(z))
+	binary.BigEndian.PutUint32(packet[25:29], math.Float32bits(radius))
+	binary.BigEndian.PutUint32(packet[29:33], uint32(blockCount))
+	packet[33] = 0x00 // playerKnockback: 无
+	tail := AppendVarInt(packet[34:34], particleID)
+	tail = AppendVarInt(tail, soundEntityGenericExplode+1)
+	tail = append(tail, 0x00) // blockParticles: 空数组
+	return packet[:34+len(tail)]
 }
 
 // EncodeEntityVelocity 编码 Set Entity Motion 包（entityId + LpVec3 速度）。
 func EncodeEntityVelocity(entityID int32, vx, vy, vz float64) []byte {
+	if vx == 0 && vy == 0 && vz == 0 {
+		size := 1 + varIntLen(entityID) + 1
+		packet := make([]byte, 0, size)
+		packet = append(packet, PlayPacketIDEntityVelocity)
+		packet = AppendVarInt(packet, entityID)
+		return append(packet, 0x00)
+	}
 	size := 1 + varIntLen(entityID) + 6
 	packet := make([]byte, 0, size)
 	packet = append(packet, PlayPacketIDEntityVelocity)
